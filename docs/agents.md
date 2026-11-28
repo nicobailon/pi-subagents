@@ -499,6 +499,8 @@ Field notes:
 
 Hosts can import `registerRequiredChildExtensions` from `pi-subagents/required-child-extensions` and register `{ sessionId, extensions: [{ id, path }], requireForAllRunners? }`. Paths resolve to existing files and are canonicalized into an immutable launch snapshot; bounded safe IDs appear in evidence instead of paths. One registration is allowed per parent session until its idempotent `dispose()` runs, normally on `session_shutdown`.
 
+A launch merges the `subagents.requiredExtensions` settings entries (see [Extension loading](#extension-loading)) into the same snapshot, after the host registration, with IDs named after each file, such as `subagents.requiredExtensions.guard`. A file listed in both keeps the host entry. Settings entries never set `requireForAllRunners`.
+
 Required paths follow ordinary extension resolution and survive agent defaults and `extensions: []` across native foreground, detached, nested, and recovery launches. A `capabilityCeiling.denyExtensions` conflict or required load/provider-registration failure rejects before model resolution. An error a required extension reports while the child binds its extensions, such as a throwing `session_start` handler, disposes the child and rejects the launch before its first prompt. By default external runners are excluded (they run without the required extensions), and status/watch paths do not query the registry.
 
 With `requireForAllRunners: true`, a launch that resolves to an external CLI runner, an external-job runner, or a machine placement is rejected before a runner process, provider job, or remote owner starts, because only local native Pi children load these extensions. The requirement stays with the run through nested, detached, resumed, recovered, workflow-script, and appended launches, so disposing the registration or setting `extensions: []` cannot drop it. Launch preflight previews the runner-type rejection for the session's current registration; machine placement and requirements retained by nested or resumed runs are checked at launch.
@@ -617,17 +619,17 @@ Use `subagentOnlyExtensions` when a custom extension tool should exist only insi
 
 To apply a shared extension policy to every agent that does not declare its own, set `subagents.defaultExtensions` for an ambient-disabling allowlist or `subagents.defaultSubagentOnlyExtensions` for child-only paths that preserve ambient discovery (see [configuration.md](configuration.md)).
 
-A guard extension installed in the parent, such as a `tool_call` hook that blocks `git reset --hard` or reads of secret files, protects background children, because they load ambient extensions, but not foreground children, which load none of them. To keep the guard on in every child, builtins included, add its path to `subagents.defaultSubagentOnlyExtensions`. For a package, use the path `pi list` prints under it; a background child then loads the same file once, not a second copy:
+A guard extension installed in the parent, such as a `tool_call` hook that blocks `git reset --hard` or reads of secret files, protects background children, because they load ambient extensions, but not foreground children, which load none of them. To keep the guard on in every child, list its file in `subagents.requiredExtensions` in `~/.pi/agent/settings.json`:
 
 ```json
 {
   "subagents": {
-    "defaultSubagentOnlyExtensions": ["/home/me/.pi/agent/npm/node_modules/cc-safety-net"]
+    "requiredExtensions": ["~/.pi/agent/extensions/guard.ts"]
   }
 }
 ```
 
-An agent with its own `subagentOnlyExtensions` (frontmatter or `agentOverrides`) does not get the default, so list the guard there too.
+Each entry is an absolute or `~` path to an existing extension file; for a package, use the file its `pi.extensions` names. Every local native child loads these files, whatever its agent sets in `extensions` or `subagentOnlyExtensions`, and nested, resumed, recovered and workflow children keep them. A trusted project's `.pi/settings.json` can add entries; an untrusted project adds none. A missing file, a load error, or a `capabilityCeiling.denyExtensions` ceiling rejects the launch instead of starting the child without the guard. A background child that also finds the file among its ambient extensions loads it once. External runners and machine-placed children skip these entries (see [Required host extensions](#required-host-extensions)).
 
 Before the first model turn, the child runtime compares every explicit tool name with Pi's final filtered registry. A missing provider fails the run with the unavailable names and concrete `subagentOnlyExtensions`/`extensions` guidance, instead of letting a direct or chained child silently continue without its requested tools.
 

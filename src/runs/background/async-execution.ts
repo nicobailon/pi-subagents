@@ -92,7 +92,8 @@ import { normalizeExtensionBindings, omitExtensionBindingsEnv, type ExtensionBin
 import { omitGitRoutingEnv } from "../shared/git-environment.ts";
 import { assertWorkflowLaneKey, normalizeWorkflowLaneMetadata } from "../shared/lane-metadata.ts";
 import { recoveryDescriptorPath } from "../shared/run-launch-folder.ts";
-import { assertRequiredChildExtensionsAdmitted, resolveRequiredChildExtensions, writeRetainedRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
+import { assertRequiredChildExtensionsAdmitted, writeRetainedRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
+import { resolveLaunchRequiredChildExtensions } from "../shared/launch-required-extensions.ts";
 import { waitCall } from "../../shared/wait-call.ts";
 
 const require = nodeModule.createRequire(import.meta.url);
@@ -1116,8 +1117,9 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
 		if (machineUnsupported) throw new AsyncStartValidationError(machineUnsupported);
 		const launcherError = runnerLauncherPlacementError(a, requestedMachine);
 		if (launcherError) throw new AsyncStartValidationError(launcherError);
-		const registeredExtensions = resolveRequiredChildExtensions(ctx.parentSessionId ?? ctx.currentSessionId ?? undefined);
+		let registeredExtensions: RequiredChildExtensionSnapshot;
 		try {
+			registeredExtensions = resolveLaunchRequiredChildExtensions({ sessionId: ctx.parentSessionId ?? ctx.currentSessionId ?? undefined, cwd: runnerCwd, projectTrusted: ctx.projectTrusted, readSettings: !ctx.childRuntime && !externalRunner && !requestedMachine });
 			assertRequiredChildExtensionsAdmitted([params.requiredExtensions, ctx.childRuntime?.requiredExtensions, registeredExtensions], { agent: a.name, runnerType: a.runner?.type, machine: requestedMachine });
 		} catch (error) {
 			throw new AsyncStartValidationError(error instanceof Error ? error.message : String(error));
@@ -1642,7 +1644,7 @@ export function executeAsyncChain(
 	const initialCompletionOwnerId = ctx.completionOwnerId ?? currentCompletionOwnerId();
 	const completionOwnerProcess = currentRecordedPid();
 	try {
-		writeRetainedRequiredChildExtensions(asyncDir, params.requiredExtensions ?? ctx.childRuntime?.requiredExtensions ?? resolveRequiredChildExtensions(launchParentSessionId ?? undefined));
+		writeRetainedRequiredChildExtensions(asyncDir, params.requiredExtensions ?? ctx.childRuntime?.requiredExtensions ?? resolveLaunchRequiredChildExtensions({ sessionId: launchParentSessionId ?? undefined, cwd: runnerCwd, projectTrusted: ctx.projectTrusted, readSettings: !ctx.childRuntime }));
 	} catch (error) {
 		fs.rmSync(asyncDir, { recursive: true, force: true });
 		return formatAsyncStartError(resultMode, `Failed to record required child extensions: ${error instanceof Error ? error.message : String(error)}`);
@@ -1945,8 +1947,9 @@ export function executeAsyncSingle(
 		// The launch records the digest it checked, not a second hash of an agent file that may have changed since.
 		agentConfig = { ...agentConfig, definitionDigest: required.definitionDigest };
 	}
-	const registeredExtensions = resolveRequiredChildExtensions(ctx.parentSessionId ?? ctx.currentSessionId ?? undefined);
+	let registeredExtensions: RequiredChildExtensionSnapshot;
 	try {
+		registeredExtensions = resolveLaunchRequiredChildExtensions({ sessionId: ctx.parentSessionId ?? ctx.currentSessionId ?? undefined, cwd: runnerCwd, projectTrusted: ctx.projectTrusted, readSettings: !ctx.childRuntime && !externalRunner && !requestedMachine });
 		assertRequiredChildExtensionsAdmitted([params.requiredExtensions, ctx.childRuntime?.requiredExtensions, registeredExtensions], { agent: agentConfig.name, runnerType: agentConfig.runner?.type, machine: requestedMachine });
 	} catch (error) {
 		return formatAsyncStartError("single", error instanceof Error ? error.message : String(error));

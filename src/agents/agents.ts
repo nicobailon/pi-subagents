@@ -985,6 +985,40 @@ function readSettingsFileStrict(filePath: string): Record<string, unknown> {
 	return parsed as Record<string, unknown>;
 }
 
+/**
+ * Canonical `subagents.requiredExtensions` files from the user settings, then from the
+ * project settings for `cwd` when the project is trusted, without duplicates. Malformed
+ * values and missing files throw, so a launch that names a required extension never
+ * starts without it.
+ */
+export function readRequiredExtensionsSetting(cwd: string, projectTrusted: boolean): string[] {
+	const settingsPaths = [getUserAgentSettingsPath(), ...(projectTrusted ? [getProjectAgentSettingsPath(path.resolve(cwd))] : [])];
+	const files: string[] = [];
+	for (const settingsPath of settingsPaths) {
+		if (!settingsPath) continue;
+		const subagents = readSettingsFileStrict(settingsPath).subagents;
+		if (!subagents || typeof subagents !== "object" || Array.isArray(subagents) || !("requiredExtensions" in subagents)) continue;
+		const value = subagents.requiredExtensions;
+		const invalid = (reason: string) => new Error(`Subagent settings in '${settingsPath}' have invalid 'requiredExtensions'; ${reason}`);
+		if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || !item.trim())) throw invalid("expected an array of non-empty strings.");
+		for (const item of value as string[]) {
+			const entry = item.trim();
+			const expanded = expandHomePath(entry);
+			if (!path.isAbsolute(expanded)) throw invalid(`'${entry}' must be an absolute path or start with '~'.`);
+			let file: string;
+			try {
+				file = fs.realpathSync(expanded);
+				if (!fs.statSync(file).isFile()) throw new Error("not a file");
+			} catch (error) {
+				const reason = error instanceof Error && "code" in error ? String(error.code) : error instanceof Error ? error.message : String(error);
+				throw invalid(`'${entry}' is not an existing extension file (${reason}); point it at the extension's entry file.`);
+			}
+			if (!files.includes(file)) files.push(file);
+		}
+	}
+	return files;
+}
+
 function writeSettingsFile(filePath: string, settings: Record<string, unknown>): void {
 	fs.mkdirSync(path.dirname(filePath), { recursive: true });
 	const targetPath = resolveSettingsWriteTarget(filePath);

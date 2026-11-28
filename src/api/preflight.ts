@@ -27,7 +27,8 @@ import { processTerminalCandidatePath, processTerminalPath, unobservedRunnerExit
 import { resultFilePath } from "../runs/background/result-files.ts";
 import { nestedResultsPath } from "../runs/shared/nested-events.ts";
 import { normalizeExtensionBindings, type ExtensionBindings } from "../runs/shared/extension-bindings.ts";
-import { assertRequiredChildExtensionsAdmitted, resolveRequiredChildExtensions } from "../shared/required-child-extensions.ts";
+import { assertRequiredChildExtensionsAdmitted, resolveRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../shared/required-child-extensions.ts";
+import { resolveLaunchRequiredChildExtensions } from "../runs/shared/launch-required-extensions.ts";
 
 // v3: the contract reports the resolved Intercom bridge state and binds its
 // prompt and tools into launchContractDigest, matching execution (#2127).
@@ -454,8 +455,9 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 	let toolPlan: PiLaunchToolPlan;
 	const permissionRules = resolvePermissionRules(loadConfig().permissions, agent.permissions);
 	const fast = input.fast ?? agent.fast;
-	const requiredExtensions = externalRunner ? [] : resolveRequiredChildExtensions(input.parentSessionId);
+	let requiredExtensions: RequiredChildExtensionSnapshot = [];
 	try {
+		if (!externalRunner) requiredExtensions = resolveLaunchRequiredChildExtensions({ sessionId: input.parentSessionId, cwd: effectiveCwd, projectTrusted: input.projectTrusted, readSettings: true });
 		toolPlan = resolvePiLaunchToolPlan({
 			tools: agent.tools,
 			excludeTools: agent.excludeTools,
