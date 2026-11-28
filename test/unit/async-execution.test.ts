@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { buildAsyncRunnerSteps, assertClaudeCodeOverrideIsLocal, DEFAULT_ASYNC_TIMEOUT_MS, emitProcessTerminalEvent, executeAsyncSingle, formatAsyncStartedMessage, resolveAsyncRunnerLogPaths } from "../../src/runs/background/async-execution.ts";
+import { buildAsyncRunnerSteps, assertClaudeCodeOverrideIsLocal, DEFAULT_ASYNC_TIMEOUT_MS, emitProcessTerminalEvent, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, resolveAsyncRunnerLogPaths } from "../../src/runs/background/async-execution.ts";
 import type { AgentConfig } from "../../src/agents/agents.ts";
 import { DEFAULT_ARTIFACT_CONFIG, SUBAGENT_PROCESS_TERMINAL_EVENT } from "../../src/shared/types.ts";
 import { registerRequiredChildExtensions } from "../../src/api/required-child-extensions.ts";
@@ -436,5 +436,65 @@ describe("async runner process terminal events", () => {
 		}
 
 		assert.ok(logged?.some((arg) => arg instanceof Error && arg.message === "event bus unavailable"));
+	});
+});
+
+describe("subagents.requiredExtensions in background launches", () => {
+	/** Writes user settings listing `files` in a fresh agent dir; restores PI_CODING_AGENT_DIR after the test. */
+	function withRequiredExtensionsSetting(t: { after(fn: () => void): void }, files: (dir: string) => string[]): string {
+		const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "async-required-setting-")));
+		const agentDir = path.join(dir, "agent");
+		fs.mkdirSync(agentDir);
+		fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ subagents: { requiredExtensions: files(dir) } }));
+		const previous = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		t.after(() => {
+			if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previous;
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+		return dir;
+	}
+
+	it("carries the settings entry on native sequential and parallel steps", (t) => {
+		const dir = withRequiredExtensionsSetting(t, (root) => {
+			const guard = path.join(root, "guard.mjs");
+			fs.writeFileSync(guard, "export default () => {};\n");
+			return [guard];
+		});
+		const built = buildAsyncRunnerSteps("required-setting-run", {
+			chain: [{ agent: "worker", task: "first" }, { parallel: [{ agent: "worker", task: "a" }, { agent: "worker", task: "b" }] }],
+			agents: [{ ...agent("worker"), extensions: [], subagentOnlyExtensions: [] }],
+			ctx: { ...ctx, cwd: dir },
+			asyncDir: path.join(dir, "async"),
+			maxSubagentDepth: 2,
+		});
+		assert.ok("steps" in built, JSON.stringify(built));
+		const parallel = built.steps[1];
+		assert.ok(parallel && "parallel" in parallel && Array.isArray(parallel.parallel));
+		for (const step of [built.steps[0], ...parallel.parallel]) {
+			assert.deepEqual(step && "requiredExtensions" in step ? step.requiredExtensions?.map(({ id }) => id) : undefined, ["subagents.requiredExtensions.guard"]);
+		}
+	});
+
+	it("does not read the setting for a chain whose children all run on external runners", (t) => {
+		const dir = withRequiredExtensionsSetting(t, (root) => [path.join(root, "missing-guard.mjs")]);
+		const external = { ...agent("external"), runner: { type: "external-cli" as const, command: process.execPath, args: ["fake.mjs"] } };
+		const built = buildAsyncRunnerSteps("required-setting-external", { chain: [{ agent: "external", task: "review" }], agents: [external], ctx: { ...ctx, cwd: dir }, asyncDir: path.join(dir, "async"), maxSubagentDepth: 2 });
+		assert.ok("steps" in built, JSON.stringify(built));
+		// A missing cwd stops the launch at the spawn check, after the run records its required extensions.
+		const result = executeAsyncChain("required-setting-external-chain", {
+			chain: [{ agent: "external", task: "review" }],
+			agents: [external],
+			ctx: { ...ctx, cwd: dir, pi: { events: { emit() {} } } as unknown as ExtensionAPI },
+			cwd: path.join(dir, "gone"),
+			artifactConfig: { ...DEFAULT_ARTIFACT_CONFIG, enabled: false },
+			shareEnabled: false,
+			maxSubagentDepth: 2,
+		} as Parameters<typeof executeAsyncChain>[1]);
+		assert.ok(!(result instanceof Promise));
+		const text = JSON.stringify(result.content);
+		assert.doesNotMatch(text, /requiredExtensions/);
+		assert.match(text, /cwd does not exist/);
 	});
 });

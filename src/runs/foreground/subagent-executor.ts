@@ -78,7 +78,7 @@ import { usageBudgetExceededMessage, usageBudgetState, validateUsageBudgetConfig
 import { assertAgentAllowedByCapabilityCeiling, intersectSubagentCapabilityCeilings, resolveCurrentSubagentCapabilityCeiling, type ResolvedSubagentCapabilityCeiling } from "../shared/capability-ceiling.ts";
 import { isAgentContract } from "../shared/agent-contract.ts";
 import { normalizeExtensionBindings, type ExtensionBindings } from "../shared/extension-bindings.ts";
-import { assertRequiredChildExtensionsAdmitted, hasMandatoryRequiredChildExtensions, readRetainedRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
+import { assertRequiredChildExtensionsAdmitted, hasMandatoryRequiredChildExtensions, readRetainedRequiredChildExtensions, resolveRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
 import { resolveLaunchRequiredChildExtensions } from "../shared/launch-required-extensions.ts";
 import { capInlineOutput, finalizeSingleOutput, injectSingleOutputInstruction, normalizeSingleOutputOverride, outputPathMappingFromTask, resolveSingleOutputPath, validateFileOnlyOutputMode } from "../shared/single-output.ts";
 import { cleanupStructuredOutputRuntime, createStructuredOutputRuntime } from "../shared/structured-output.ts";
@@ -5729,9 +5729,11 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			const acceptanceErrors = validateAcceptanceInput(requestParams.acceptance);
 			if (acceptanceErrors.length > 0) return buildRequestedModeError(requestParams, acceptanceErrors.join(" "));
 			// Capture mandatory host extensions at admission: script children may launch after the host disposes its registration.
+			// Without a mandatory entry nothing is retained and each child resolves its own snapshot, so settings are read only then.
+			const workflowSessionId = ctx.sessionManager.getSessionId() ?? undefined;
 			let admittedRequiredExtensions: RequiredChildExtensionSnapshot;
 			try {
-				admittedRequiredExtensions = retainedRequiredExtensions ?? deps.childRuntime?.requiredExtensions ?? resolveLaunchRequiredChildExtensions({ sessionId: ctx.sessionManager.getSessionId() ?? undefined, cwd: resolveRequestedCwd(ctx.cwd, requestParams.cwd), projectTrusted: sessionProjectTrust(ctx), readSettings: !deps.childRuntime });
+				admittedRequiredExtensions = retainedRequiredExtensions ?? deps.childRuntime?.requiredExtensions ?? resolveLaunchRequiredChildExtensions({ sessionId: workflowSessionId, cwd: resolveRequestedCwd(ctx.cwd, requestParams.cwd), projectTrusted: sessionProjectTrust(ctx), readSettings: !deps.childRuntime && hasMandatoryRequiredChildExtensions(resolveRequiredChildExtensions(workflowSessionId)) });
 			} catch (error) { return buildRequestedModeError(requestParams, error instanceof Error ? error.message : String(error)); }
 			const workflowRequiredExtensions = hasMandatoryRequiredChildExtensions(admittedRequiredExtensions) ? admittedRequiredExtensions : undefined;
 			const foregroundWorkflowRunId = encodeIndexSegment(_id);

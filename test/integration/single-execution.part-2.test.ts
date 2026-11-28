@@ -3980,6 +3980,18 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(JSON.stringify(result.details?.results?.[0]?.launchResolvedExtensions).includes(extensionPath), false);
 	});
 
+	it("loads subagents.requiredExtensions in a foreground single child whose agent sets extensions: []", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+		mockPi.onCall({ output: "guard loaded" });
+		const guard = path.join(tempDir, "guard.mjs");
+		fs.writeFileSync(guard, "export default function () {}\n");
+		fs.writeFileSync(path.join(process.env.PI_CODING_AGENT_DIR!, "settings.json"), JSON.stringify({ subagents: { requiredExtensions: [guard] } }));
+		const result = await makeExecutor([makeAgent("echo", { extensions: [], subagentOnlyExtensions: [] })]).execute("foreground-setting", { agent: "echo", task: "Load the guard" }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+
+		assert.equal(result.isError, undefined);
+		assert.deepEqual(readCall().launch?.extensionPaths, [fs.realpathSync(guard)]);
+		assert.deepEqual(result.details?.results?.[0]?.launchResolvedExtensions?.required, ["subagents.requiredExtensions.guard"]);
+	});
+
 	it("routes foreground artifacts to the configured session directory", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		mockPi.onCall({ output: "session artifact result" });
 		const sessionFile = path.join(tempDir, "sessions", "parent-session", "session.jsonl");

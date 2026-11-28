@@ -92,7 +92,7 @@ import { normalizeExtensionBindings, omitExtensionBindingsEnv, type ExtensionBin
 import { omitGitRoutingEnv } from "../shared/git-environment.ts";
 import { assertWorkflowLaneKey, normalizeWorkflowLaneMetadata } from "../shared/lane-metadata.ts";
 import { recoveryDescriptorPath } from "../shared/run-launch-folder.ts";
-import { assertRequiredChildExtensionsAdmitted, writeRetainedRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
+import { assertRequiredChildExtensionsAdmitted, hasMandatoryRequiredChildExtensions, resolveRequiredChildExtensions, writeRetainedRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
 import { resolveLaunchRequiredChildExtensions } from "../shared/launch-required-extensions.ts";
 import { waitCall } from "../../shared/wait-call.ts";
 
@@ -1644,7 +1644,10 @@ export function executeAsyncChain(
 	const initialCompletionOwnerId = ctx.completionOwnerId ?? currentCompletionOwnerId();
 	const completionOwnerProcess = currentRecordedPid();
 	try {
-		writeRetainedRequiredChildExtensions(asyncDir, params.requiredExtensions ?? ctx.childRuntime?.requiredExtensions ?? resolveLaunchRequiredChildExtensions({ sessionId: launchParentSessionId ?? undefined, cwd: runnerCwd, projectTrusted: ctx.projectTrusted, readSettings: !ctx.childRuntime }));
+		// The snapshot is retained (and replaces appended steps' own resolution) only with a mandatory host entry,
+		// which already refused every external or placed step, so settings are read only then.
+		const hostExtensions = resolveRequiredChildExtensions(launchParentSessionId ?? undefined);
+		writeRetainedRequiredChildExtensions(asyncDir, params.requiredExtensions ?? ctx.childRuntime?.requiredExtensions ?? resolveLaunchRequiredChildExtensions({ sessionId: launchParentSessionId ?? undefined, cwd: runnerCwd, projectTrusted: ctx.projectTrusted, readSettings: !ctx.childRuntime && hasMandatoryRequiredChildExtensions(hostExtensions) }));
 	} catch (error) {
 		fs.rmSync(asyncDir, { recursive: true, force: true });
 		return formatAsyncStartError(resultMode, `Failed to record required child extensions: ${error instanceof Error ? error.message : String(error)}`);
