@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { installRunnerHttpDispatcher } from "./runner-http-dispatcher.ts";
+import { deadlineCheckpointTarget } from "./deadline-checkpoint.ts";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
 import { extractReportedProgress } from "../../shared/reported-progress.ts";
 import { withResultRunLease, writeAsyncResultFile, writePendingAsyncResultFile } from "./result-files.ts";
@@ -3566,17 +3567,20 @@ export async function runSubagent(
 			checkpointTimer = startPausableTimer(checkpointDelayMs, () => {
 				checkpointTimer = undefined;
 				if (timedOut || stopped || interrupted) return;
-				if (!statusPayload.steps.some((step) => step.status === "running")) return;
+				const checkpointTarget = deadlineCheckpointTarget(statusPayload.steps);
+				if (checkpointTarget === "drop") return;
 				const now = Date.now();
 				const seconds = Math.round(runTimer.remainingMs() / 1000);
-				deliverSteerRequest({
+				const request: SteerRequest = {
 					type: "steer",
 					id: `deadline-checkpoint-${now}`,
 					ts: now,
 					mode: "steer",
 					source: "deadline-checkpoint",
 					message: `Deadline checkpoint from the runner: this run is killed in about ${seconds} seconds. Finish the current tool call only, then stop and reply with a handoff: changed files, build/test state, remaining work, and commit/PR state. Do not start new work.`,
-				});
+				};
+				if (checkpointTarget === "deliver") deliverSteerRequest(request);
+				else pendingStepSteers.push(request);
 			});
 		}
 	}
