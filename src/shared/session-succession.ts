@@ -5,8 +5,9 @@ const MAX_INHERITED_SESSIONS = 8;
 const MAX_RECORDED_SESSIONS = 64;
 
 const KEPT_WORK_KEY = Symbol.for("pi-subagents.sessions-keeping-work");
+const REPLACED_AT_KEY = Symbol.for("pi-subagents.session-replaced-at");
 
-type SuccessionGlobal = typeof globalThis & { [SUCCESSION_KEY]?: Map<string, readonly string[]>; [KEPT_WORK_KEY]?: Set<string> };
+type SuccessionGlobal = typeof globalThis & { [SUCCESSION_KEY]?: Map<string, readonly string[]>; [KEPT_WORK_KEY]?: Set<string>; [REPLACED_AT_KEY]?: Map<string, number> };
 
 function successions(): Map<string, readonly string[]> {
 	const runtime = globalThis as SuccessionGlobal;
@@ -18,6 +19,12 @@ function keptWork(): Set<string> {
 	const runtime = globalThis as SuccessionGlobal;
 	runtime[KEPT_WORK_KEY] ??= new Set();
 	return runtime[KEPT_WORK_KEY];
+}
+
+function replacedAt(): Map<string, number> {
+	const runtime = globalThis as SuccessionGlobal;
+	runtime[REPLACED_AT_KEY] ??= new Map();
+	return runtime[REPLACED_AT_KEY];
 }
 
 /**
@@ -46,6 +53,9 @@ export function recordSessionReplacement(sessionId: string, previousSessionId: s
 	successions().delete(sessionId);
 	successions().set(sessionId, chain.slice(0, MAX_INHERITED_SESSIONS));
 	while (successions().size > MAX_RECORDED_SESSIONS) successions().delete(successions().keys().next().value!);
+	// A repeated start of the same replacement (RPC rebind) keeps the time the session first left.
+	if (!replacedAt().has(previousSessionId)) replacedAt().set(previousSessionId, Date.now());
+	while (replacedAt().size > MAX_RECORDED_SESSIONS) replacedAt().delete(replacedAt().keys().next().value!);
 }
 
 /**
@@ -59,6 +69,7 @@ export function recordSessionStart(sessionId: string, startup: boolean): void {
 		successions().delete(sessionId);
 		keptWork().delete(sessionId);
 	}
+	replacedAt().delete(sessionId);
 	for (const [id, chain] of successions()) {
 		if (chain.includes(sessionId)) successions().set(id, chain.filter((inherited) => inherited !== sessionId));
 	}
@@ -67,4 +78,9 @@ export function recordSessionStart(sessionId: string, startup: boolean): void {
 /** Sessions this process replaced on the way to sessionId, newest first; their runs belong to sessionId. */
 export function inheritedSessionIds(sessionId: string): readonly string[] {
 	return successions().get(sessionId) ?? [];
+}
+
+/** When this process last replaced sessionId; it has not run here since. */
+export function sessionReplacedAt(sessionId: string): number | undefined {
+	return replacedAt().get(sessionId);
 }

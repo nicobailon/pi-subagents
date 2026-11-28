@@ -9,7 +9,7 @@ import type { ParentWake } from "../shared/parent-wake.ts";
 import { ASYNC_DIR, INTERCOM_DETACH_REQUEST_EVENT, POLL_INTERVAL_MS, TEMP_ROOT_DIR, type ControlEvent, type IntercomEventBus, type SubagentState } from "../shared/types.ts";
 import { readStatus } from "../shared/utils.ts";
 import { inheritedSessionIds } from "../shared/session-succession.ts";
-import { ownsRun } from "../runs/shared/run-ownership.ts";
+import { ownsRunStartedBeforeReplacement } from "../runs/shared/run-ownership.ts";
 import { writeAtomicJson, writePrivateAtomicJson } from "../shared/atomic-json.ts";
 import { shouldUseNativeFsWatch } from "../shared/watch-strategy.ts";
 import { MODEL_ONLY_TOOL } from "../shared/extension-context.ts";
@@ -445,10 +445,11 @@ function requestMatchesOwner(request: SupervisorRequest, state: Pick<SubagentSta
 	// orchestratorSessionId is Pi's runtime session id, while inherited sessions are known by session file,
 	// so an inherited run's ask is matched through the run's recorded owner. This runs inside the poll's
 	// timers and watchers, where a throw exits Pi, so an unreadable status counts as not owned.
+	// A run the replaced session started after the switch was launched where it is open again, which answers it.
 	if (!state.currentSessionId || inheritedSessionIds(state.currentSessionId).length === 0) return false;
 	if (!request.runId || request.runId.startsWith(".") || path.basename(request.runId) !== request.runId) return false;
 	try {
-		return ownsRun(state.currentSessionId, readStatus(path.join(ASYNC_DIR, request.runId))?.sessionId);
+		return ownsRunStartedBeforeReplacement(state.currentSessionId, readStatus(path.join(ASYNC_DIR, request.runId)));
 	} catch {
 		return false;
 	}
