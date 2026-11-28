@@ -2129,6 +2129,39 @@ syncBuiltinESMExports();
 		}
 	});
 
+	for (const trusted of [false, true]) {
+		it(`append-step ${trusted ? "keeps" : "ignores"} a${trusted ? " trusted" : "n untrusted"} project's subagents.requiredExtensions`, { skip: !createSubagentExecutor ? "executor not available" : undefined }, async () => {
+			const runId = `append-setting-${trusted}-${Date.now().toString(36)}`;
+			const asyncDir = path.join(ASYNC_DIR, runId);
+			const budget = createRunFanoutBudget(runId, 8);
+			const project = path.join(tempDir, "project");
+			const projectExtension = path.join(project, "project-guard.mjs");
+			fs.mkdirSync(path.join(project, ".pi"), { recursive: true });
+			fs.writeFileSync(projectExtension, "export default function () {}\n");
+			fs.writeFileSync(path.join(project, ".pi", "settings.json"), JSON.stringify({ subagents: { requiredExtensions: [projectExtension] } }));
+			const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+			process.env.PI_CODING_AGENT_DIR = path.join(tempDir, "agent");
+			try {
+				fs.mkdirSync(asyncDir, { recursive: true });
+				fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
+					runId, sessionId: "session-123", mode: "chain", state: "running", startedAt: 100, lastUpdate: 200, cwd: project, chainStepCount: 1,
+					steps: [{ agent: "worker", status: "running" }],
+				}));
+				writeRunFanoutBudgetDescriptor(asyncDir, budget);
+				const ctx = { ...makeMinimalCtx(project), isProjectTrusted: () => trusted };
+				const result = await makeAsyncExecutor([makeAgent("worker")]).execute(`append-setting-${trusted}`, { action: "append-step", id: runId, step: { agent: "worker", task: "Review" } }, new AbortController().signal, undefined, ctx) as AsyncExecutionResult;
+				assert.equal(result.isError, undefined, result.content[0]?.text ?? "append failed");
+				const ids = readPendingChainAppendRequests(asyncDir)[0]?.steps[0]?.requiredExtensions?.map(({ id }) => id) ?? [];
+				assert.deepEqual(ids, trusted ? ["subagents.requiredExtensions.project-guard"] : []);
+			} finally {
+				if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+				else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+				fs.rmSync(asyncDir, { recursive: true, force: true });
+				fs.rmSync(budget.directory, { recursive: true, force: true });
+			}
+		});
+	}
+
 	it("append-step queues only agents whose launcher matches the running runner's, refusing before progress files are written", { skip: !createSubagentExecutor ? "executor not available" : undefined }, async () => {
 		const budget = (runId: string) => createRunFanoutBudget(runId, 8);
 		const progressPath = path.join(tempDir, "progress.md");

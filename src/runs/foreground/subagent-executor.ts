@@ -1494,6 +1494,7 @@ function appendStepToAsyncChain(input: {
 		interactive: input.ctx.hasUI,
 		permissions: input.deps.config.permissions,
 		childRuntime: input.deps.childRuntime,
+		projectTrusted: sessionProjectTrust(input.ctx),
 	});
 	// Appended steps run inside the already-running runner, so they must use its launcher (or none).
 	// Checked before building, which can write progress files. A mix is refused by the builder.
