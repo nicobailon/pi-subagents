@@ -1553,6 +1553,17 @@ describe("completion notice output size", () => {
 		}));
 		assert.match(withStoppedSibling, /^Background task failed: \*\*workflow\*\*/);
 		assert.match(withStoppedSibling, /- key=sibling run=child-sibling status=stopped\n/);
+
+		const raceWinner = formatSingleCompletion(buildCompletionDetails({
+			id: "workflow-race", runId: "workflow-race", mode: "workflow", agent: "workflow", success: true, state: "complete",
+			summary: "Workflow completed.",
+			results: [
+				{ workflowKey: "fast", runId: "child-fast", agent: "worker", success: true, output: "Fast." },
+				{ workflowKey: "slow", runId: "child-slow", agent: "worker", success: false, stopped: true, output: "", error: "Workflow script completed." },
+			],
+		}));
+		assert.match(raceWinner, /^Background task completed: \*\*workflow\*\*/);
+		assert.match(raceWinner, /- key=slow run=child-slow status=stopped\n/);
 	});
 });
 
