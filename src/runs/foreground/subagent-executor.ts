@@ -4981,8 +4981,11 @@ function workflowRunningChildrenSummary(children: WorkflowScriptChildResult[]): 
 
 function workflowResultChildren(children: WorkflowScriptChildResult[], status: AsyncStatus, includeFailureFields: boolean) {
 	return withWorkflowRevivals(DIRS.async, status.runId, children).map((child) => {
-		const sessionName = status.steps?.find((step) => step.workflowKey === child.key)?.sessionName;
-		return { workflowKey: child.key, ...(child.agent ? { agent: child.agent } : {}), ...(child.runId ? { runId: child.runId } : {}), ...(child.revival ? { revival: formatWorkflowKeyRevival(child.revival) } : {}), ...(sessionName ? { sessionName } : {}), ...workflowChildAccountingFields(child), output: child.output, outputState: child.output.trim() || child.structuredOutput !== undefined ? "present" : "absent", structuredOutput: child.structuredOutput, ...(child.state === "running" ? { state: "running" } : { success: child.ok }), ...(!child.ok && child.error ? { error: child.error } : {}), ...(child.asyncDir ? { asyncDir: child.asyncDir } : {}), ...(child.outputReference ? { outputReference: child.outputReference } : {}), ...(includeFailureFields && child.terminalOutcome ? { terminalOutcome: child.terminalOutcome } : {}), ...(child.outputPathMapping ? { outputPathMapping: child.outputPathMapping } : {}), ...(child.stopped ? { stopped: true } : {}), ...(child.interrupted ? { interrupted: true } : {}), ...(includeFailureFields && child.detached && status.state !== "complete" ? { detached: true } : {}), ...(child.outputArtifactPath || child.outputReference ? { artifactPaths: { outputPath: child.outputArtifactPath ?? child.outputReference } } : {}) };
+		const step = status.steps?.find((candidate) => candidate.workflowKey === child.key);
+		const sessionName = step?.sessionName;
+		// A child stopped because its workflow ended has no result of its own yet; its launch recorded the run id.
+		const runId = child.runId ?? step?.runId;
+		return { workflowKey: child.key, ...(child.agent ? { agent: child.agent } : {}), ...(runId ? { runId } : {}), ...(child.revival ? { revival: formatWorkflowKeyRevival(child.revival) } : {}), ...(sessionName ? { sessionName } : {}), ...workflowChildAccountingFields(child), output: child.output, outputState: child.output.trim() || child.structuredOutput !== undefined ? "present" : "absent", structuredOutput: child.structuredOutput, ...(child.state === "running" ? { state: "running" } : { success: child.ok }), ...(!child.ok && child.error ? { error: child.error } : {}), ...(child.asyncDir ? { asyncDir: child.asyncDir } : {}), ...(child.outputReference ? { outputReference: child.outputReference } : {}), ...(includeFailureFields && child.terminalOutcome ? { terminalOutcome: child.terminalOutcome } : {}), ...(child.outputPathMapping ? { outputPathMapping: child.outputPathMapping } : {}), ...(child.stopped ? { stopped: true } : {}), ...(child.interrupted ? { interrupted: true } : {}), ...(includeFailureFields && child.detached && status.state !== "complete" ? { detached: true } : {}), ...(child.outputArtifactPath || child.outputReference ? { artifactPaths: { outputPath: child.outputArtifactPath ?? child.outputReference } } : {}) };
 	});
 }
 
@@ -6543,7 +6546,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 								// A successful child of a running workflow needs no decision: status and the workflow's final notice carry it.
 								// One model-visible message per child grows the parent's context, and a burst of them moves the cache
 								// breakpoint past the provider's lookback, so the next request misses the cache (#3392).
-								if (notification.outcome !== "completed" || !notification.workflowRunning) {
+								// A child stopped because its workflow ended is listed in the workflow's final notice, so a second message only repeats it.
+								const stoppedByWorkflowEnd = notification.outcome === "stopped" && !notification.workflowRunning;
+								if ((notification.outcome !== "completed" || !notification.workflowRunning) && !stoppedByWorkflowEnd) {
 									try {
 										const triggerTurn = scheduledCompletionTriggersTurn(requestParams.scheduleOrigin, notification.outcome);
 										const content = formatIncrementalChildCompletion(notification);
