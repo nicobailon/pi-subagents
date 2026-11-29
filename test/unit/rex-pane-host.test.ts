@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { localMachineAccess } from "../../src/runs/shared/local-machine-access.ts";
 import { formatHerdrMachineRunnerUnsupported, resolveMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
-import { closeOwnedRexPane, connectRex, rexPaneHost, RexPlacedRunOwner } from "../../src/runs/shared/rex-pane-host.ts";
+import { closeOwnedRexPane, connectRex, REX_TAB_TITLE_NAME_MAX_CHARS, rexPaneHost, RexPlacedRunOwner, rexTabTitle } from "../../src/runs/shared/rex-pane-host.ts";
 import type { RexMachineReference } from "../../src/shared/types.ts";
 
 // A fake `rex` on disk: it logs its argv, prints <kind>.out when present, and exits with the next scripted code for each command kind.
@@ -101,6 +101,25 @@ describe("Rex pane host exit codes and cleanup", { skip: process.platform === "w
 			await assert.rejects(launch(), /window new exited with code 1/u);
 			assert.equal(calls().filter((call) => call.includes(" block close ")).length, 1);
 		} finally { restore(); }
+	});
+
+	it("titles a named child's tab with its session name and run-id suffix, and cleans up by that title", async () => {
+		const connection = await connect(), restore = withEnv({ PI_SUBAGENT_PI_BINARY: "/bin/echo" }), label = "delegate: fix login retry · 89abcdef";
+		fs.writeFileSync(path.join(dir, "session.out"), JSON.stringify({ session_id: session, windows: [{ window_id: "window:w9", label, layers: [{ blocks: [{ block_id: "block:b9" }] }] }] }));
+		try {
+			fs.writeFileSync(path.join(dir, "window.out"), "not json"); script("inspect", [0, 3]); script("close", [0]);
+			await assert.rejects(rexPaneHost.launch(connection, machine, "run_0123456789abcdef", "/tmp/unused", { kind: "pi", name: "pi", title: "delegate: fix login retry", args: [] }, async () => { throw new Error("onPane must not run for an unparsed window"); }), /window new returned malformed JSON/u);
+			assert.match(calls().find((call) => call.includes(" window new ")) ?? "", new RegExp(`window new -s ${session} ${label} -c /tmp `, "u"));
+			assert.equal(calls().filter((call) => call.includes(" block close ")).length, 1);
+		} finally { restore(); }
+	});
+
+	it("derives a one-line, bounded tab title and falls back to subagent-<suffix>", () => {
+		assert.equal(rexTabTitle(undefined, "run_0123456789abcdef"), "subagent-89abcdef");
+		assert.equal(rexTabTitle(" \n\t ", "run_0123456789abcdef"), "subagent-89abcdef");
+		assert.equal(rexTabTitle("worker:\n  map\ttests", "run_0123456789abcdef"), "worker: map tests · 89abcdef");
+		const long = rexTabTitle("x".repeat(100), "run_0123456789abcdef");
+		assert.equal(long, `${"x".repeat(REX_TAB_TITLE_NAME_MAX_CHARS - 1)}… · 89abcdef`);
 	});
 
 	it("keeps the bridge socket path within the macOS 103-byte limit for a 65-character run id", async () => {
