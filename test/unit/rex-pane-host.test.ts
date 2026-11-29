@@ -137,6 +137,16 @@ describe("machine 'local' resolution", { skip: process.platform === "win32" }, (
 		assert.equal(fs.readFileSync(path.join(dir, "selectors"), "utf8").trim(), "unset unset unset");
 	});
 
+	it("finds the session from REX_BLOCK when Rex exports no REX_SESSION, and fails closed for a block the server does not know", () => {
+		const blockOnly = parentEnv({ REX_BLOCK: "block:parent", REX_SERVER: "unix:///tmp/fake-rex.sock" });
+		fs.writeFileSync(path.join(dir, "inspect.out"), JSON.stringify({ block_id: "block:parent", session_id: session }));
+		const placement = resolveMachinePlacement({ machine: "local", cwd: dir, env: blockOnly, herdrBin: path.join(dir, "no-herdr") });
+		assert.deepEqual(placement, { machine: { provider: "rex", id: "local", session, server: "unix:///tmp/fake-rex.sock", cwd: dir } });
+		assert.deepEqual(fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n"), ["--autostart=false -S unix:///tmp/fake-rex.sock block inspect block:parent --json", `--autostart=false -S unix:///tmp/fake-rex.sock session inspect ${session} --json`]);
+		fs.rmSync(path.join(dir, "inspect.out")); fs.writeFileSync(path.join(dir, "inspect"), "3\n");
+		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: blockOnly }), /not running inside Rex/u);
+	});
+
 	it("fails closed outside Rex, for a session the server does not know, and when the server is unreachable", () => {
 		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: parentEnv() }), /running in neither Herdr \(HERDR_ENV=1 with HERDR_PANE_ID\), Herdr Core \(HC_TERMINAL_ID\), nor Rex/u);
 		assert.equal(fs.existsSync(path.join(dir, "calls")), false);
