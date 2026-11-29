@@ -201,11 +201,13 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 			const aSettled = () => fs.existsSync(eventsPath) && fs.readFileSync(eventsPath, "utf-8").includes(`"type":"subagent.workflow.child_settled","childKey":"a"`);
 			for (let attempt = 0; attempt < 250 && !(fs.existsSync(resultPath) && aSettled()); attempt++) await new Promise((resolve) => setTimeout(resolve, 20));
 			assert.ok(aSettled(), "the stopped sibling should settle");
-			const persisted = JSON.parse(fs.readFileSync(resultPath, "utf-8")) as { results?: Array<{ workflowKey?: string; runId?: string; stopped?: boolean; success?: boolean }> };
+			const persisted = JSON.parse(fs.readFileSync(resultPath, "utf-8")) as { results?: Array<{ workflowKey?: string; runId?: string; stopped?: boolean; success?: boolean }>; workflowChildren?: { children?: Array<{ childId?: string; state?: string; runId?: string }> } };
 			const sibling = persisted.results?.find((child) => child.workflowKey === "a");
 			assert.equal(sibling?.stopped, true, "the workflow result should list the stopped sibling");
 			assert.equal(sibling?.success, false);
 			assert.ok(sibling?.runId, "the stopped sibling should keep its run id");
+			const row = persisted.workflowChildren?.children?.find((child) => child.childId === "a");
+			assert.deepEqual({ state: row?.state, runId: row?.runId }, { state: "stopped", runId: sibling.runId });
 			assert.equal(sent.some((message) => message.customType === "subagent-incremental-child-notify" && message.content?.includes("**a**")), false);
 		});
 	}

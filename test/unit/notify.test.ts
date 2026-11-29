@@ -1542,6 +1542,17 @@ describe("completion notice output size", () => {
 			results: [{ workflowKey: "fix", runId: "child-fix", agent: "worker", success: false, output: "Partial work.", error: "Tool budget exhausted" }],
 		}));
 		assert.match(workflow, /- key=fix run=child-fix status=failed\n(?: {2}.*\n)*? {2}Error: Tool budget exhausted\n/);
+
+		const withStoppedSibling = formatSingleCompletion(buildCompletionDetails({
+			id: "workflow-failed", runId: "workflow-failed", mode: "workflow", agent: "workflow", success: false, state: "failed",
+			summary: "Workflow failed.",
+			results: [
+				{ workflowKey: "fix", runId: "child-fix", agent: "worker", success: false, output: "Partial work.", error: "Tool budget exhausted" },
+				{ workflowKey: "sibling", runId: "child-sibling", agent: "worker", success: false, stopped: true, output: "", error: "Run 'fix' failed: Tool budget exhausted" },
+			],
+		}));
+		assert.match(withStoppedSibling, /^Background task failed: \*\*workflow\*\*/);
+		assert.match(withStoppedSibling, /- key=sibling run=child-sibling status=stopped\n/);
 	});
 });
 

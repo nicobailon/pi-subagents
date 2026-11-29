@@ -714,10 +714,12 @@ function completionBatchKey(result: CompletionNotification): string {
 export function buildCompletionDetails(result: CompletionNotification): SubagentNotifyDetails {
 	const agent = result.agent ?? "unknown";
 	const summary = typeof result.summary === "string" ? result.summary : "";
+	// A failed workflow stops the children still running; their stops do not make the workflow itself stopped.
+	const workflowFailed = (result.mode === "workflow" || agent === "workflow") && result.state === "failed";
 	const stopped = result.stopped === true
 		|| result.state === "stopped"
 		|| (result.success !== true && result.exitCode !== 0 && isUnexplainedProcessSignal(result))
-		|| result.results?.some((child) => child.stopped === true
+		|| !workflowFailed && result.results?.some((child) => child.stopped === true
 			|| child.status === "stopped"
 			|| (child.success !== true && child.exitCode !== 0 && isUnexplainedProcessSignal(child))) === true;
 	const paused = !stopped && !result.success && (
