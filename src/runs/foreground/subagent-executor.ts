@@ -2030,6 +2030,15 @@ function resolveRequestedResumeTarget(params: SubagentParamsLike, deps: Executor
 	return resolveResumeTarget(params, deps.state, { asyncRequireSessionFile: false });
 }
 
+/** The label a revived child keeps: the source child's session name without the agent prefix deriveChildSessionName adds. */
+export function revivedChildLabel(target: { agent?: string; sessionName?: string }): string | undefined {
+	const name = target.sessionName?.trim();
+	if (!name) return undefined;
+	const prefix = target.agent ? `${target.agent}: ` : "";
+	const label = prefix && name.startsWith(prefix) ? name.slice(prefix.length).trim() : name;
+	return label || undefined;
+}
+
 async function resumeAsyncRun(input: {
 	params: SubagentParamsLike;
 	requestCwd: string;
@@ -2409,6 +2418,8 @@ async function resumeAsyncRun(input: {
 		agent: target.agent,
 		// A resume may name a machine; a pane on this machine restores the child's transcript (serializeHerdrPiLaunch).
 		machine: input.params.machine,
+		// Keep the child's name: its session, status row and pane title, instead of an excerpt of the revival prompt.
+		label: input.params.label ?? revivedChildLabel(target),
 		task: buildRevivedAsyncTask(target as Parameters<typeof buildRevivedAsyncTask>[0], effectiveFollowUp),
 		goal: effectiveFollowUp,
 		agentConfig,

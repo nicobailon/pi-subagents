@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import type { ChildSessionLaunch } from "../../src/runs/shared/child-session.ts";
 import { serializeHerdrPiLaunch } from "../../src/runs/shared/herdr-placed-run.ts";
 import { closePlacedRunPanes, openPlacedRunPanes } from "../../src/runs/shared/placed-run-panes.ts";
+import { revivedChildLabel } from "../../src/runs/foreground/subagent-executor.ts";
 import type { PlacementPaneHost, PlacementSockets } from "../../src/runs/shared/placement-host.ts";
 
 const runtime = { runId: "run", agent: "worker", childIndex: 0, fanoutChild: false, depth: 1, maxDepth: 1, inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false, fast: false };
@@ -81,5 +82,14 @@ describe("closing a finished placed run's panes", () => {
 			assert.match(result.failures[0] ?? "", /block:a1: server unreachable/u);
 			assert.equal(openPlacedRunPanes("run-a", journalDir).length, 1, "still open, so a resume keeps refusing");
 		} finally { fs.rmSync(journalDir, { recursive: true, force: true }); }
+	});
+});
+
+describe("a revived child keeps its name", () => {
+	it("reuses the source child's label, without the agent prefix", () => {
+		assert.equal(revivedChildLabel({ agent: "delegate", sessionName: "delegate: memory test" }), "memory test");
+		assert.equal(revivedChildLabel({ agent: "worker", sessionName: "Map the tests" }), "Map the tests", "a workflow label has no prefix");
+		assert.equal(revivedChildLabel({ agent: "worker", sessionName: "  " }), undefined);
+		assert.equal(revivedChildLabel({ agent: "worker" }), undefined, "no name: the revival names itself");
 	});
 });
