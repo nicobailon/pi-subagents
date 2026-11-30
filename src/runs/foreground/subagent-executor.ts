@@ -102,7 +102,7 @@ import {
 	steerWorkflowRun,
 } from "./workflow-foreground-steering.ts";
 import { stopAsyncRun } from "./async-stop-action.ts";
-import { dismissRecoveredWorkflow } from "./async-dismiss-action.ts";
+import { dismissPlacedRunPane, dismissRecoveredWorkflow } from "./async-dismiss-action.ts";
 import { inheritedSessionIds } from "../../shared/session-succession.ts";
 import { promotePausedWorkflowIfSettled, reconcileDetachedWorkflowChildCompletion } from "./workflow-detach-reconcile.ts";
 import { reconcileAsyncRun } from "../background/stale-run-reconciler.ts";
@@ -113,6 +113,7 @@ import { fallbackResultPayloadPathForSessionRun, resultFilePath, retireResultSna
 import { attachRootChildrenToSteps, createNestedRoute, findNestedControlResult, inheritedNestedParentAddressOf, inheritedNestedRouteOf, nestedRunNotActiveMessage, nestedRunScope, resolveNestedAsyncDir, retainNestedLookupRoute, snapshotNestedEventFiles, updateForegroundNestedProjection, writeNestedControlRequest, writeNestedEvent, type NestedParentAddress, type NestedRoute, type NestedRunResolutionScope } from "../shared/nested-events.ts";
 import type { ChildRuntimeConfig } from "../shared/child-runtime-config.ts";
 import { resolveSubagentRunId, type ResolvedSubagentRunId } from "../background/run-id-resolver.ts";
+import { closePlacedRunPanes } from "../shared/placed-run-panes.ts";
 import { formatNestedRunStatusLines } from "../shared/nested-render.ts";
 import { isStoppableAsyncStatusStep, resolveAsyncStatusChild } from "../shared/child-identity.ts";
 import { inspectSubagentStatus } from "../background/run-status.ts";
@@ -2364,6 +2365,10 @@ async function resumeAsyncRun(input: {
 	const agentTimeoutMs = input.params.timeoutMs === undefined && input.params.maxRuntimeMs === undefined ? recoveryAgentConfig.defaultTimeoutMs : undefined;
 	const resumeTimeout = input.absoluteDeadlineAt !== undefined ? {} : resolveSingleAgentLaunchTimeout(agentTimeoutMs === undefined ? input.params : { ...input.params, timeoutMs: agentTimeoutMs }, true, resolveConfigDefaultTimeoutMs(input.deps.config.timeoutMs), input.ctx.hasUI === true);
 	if (resumeTimeout.error) return { content: [{ type: "text", text: resumeTimeout.error }], isError: true, details: { mode: "management", results: [] } };
+	// A finished pane-placed child's pane may still be open, its Pi holding the transcript this resume restores.
+	// Close it first so two Pis never write one session file; refuse while a pane cannot be closed.
+	const paneClose = await closePlacedRunPanes(target.runId);
+	if (paneClose.failures.length) return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': its pane is still open and could not be closed (${paneClose.failures.join("; ")}). Close the pane, then resume again.` }], isError: true, details: { mode: "management", results: [] } };
 	const runId = randomUUID();
 	const topLevelResume = depth === 0 && !inheritedNestedRoute(input.deps) && !input.params.workflowParentRunId;
 	let activeAsyncCapacity: ActiveAsyncCapacityHandle | undefined;
@@ -2402,6 +2407,8 @@ async function resumeAsyncRun(input: {
 		: undefined;
 	const result = await executeAsyncSingle(runId, compactOptional<Parameters<typeof executeAsyncSingle>[1]>({
 		agent: target.agent,
+		// A resume may name a machine; a pane on this machine restores the child's transcript (serializeHerdrPiLaunch).
+		machine: input.params.machine,
 		task: buildRevivedAsyncTask(target as Parameters<typeof buildRevivedAsyncTask>[0], effectiveFollowUp),
 		goal: effectiveFollowUp,
 		agentConfig,
@@ -7683,6 +7690,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
 					return { content: [{ type: "text", text: message }], isError: true, details: { mode: "management", results: [] } };
+				}
+				if (resolved?.kind === "async" || resolved?.kind === "foreground") {
+					const placed = await dismissPlacedRunPane(deps.state, resolved.id, resolved.kind === "async" ? resolved.location.asyncDir : null);
+					if (placed) return placed;
 				}
 				if (resolved?.kind !== "async") {
 					return { content: [{ type: "text", text: `Run '${targetRunId}' is not a recovered workflow.` }], isError: true, details: { mode: "management", results: [] } };
