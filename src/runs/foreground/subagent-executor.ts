@@ -102,7 +102,7 @@ import {
 	steerWorkflowRun,
 } from "./workflow-foreground-steering.ts";
 import { stopAsyncRun } from "./async-stop-action.ts";
-import { dismissRecoveredWorkflow } from "./async-dismiss-action.ts";
+import { dismissPlacedRunPane, dismissRecoveredWorkflow } from "./async-dismiss-action.ts";
 import { inheritedSessionIds } from "../../shared/session-succession.ts";
 import { promotePausedWorkflowIfSettled, reconcileDetachedWorkflowChildCompletion } from "./workflow-detach-reconcile.ts";
 import { reconcileAsyncRun } from "../background/stale-run-reconciler.ts";
@@ -113,6 +113,7 @@ import { fallbackResultPayloadPathForSessionRun, resultFilePath, retireResultSna
 import { attachRootChildrenToSteps, createNestedRoute, findNestedControlResult, inheritedNestedParentAddressOf, inheritedNestedRouteOf, nestedRunNotActiveMessage, nestedRunScope, resolveNestedAsyncDir, retainNestedLookupRoute, snapshotNestedEventFiles, updateForegroundNestedProjection, writeNestedControlRequest, writeNestedEvent, type NestedParentAddress, type NestedRoute, type NestedRunResolutionScope } from "../shared/nested-events.ts";
 import type { ChildRuntimeConfig } from "../shared/child-runtime-config.ts";
 import { resolveSubagentRunId, type ResolvedSubagentRunId } from "../background/run-id-resolver.ts";
+import { closePlacedRunPanes } from "../shared/placed-run-panes.ts";
 import { formatNestedRunStatusLines } from "../shared/nested-render.ts";
 import { isStoppableAsyncStatusStep, resolveAsyncStatusChild } from "../shared/child-identity.ts";
 import { inspectSubagentStatus } from "../background/run-status.ts";
@@ -2029,6 +2030,15 @@ function resolveRequestedResumeTarget(params: SubagentParamsLike, deps: Executor
 	return resolveResumeTarget(params, deps.state, { asyncRequireSessionFile: false });
 }
 
+/** The label a revived child keeps: the source child's session name without the agent prefix deriveChildSessionName adds. */
+export function revivedChildLabel(target: { agent?: string; sessionName?: string }): string | undefined {
+	const name = target.sessionName?.trim();
+	if (!name) return undefined;
+	const prefix = target.agent ? `${target.agent}: ` : "";
+	const label = prefix && name.startsWith(prefix) ? name.slice(prefix.length).trim() : name;
+	return label || undefined;
+}
+
 async function resumeAsyncRun(input: {
 	params: SubagentParamsLike;
 	requestCwd: string;
@@ -2364,6 +2374,14 @@ async function resumeAsyncRun(input: {
 	const agentTimeoutMs = input.params.timeoutMs === undefined && input.params.maxRuntimeMs === undefined ? recoveryAgentConfig.defaultTimeoutMs : undefined;
 	const resumeTimeout = input.absoluteDeadlineAt !== undefined ? {} : resolveSingleAgentLaunchTimeout(agentTimeoutMs === undefined ? input.params : { ...input.params, timeoutMs: agentTimeoutMs }, true, resolveConfigDefaultTimeoutMs(input.deps.config.timeoutMs), input.ctx.hasUI === true);
 	if (resumeTimeout.error) return { content: [{ type: "text", text: resumeTimeout.error }], isError: true, details: { mode: "management", results: [] } };
+	// A finished pane-placed child's pane may still be open, its Pi holding the transcript this resume restores; so may
+	// the pane of an earlier resume of it, recorded under that run. Close every open pane of this run or writing this
+	// transcript first, so two Pis never write one session file; refuse while one cannot be closed or the journal is unreadable.
+	let paneClose: { closed: number; failures: string[] };
+	try { paneClose = await closePlacedRunPanes({ sourceRunId: target.runId, ...(revivalSessionFile ? { sessionFile: revivalSessionFile } : {}) }); } catch (error) {
+		return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': ${error instanceof Error ? error.message : String(error)}` }], isError: true, details: { mode: "management", results: [] } };
+	}
+	if (paneClose.failures.length) return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': its pane is still open and could not be closed (${paneClose.failures.join("; ")}). Close the pane, then resume again.` }], isError: true, details: { mode: "management", results: [] } };
 	const runId = randomUUID();
 	const topLevelResume = depth === 0 && !inheritedNestedRoute(input.deps) && !input.params.workflowParentRunId;
 	let activeAsyncCapacity: ActiveAsyncCapacityHandle | undefined;
@@ -2402,6 +2420,10 @@ async function resumeAsyncRun(input: {
 		: undefined;
 	const result = await executeAsyncSingle(runId, compactOptional<Parameters<typeof executeAsyncSingle>[1]>({
 		agent: target.agent,
+		// A resume may name a machine; a pane on this machine restores the child's transcript (serializeHerdrPiLaunch).
+		machine: input.params.machine,
+		// Keep the child's name: its session, status row and pane title, instead of an excerpt of the revival prompt.
+		label: input.params.label ?? revivedChildLabel(target),
 		task: buildRevivedAsyncTask(target as Parameters<typeof buildRevivedAsyncTask>[0], effectiveFollowUp),
 		goal: effectiveFollowUp,
 		agentConfig,
@@ -7683,6 +7705,17 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
 					return { content: [{ type: "text", text: message }], isError: true, details: { mode: "management", results: [] } };
+				}
+				if (resolved?.kind === "async" || resolved?.kind === "foreground") {
+					// A foreground run is live while its control exists or a remembered child is still running.
+					const foregroundLive = resolved.kind === "foreground" && (deps.state.foregroundControls.has(resolved.id)
+						|| (deps.state.foregroundRuns?.get(resolved.id)?.children.some((child) => child.status === "running" || child.status === "detached") ?? false));
+					const placed = await dismissPlacedRunPane(deps.state, resolved.id, resolved.kind === "async" ? resolved.location.asyncDir : null, { running: foregroundLive });
+					if (placed) return placed;
+					// A finished child with no pane (it ran in the background or in-process) has nothing to close.
+					const asyncStatus = resolved.kind === "async" && resolved.location.asyncDir ? readStatus(resolved.location.asyncDir) : null;
+					const finishedWithoutPane = resolved.kind === "foreground" ? !foregroundLive : asyncStatus !== null && asyncStatus.mode !== "workflow" && asyncStatus.state !== "running" && asyncStatus.state !== "queued";
+					if (finishedWithoutPane) return { content: [{ type: "text", text: `Run '${resolved.id}' has no open pane to close, so there is nothing to dismiss. It stays resumable: subagent({action:"resume", id:"${resolved.id}", message}).` }], details: { mode: "management", results: [] } };
 				}
 				if (resolved?.kind !== "async") {
 					return { content: [{ type: "text", text: `Run '${targetRunId}' is not a recovered workflow.` }], isError: true, details: { mode: "management", results: [] } };
