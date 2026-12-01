@@ -18,7 +18,7 @@ function detailRows(lines: string[]): string[] {
 }
 
 // Each mount resets the layout session that widgets share, so finish one widget before mounting the next.
-function mountWidget(layout: AsyncWidgetLayout, initiallyCollapsed = false) {
+function mountWidget(layout: AsyncWidgetLayout, initiallyCollapsed = false, shownJobs: AsyncJobState[] = jobs) {
 	let widget: Widget | undefined;
 	let expanded = false;
 	const ctx = {
@@ -31,7 +31,7 @@ function mountWidget(layout: AsyncWidgetLayout, initiallyCollapsed = false) {
 	// SAFETY: the TUI path only reads hasUI, mode, and the supplied widget/expansion methods.
 	const tuiContext = ctx as never;
 	renderWidget(tuiContext, []);
-	renderWidget(tuiContext, jobs, initiallyCollapsed, layout);
+	renderWidget(tuiContext, shownJobs, initiallyCollapsed, layout);
 	return {
 		lines: () => widget!.render(120).map((line) => line.trimEnd()),
 		click: () => assert.deepEqual(widget!.handleMouse(click), { handled: true }),
@@ -73,7 +73,7 @@ describe("async widget layout", () => {
 			const folded = widget.lines();
 			assert.equal(folded.length, 1, `${layout}: ${folded.join("\n")}`);
 			// The fold line appends the running round's elapsed time, starting at 0s for a fresh mount.
-			assert.match(folded[0]!, /^ \S subagents \(4\/4 running 0s\)$/);
+			assert.match(folded[0]!, /^ \S subagents \(4 agents running 0s\)$/);
 			widget.click();
 			assert.deepEqual(widget.lines(), unfolded, `${layout}: a second click restores the layout`);
 
@@ -82,6 +82,66 @@ describe("async widget layout", () => {
 			configured.click();
 			assert.deepEqual(configured.lines(), unfolded, `${layout}: a click unfolds a configured widget`);
 		}
+	});
+
+	describe("the folded line reports what the unfolded header reports", () => {
+		const single = (asyncId: string, status: AsyncJobState["status"] = "running"): AsyncJobState => ({ ...jobs[0]!, asyncId, asyncDir: `/tmp/${asyncId}`, status });
+		const workflow = (asyncId: string, status: AsyncJobState["status"]): AsyncJobState => ({
+			asyncId, asyncDir: `/tmp/${asyncId}`, status, mode: "workflow", agents: ["planner"],
+			steps: [{ index: 0, agent: "planner", status: "running" }],
+		} as AsyncJobState);
+		const folded = (shown: AsyncJobState[]) => {
+			const widget = mountWidget("rows", false, shown);
+			const header = widget.lines()[0]!;
+			widget.click();
+			return { header, fold: widget.lines()[0]! };
+		};
+
+		it("counts a workflow's active tasks, not the workflow run", () => {
+			// The tree folds child runs under their parent workflow, and the header counts the
+			// children as the running agents. The folded line must agree instead of counting
+			// "1 workflow run" or the parent row plus its children.
+			const child = { ...single("run-child"), parentWorkflowRunId: "run-workflow" };
+			const shown = [workflow("run-workflow", "running"), child, ...Array.from({ length: 5 }, (_, index) => single(`run-single-${index}`))];
+			const { header, fold } = folded(shown);
+			assert.match(header, /^ \S Async agents · 6 agents running$/);
+			assert.match(fold, /^ \S subagents \(6 agents running \d+s\)$/);
+		});
+
+		it("counts a workflow's running child tasks as agents", () => {
+			const children = ["task-1", "task-2"].map((task) => ({ ...single(`run-${task}`), workflowKey: task, parentWorkflowRunId: "run-workflow" }));
+			const { header, fold } = folded([workflow("run-workflow", "running"), ...children]);
+			assert.match(header, /^ \S Async agents · 2 agents running$/);
+			assert.match(fold, /^ \S subagents \(2 agents running \d+s\)$/);
+		});
+
+		it("counts a promoted child of a finished workflow as its own row", () => {
+			const child = { ...single("run-child"), parentWorkflowRunId: "run-workflow" };
+			const { header, fold } = folded([workflow("run-workflow", "complete"), child, single("run-a"), single("run-b")]);
+			assert.match(header, /^ \S Async agents · 3 agents running$/);
+			assert.match(fold, /^ \S subagents \(3 agents running \d+s\)$/);
+		});
+
+		it("keeps attention counts visible while other runs are active", () => {
+			const { header, fold } = folded([single("run-a"), single("run-b", "failed"), single("run-c", "queued")]);
+			assert.match(header, /^ \S Async agents · 1 agent running, 1 queued, 1 failed$/);
+			assert.match(fold, /^ \S subagents \(1 agent running \d+s, 1 queued, 1 failed\)$/);
+		});
+
+		it("reports a failure inside a running workflow and the run that owns it", () => {
+			// The workflow's only child failed, so no agent is active: the card still has to say the
+			// workflow is running and that the child failed.
+			const child = { ...single("run-child", "failed"), parentWorkflowRunId: "run-workflow" };
+			const { header, fold } = folded([workflow("run-workflow", "running"), child]);
+			assert.match(header, /^ \S Async agents · 1 running, 1 failed$/);
+			assert.match(fold, /^ \S subagents \(1 running \d+s, 1 failed\)$/);
+		});
+
+		it("reports finished and queued runs the same way when nothing is active", () => {
+			const { header, fold } = folded([single("run-a"), single("run-b"), single("run-c", "queued"), single("run-d", "complete")]);
+			assert.match(header, /^ \S Async agents · 2 agents running, 1 queued$/);
+			assert.match(fold, /^ \S subagents \(2 agents running \d+s, 1 queued\)$/);
+		});
 	});
 
 	it("shows the detailed layout while Pi's expand key is on, in both layouts", () => {
@@ -116,11 +176,11 @@ describe("async widget layout", () => {
 
 		it("counts up from the start of the round", () => {
 			const show = foldedWidget();
-			assert.match(show([job("a", "running")]), /\(1\/1 running 0s\)$/);
+			assert.match(show([job("a", "running")]), /\(1 agent running 0s\)$/);
 			clock += 5_000;
-			assert.match(show([job("a", "running")]), /\(1\/1 running 5s\)$/);
+			assert.match(show([job("a", "running")]), /\(1 agent running 5s\)$/);
 			clock += 3_600_000;
-			assert.match(show([job("a", "running")]), /\(1\/1 running 1h0m5s\)$/);
+			assert.match(show([job("a", "running")]), /\(1 agent running 1h0m5s\)$/);
 		});
 
 		it("drops the elapsed time when the round ends and restarts it for the next round", () => {
@@ -130,9 +190,9 @@ describe("async widget layout", () => {
 			assert.match(show([job("a", "running")]), /running 10s\)$/);
 			assert.match(show([job("a", "complete")]), /\(1\/1 done\)$/);
 			clock += 7_000;
-			assert.match(show([job("a", "complete"), job("b", "running")]), /\(1\/2 running 0s\)$/);
+			assert.match(show([job("a", "complete"), job("b", "running")]), /\(1 agent running 0s\)$/);
 			clock += 4_000;
-			assert.match(show([job("a", "complete"), job("b", "running")]), /\(1\/2 running 4s\)$/);
+			assert.match(show([job("a", "complete"), job("b", "running")]), /\(1 agent running 4s\)$/);
 		});
 
 		it("keeps a separate clock per mounted widget", () => {
@@ -145,7 +205,43 @@ describe("async widget layout", () => {
 		});
 
 		it("starts a restored round at the oldest running job's start", () => {
-			assert.match(foldedWidget()([job("a", "running", clock - 12 * 60_000)]), /\(1\/1 running 12m0s\)$/);
+			assert.match(foldedWidget()([job("a", "running", clock - 12 * 60_000)]), /\(1 agent running 12m0s\)$/);
 		});
+	});
+});
+
+describe("mounted async widgets", () => {
+	let rows: PropertyDescriptor | undefined;
+	let now: typeof Date.now;
+	let clock = 2_000;
+	beforeEach(() => {
+		rows = Object.getOwnPropertyDescriptor(process.stdout, "rows");
+		Object.defineProperty(process.stdout, "rows", { configurable: true, value: 60 });
+		now = Date.now;
+		clock = 2_000;
+		Date.now = () => clock;
+	});
+	afterEach(() => {
+		Date.now = now;
+		if (rows) Object.defineProperty(process.stdout, "rows", rows);
+		else Reflect.deleteProperty(process.stdout, "rows");
+	});
+
+	it("keeps each card's row lock to itself", () => {
+		// Two cards mounted in one process (two Pi sessions in one host, or a card replaced by a
+		// reload) share the terminal, not their layout lock: rendering one must not re-lock the other.
+		const first = mountWidget("rows", false, jobs.slice(0, 3));
+		const second = mountWidget("rows", false, jobs.slice(0, 1));
+		const firstRows = first.lines();
+		const secondRows = second.lines();
+		assert.equal(firstRows.length, 4);
+		assert.equal(secondRows.length, 2);
+		// Compare the rows, not the spinner: the glyph advances with the clock.
+		const rowsOf = (lines: string[]) => lines.map((line) => line.replace(/[\u2800-\u28ff]/g, "•"));
+		clock += 1_000;
+		assert.deepEqual(rowsOf(second.lines()), rowsOf(secondRows));
+		clock += 1_000;
+		assert.deepEqual(rowsOf(first.lines()), rowsOf(firstRows), "the first card keeps its rows while the second renders");
+		assert.deepEqual(rowsOf(second.lines()), rowsOf(secondRows));
 	});
 });
