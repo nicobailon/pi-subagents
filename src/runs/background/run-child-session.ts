@@ -6,6 +6,7 @@
  * step result the runner finalizes.
  */
 import type { Message } from "@earendil-works/pi-ai";
+import { PARENT_COMPACTION_CONTINUE, type ChildSlashCommand, type ChildSlashResult } from "../shared/child-slash.ts";
 import type { ChildTranscriptWriter } from "../../shared/child-transcript.ts";
 import { SUBAGENT_STOPPED_MESSAGE, SUBAGENT_TIMED_OUT_MESSAGE, assistantMessageError, extractTextFromContent, extractToolArgsPreview, getFinalOutput, hasEmptyTerminalAssistantResponse } from "../../shared/utils.ts";
 import { qualifyModelWithProvider } from "../../shared/model-info.ts";
@@ -90,6 +91,8 @@ export interface RunChildSessionInput {
 	registerTimeout?: (interrupt: (() => void) | undefined) => void;
 	registerStop?: (stop: (() => void) | undefined) => void;
 	registerSteer?: (steer: StepSteerHandler | undefined) => void;
+	/** Lets the runner hand the live child a parent's slash command (`subagent({ action: "slash" })`). */
+	registerSlash?: (handler: ((command: ChildSlashCommand) => Promise<ChildSlashResult>) | undefined) => void;
 	/** Consumption (or unconsumed settlement) after the child accepted a steer or follow-up. */
 	onSteerOutcome?: (request: SteerRequest, delivery: SteerDelivery) => void;
 	/** Receives the sink the child's watchdog hook reports status through; the launch's `watchdogStatus` must forward to it. */
@@ -192,6 +195,9 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 		let currentPath: string | undefined;
 		let toolCount = 0;
 		let session: ChildSession | undefined;
+		// A parent's /compact waits for the end of the child's current turn, then the child continues its task.
+		let pendingParentCompaction: { command: ChildSlashCommand; abortTurn: boolean } | undefined;
+		let parentCompactionActive = false;
 		let messageBaseline: number | undefined;
 		const acceptedSteers: Array<{ request: SteerRequest; text: string }> = [];
 		let unsubscribe: (() => void) | undefined;
@@ -343,7 +349,7 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 			finalDrainTimer = setTimeout(() => {
 				if (settled || promptSettled) return;
 				// Pi runs auto-compaction after the final agent_end and only then emits agent_settled.
-				if (input.launch.capture.finalDrainHeld() || observeQueuedDrainHold() || compactionAfterFinalOpen) {
+				if (input.launch.capture.finalDrainHeld() || observeQueuedDrainHold() || compactionAfterFinalOpen || pendingParentCompaction !== undefined || parentCompactionActive) {
 					finalDrainTimer = undefined;
 					armFinalDrainTimer();
 					return;
@@ -432,6 +438,15 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 			const event = raw as ChildSessionEvent & ChildEvent;
 			appendChildEvent(projectChildSessionEventForJson(raw) as Record<string, unknown>);
 			input.transcriptWriter?.writeChildEvent(projectChildSessionEventForJson(raw) as ChildEvent);
+			// A turn that ends with tool results would start another model request at once; stop there so the parent's
+			// compaction runs on a finished turn, then the child is told to continue (runParentCompactions).
+			if (event.type === "turn_end" && pendingParentCompaction && !pendingParentCompaction.abortTurn) {
+				const toolResults = (event as { toolResults?: unknown }).toolResults;
+				if (Array.isArray(toolResults) && toolResults.length > 0) {
+					pendingParentCompaction.abortTurn = true;
+					void session?.abort();
+				}
+			}
 			if (event.type === "compaction_start") {
 				compactionStartedReceived = true;
 				if (agentSettledReceived) afterCompactionSettlement = true;
@@ -574,6 +589,7 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 			input.registerTimeout?.(undefined);
 			input.registerStop?.(undefined);
 			input.registerSteer?.(undefined);
+			input.registerSlash?.(undefined);
 			input.registerWatchdogStatus?.(undefined);
 			unsubscribe?.();
 			let commandError: string | undefined;
@@ -735,9 +751,36 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 					}
 					return queued;
 				});
+				input.registerSlash?.(async (command) => {
+					if (!created.slash) throw new Error("This child cannot run slash commands.");
+					if (command.name !== "compact") return created.slash(command);
+					if (pendingParentCompaction || parentCompactionActive) throw new Error("A compaction is already scheduled for this child.");
+					pendingParentCompaction = { command, abortTurn: false };
+					return { text: "Compaction scheduled: the child compacts when its current turn ends, then continues its task." };
+				});
+				const runParentCompactions = async (): Promise<void> => {
+					while (pendingParentCompaction && !settled && !stopped && !timedOut && !interrupted && !forcedTermination && !created.shutDown) {
+						const request = pendingParentCompaction;
+						parentCompactionActive = true;
+						pendingParentCompaction = undefined;
+						try {
+							const result = await created.slash!(request.command);
+							appendChildEvent({ type: "subagent.parent_compaction", state: "completed", message: result.text });
+						} catch (compactError) {
+							appendChildEvent({ type: "subagent.parent_compaction", state: "failed", message: compactError instanceof Error ? compactError.message : String(compactError) });
+						} finally {
+							parentCompactionActive = false;
+						}
+						if (request.abortTurn) {
+							applyChildLifecycle("cancel-drain");
+							await created.prompt(PARENT_COMPACTION_CONTINUE);
+						}
+					}
+				};
 				if (interrupted || timedOut || stopped) abortChild();
 				messageBaseline = created.messages.length;
 				await created.prompt(input.prompt);
+				await runParentCompactions();
 				// A structured child that finished normally without calling structured_output gets one more turn (#2997).
 				if (input.launch.session.runtime.structuredOutput
 					&& !structuredOutputToolInvoked

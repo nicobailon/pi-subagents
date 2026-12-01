@@ -103,6 +103,7 @@ import {
 } from "./workflow-foreground-steering.ts";
 import { stopAsyncRun } from "./async-stop-action.ts";
 import { dismissRecoveredWorkflow } from "./async-dismiss-action.ts";
+import { slashAsyncRun } from "./async-slash-action.ts";
 import { inheritedSessionIds } from "../../shared/session-succession.ts";
 import { promotePausedWorkflowIfSettled, reconcileDetachedWorkflowChildCompletion } from "./workflow-detach-reconcile.ts";
 import { reconcileAsyncRun } from "../background/stale-run-reconciler.ts";
@@ -7551,6 +7552,20 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						workflowLaunchObserver(launch);
 					} } : {}),
 				}));
+			}
+			if (action === "slash") {
+				deps.state.currentSessionId = resolveCurrentSessionId(ctx.sessionManager);
+				const command = (paramsWithResolvedCwd.message ?? "").trim();
+				const targetRunId = paramsWithResolvedCwd.runId ?? paramsWithResolvedCwd.id;
+				if (!targetRunId || !command) return { content: [{ type: "text", text: 'action=\'slash\' requires id and message, e.g. subagent({action:"slash", id, message:"/compact keep the API notes"}).' }], isError: true, details: { mode: "management", results: [] } };
+				let resolved: ResolvedSubagentRunId | undefined;
+				try {
+					resolved = resolveSubagentRunId(targetRunId, omitUndefinedProperties({ state: deps.state, nested: nestedResolutionScopeForExecutor(deps) }));
+				} catch (error) {
+					return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true, details: { mode: "management", results: [] } };
+				}
+				if (resolved?.kind !== "async" || !resolved.location.asyncDir) return { content: [{ type: "text", text: `Slash commands reach a running background child; run '${targetRunId}' is ${resolved ? `a ${resolved.kind} run` : "not found"}.` }], isError: true, details: { mode: "management", results: [] } };
+				return slashAsyncRun(compactOptional<Parameters<typeof slashAsyncRun>[0]>({ state: deps.state, runId: resolved.id, asyncDir: resolved.location.asyncDir, command, index: paramsWithResolvedCwd.index, signal }));
 			}
 			if (action === "steer") {
 				if (paramsWithResolvedCwd.mode !== undefined && resolveSteerDeliveryMode(paramsWithResolvedCwd.mode) === undefined) {

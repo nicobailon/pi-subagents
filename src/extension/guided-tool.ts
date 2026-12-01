@@ -82,7 +82,7 @@ const MANAGE_GUIDE = `Manage (id from the launch reply, or a prefix):
 - {action:"stop", id or [ids]} ends it; interrupt pauses it
 - {action:"reply", replyTo, message} answers a child's question
 - {action:"wait", id} (or all:true) blocks, only when this same turn needs the result
-- also: list, get, models, doctor, validate, create, update, delete, dismiss
+- also: slash, list, get, models, doctor, validate, create, update, delete, dismiss
 - families: schedule, mission, worktree, lane, inspector, project, watchdog, command, refine
 - unsure? {action:"guide", topic:"<action, family or subject, e.g. workflows>"}; a wrong guess lists topics
 - fields arrive blank? put them all in args: subagent({args:{agent, task, …}})`;
@@ -127,6 +127,7 @@ export function buildGuide(agents: readonly GuideAgent[], options: { canLaunch: 
 const ACTION_TOPICS: Record<string, string> = {
 	status: 'status: no id lists all runs and child questions; id (a prefix works) shows one run; view:"fleet"|"transcript" with index, lines. Example: subagent({action:"status", id:"r-1f3"})',
 	steer: 'steer: id, message; a live run only (a finished run needs resume). Example: subagent({action:"steer", id:"r-1f3", message:"focus on ..."})',
+	slash: 'slash: id, message (the command as typed), options.index for one child of several; a running background child only. /compact [instructions] waits for the child\'s current turn to end, compacts, and the child continues its task; /model provider/id and /thinking level apply from its next request; /name sets its session name; /session returns its context, tokens and cost. Example: subagent({action:"slash", id:"r-1f3", message:"/compact keep the failing test names"})',
 	resume: 'resume: id, message; continues a finished or paused run and returns a new id: use the latest. Example: subagent({action:"resume", id:"r-1f3", message:"..."})',
 	stop: 'stop: id, or a list of ids; ends the run, not resumable. interrupt: id or a list; pauses its current turn. Example: subagent({action:"stop", id:"r-1f3"}); several: id:["r-1f3","r-9a2"]',
 	interrupt: 'interrupt: id, or a list of ids; pauses the current turn, resumable. Example: subagent({action:"interrupt", id:"r-1f3"}); several: id:["r-1f3","r-9a2"]',
