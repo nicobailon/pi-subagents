@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { parseChildSlashCommand, type ChildSlashCommand, type ChildSlashResult } from "../shared/child-slash.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -12,7 +13,7 @@ import { createCapacityResilientJsonWriter } from "../../shared/capacity-resilie
 import { isStorageCapacityError } from "../../shared/file-system-retry.ts";
 import { updateActiveRunIndex } from "./active-run-index.ts";
 import { createChildTranscriptWriter, type ChildTranscriptWriter } from "../../shared/child-transcript.ts";
-import { closeSteerInbox, closeStopInbox, consumeInterruptRequest, consumeSteerRequests, consumeStopRequestPayloads, deliverInterruptRequest, deliverStopRequest, deliverTimeoutRequest, watchAsyncControlInbox, type SteerRequest, type StopRequest } from "./control-channel.ts";
+import { closeSteerInbox, closeStopInbox, consumeInterruptRequest, consumeSteerRequests, consumeStopRequestPayloads, deliverInterruptRequest, deliverStopRequest, deliverTimeoutRequest, watchAsyncControlInbox, writeSlashReply, type SlashReply, type SlashRequest, type SteerRequest, type StopRequest } from "./control-channel.ts";
 import { appendJsonl as appendRawJsonl, formatOutputArtifactContent, getArtifactPaths, writeArtifact, writeMetadata } from "../../shared/artifacts.ts";
 import { PI_CODING_AGENT_PACKAGE, resolveInstalledPiPackageRoot } from "../shared/pi-spawn.ts";
 import { preflightLaunchCwd } from "../shared/launch-cwd.ts";
@@ -686,6 +687,8 @@ interface SingleStepContext {
 	registerStop?: (stop: (() => void) | undefined) => void;
 	/** Receives the live child's steer handler while its session runs. */
 	registerSteer?: (steer: StepSteerHandler | undefined) => void;
+	/** Receives the live child's slash-command handler while its session runs. */
+	registerSlash?: (handler: ((command: ChildSlashCommand) => Promise<ChildSlashResult>) | undefined) => void;
 	/** Reports a live child's later steer consumption or unconsumed settlement. */
 	onSteerOutcome?: (request: SteerRequest, delivery: SteerDelivery) => void;
 	timeoutSignal?: AbortSignal;
@@ -1212,6 +1215,7 @@ export async function runSingleStepInner(
 			registerTimeout: ctx.registerTimeout,
 			registerStop: ctx.registerStop,
 			registerSteer: ctx.registerSteer,
+			registerSlash: ctx.registerSlash,
 			onSteerOutcome: ctx.onSteerOutcome,
 			registerWatchdogStatus: (sink) => { watchdogSink = sink; },
 			timeoutMessage: ctx.timeoutMessage,
@@ -1900,6 +1904,7 @@ export async function runSubagent(
 	const activeChildTimeouts = new Map<number, () => void>();
 	const activeChildStops = new Map<number, () => void>();
 	const activeChildSteers = new Map<number, StepSteerHandler>();
+	const activeChildSlash = new Map<number, (command: ChildSlashCommand) => Promise<ChildSlashResult>>();
 	/** Steers routed to a running step before its session was created. */
 	const queuedStepSteers = new Map<number, SteerRequest[]>();
 	const childStopRequests = new Map<number, { childId: string; requestedAt: number }>();
@@ -2406,6 +2411,27 @@ export async function runSubagent(
 		const queued = queuedStepSteers.get(flatIndex);
 		queuedStepSteers.delete(flatIndex);
 		for (const request of queued ?? []) steerLiveChild(flatIndex, request);
+	};
+	const registerStepSlash = (flatIndex: number, handler: ((command: ChildSlashCommand) => Promise<ChildSlashResult>) | undefined): void => {
+		if (handler) activeChildSlash.set(flatIndex, handler);
+		else activeChildSlash.delete(flatIndex);
+	};
+	/** A parent's slash command: run it in the target child and write the reply the parent waits for. */
+	const deliverSlashRequest = async (request: SlashRequest): Promise<void> => {
+		const reply = (value: SlashReply): void => { try { writeSlashReply(asyncDir, request.id, value); } catch { /* the parent times out */ } };
+		try {
+			if (Date.now() > request.deadlineAt) throw new Error("The slash command expired before the runner received it.");
+			const command = parseChildSlashCommand(request.command);
+			const running = statusPayload.steps.map((step, index) => ({ step, index })).filter(({ step }) => step.status === "running").map(({ index }) => index);
+			const index = request.targetIndex ?? (running.length === 1 ? running[0] : undefined);
+			if (index === undefined) throw new Error(running.length === 0 ? "No child of this run is running." : `${running.length} children are running; pass index to choose one.`);
+			const handler = activeChildSlash.get(index);
+			if (!handler) throw new Error(`Child ${index} is not running, so it cannot take a slash command.`);
+			const result = await handler(command);
+			reply({ ok: true, text: result.text, ...(result.stats !== undefined ? { stats: result.stats } : {}) });
+		} catch (error) {
+			reply({ ok: false, text: error instanceof Error ? error.message : String(error) });
+		}
 	};
 	const interruptActiveChildren = (): void => {
 		for (const interrupt of [...activeChildInterrupts.values()]) interrupt();
@@ -3540,6 +3566,7 @@ export async function runSubagent(
 		onInterrupt: interruptRunner,
 		onTimeout: timeoutRunner,
 		onStop: stopChildStep,
+		onSlash: (request) => { void deliverSlashRequest(request); },
 		onSteer: (request) => {
 			const targetStep = request.targetIndex !== undefined ? statusPayload.steps[request.targetIndex] : undefined;
 			if (targetStep?.status === "pending") {
@@ -3903,6 +3930,7 @@ export async function runSubagent(
 					registerTimeout: (interrupt) => registerStepTimeout(fi, interrupt),
 					registerStop: (stop) => registerStepStop(fi, stop),
 					registerSteer: (steer) => registerStepSteer(fi, steer),
+					registerSlash: (handler) => registerStepSlash(fi, handler),
 					onSteerOutcome: (request, delivery) => applySteerDelivery(request.id, fi, delivery),
 					timeoutSignal: timeoutAbortController.signal,
 					stopSignal: stopAbortController.signal,
@@ -4278,6 +4306,7 @@ export async function runSubagent(
 							registerTimeout: (interrupt) => registerStepTimeout(fi, interrupt),
 							registerStop: (stop) => registerStepStop(fi, stop),
 							registerSteer: (steer) => registerStepSteer(fi, steer),
+					registerSlash: (handler) => registerStepSlash(fi, handler),
 							onSteerOutcome: (request, delivery) => applySteerDelivery(request.id, fi, delivery),
 							timeoutSignal: timeoutAbortController.signal,
 							stopSignal: stopAbortController.signal,
@@ -4629,6 +4658,7 @@ export async function runSubagent(
 				registerTimeout: (interrupt) => registerStepTimeout(flatIndex, interrupt),
 				registerStop: (stop) => registerStepStop(flatIndex, stop),
 				registerSteer: (steer) => registerStepSteer(flatIndex, steer),
+				registerSlash: (handler) => registerStepSlash(flatIndex, handler),
 				onSteerOutcome: (request, delivery) => applySteerDelivery(request.id, flatIndex, delivery),
 				timeoutSignal: timeoutAbortController.signal,
 				stopSignal: stopAbortController.signal,

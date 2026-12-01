@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { parseChildSlashCommand, runExtensionChildSlash, type SlashCapableContext, type SlashCapableExtension } from "../runs/shared/child-slash.ts";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
@@ -17,7 +18,7 @@ import { resolveExistingReadPaths } from "../shared/settings.ts";
 import { MODEL_ONLY_TOOL } from "../shared/extension-context.ts";
 import { captureWatchdogDiffBaseline, createWatchdogDiffTool, WATCHDOG_DIFF_TOOL_NAME } from "../watchdog/diff-tool.ts";
 
-interface PendingRequest { operation: "prompt" | "steer" | "follow-up" | "abort" | "supervisor-reply"; text?: string; supervisorId?: string; error?: string }
+interface PendingRequest { operation: "prompt" | "steer" | "follow-up" | "abort" | "supervisor-reply" | "slash"; text?: string; supervisorId?: string; error?: string }
 interface BridgeContext {
 	isIdle(): boolean;
 	hasPendingMessages(): boolean;
@@ -135,6 +136,16 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 		else if (request.operation === "steer") api.sendUserMessage(request.text ?? "", { deliverAs: "steer" });
 		else if (request.operation === "follow-up") api.sendUserMessage(request.text ?? "", { deliverAs: "followUp" });
 		else if (request.operation === "abort") ctx.abort();
+		else if (request.operation === "slash") {
+			// A parent's slash command (child-slash.ts), run through this Pi's extension API; the result goes back as its own frame.
+			try {
+				const command = parseChildSlashCommand(String(JSON.parse(request.text ?? "{}").command ?? ""));
+				const result = await runExtensionChildSlash(pi as unknown as SlashCapableExtension, ctx as unknown as SlashCapableContext, command);
+				send({ type: "slash-result", requestId, ok: true, text: result.text, ...(result.stats !== undefined ? { stats: result.stats } : {}), nativeSessionId });
+			} catch (error) {
+				send({ type: "slash-result", requestId, ok: false, text: error instanceof Error ? error.message : String(error), nativeSessionId });
+			}
+		}
 		else {
 			const entry = request.supervisorId ? supervisor.get(request.supervisorId) : undefined;
 			if (!entry) throw new Error("Unknown supervisor request.");
@@ -206,7 +217,7 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 					}
 					if (frame.type !== "prepare" || typeof frame.requestId !== "string" || pending.has(frame.requestId) || !configured) throw new Error("Invalid, duplicate, or unconfigured bridge request.");
 					const operation = frame.operation;
-					if (!(["prompt", "steer", "follow-up", "abort", "supervisor-reply"] as unknown[]).includes(operation)) throw new Error("Unsupported bridge operation.");
+					if (!(["prompt", "steer", "follow-up", "abort", "supervisor-reply", "slash"] as unknown[]).includes(operation)) throw new Error("Unsupported bridge operation.");
 					const text = frame.text; if (text !== undefined && (typeof text !== "string" || Buffer.byteLength(text) > 256 * 1024)) throw new Error("Bridge request text is invalid or too large.");
 					const error = frame.error; if (error !== undefined && (operation !== "supervisor-reply" || typeof error !== "string" || Buffer.byteLength(error) > 256 * 1024)) throw new Error("Bridge supervisor error is invalid or too large.");
 					pending.set(frame.requestId, { operation: operation as PendingRequest["operation"], ...(text !== undefined ? { text } : {}), ...(typeof frame.supervisorId === "string" ? { supervisorId: frame.supervisorId } : {}), ...(error !== undefined ? { error } : {}) });
