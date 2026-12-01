@@ -7712,6 +7712,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						|| (deps.state.foregroundRuns?.get(resolved.id)?.children.some((child) => child.status === "running" || child.status === "detached") ?? false));
 					const placed = await dismissPlacedRunPane(deps.state, resolved.id, resolved.kind === "async" ? resolved.location.asyncDir : null, { running: foregroundLive });
 					if (placed) return placed;
+					// A finished child with no pane (it ran in the background or in-process) has nothing to close.
+					const asyncStatus = resolved.kind === "async" && resolved.location.asyncDir ? readStatus(resolved.location.asyncDir) : null;
+					const finishedWithoutPane = resolved.kind === "foreground" ? !foregroundLive : asyncStatus !== null && asyncStatus.mode !== "workflow" && asyncStatus.state !== "running" && asyncStatus.state !== "queued";
+					if (finishedWithoutPane) return { content: [{ type: "text", text: `Run '${resolved.id}' has no open pane to close, so there is nothing to dismiss. It stays resumable: subagent({action:"resume", id:"${resolved.id}", message}).` }], details: { mode: "management", results: [] } };
 				}
 				if (resolved?.kind !== "async") {
 					return { content: [{ type: "text", text: `Run '${targetRunId}' is not a recovered workflow.` }], isError: true, details: { mode: "management", results: [] } };
