@@ -59,6 +59,8 @@ export type ChildSessionStorage =
 
 export interface ChildSessionLaunch {
 	cwd: string;
+	/** The child's session name; a pane-placed child's terminal tab shows it. */
+	tabTitle?: string;
 	/** Resolved pane-native placement. Local launches omit this field. */
 	machine?: PlacementMachineReference;
 	/** The launching session's project trust; undefined keeps Pi's default for hosts without trust. */
