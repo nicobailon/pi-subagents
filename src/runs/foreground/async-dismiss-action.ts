@@ -96,12 +96,17 @@ function dismissError(text: string): AgentToolResult<Details> {
  * `resume` continues the child later with its context, in a new pane when the resume names a machine.
  * Undefined when the run has no open placed pane, so other dismiss handling applies.
  */
-export async function dismissPlacedRunPane(state: SubagentState, runId: string, asyncDir: string | null): Promise<AgentToolResult<Details> | undefined> {
-	if (openPlacedRunPanes(runId).length === 0) return undefined;
+export async function dismissPlacedRunPane(state: SubagentState, runId: string, asyncDir: string | null, options: { running?: boolean } = {}): Promise<AgentToolResult<Details> | undefined> {
+	let open: number;
+	try { open = openPlacedRunPanes({ sourceRunId: runId }).length; } catch (error) { return dismissError(`Cannot dismiss run '${runId}': ${error instanceof Error ? error.message : String(error)}`); }
+	if (open === 0) return undefined;
 	const status = asyncDir ? readStatus(asyncDir) : undefined;
 	if (status && !ownsRun(state.currentSessionId, status.sessionId)) return dismissError(`Run '${runId}' belongs to another session; only that session can close its pane.`);
-	if (status && (status.state === "running" || status.state === "queued")) return dismissError(`Run '${runId}' is still ${status.state}; its pane closes when you stop it, or dismiss it once it finishes.`);
-	const { closed, failures } = await closePlacedRunPanes(runId);
+	const running = options.running === true ? "running" : status && (status.state === "running" || status.state === "queued") ? status.state : undefined;
+	if (running) return dismissError(`Run '${runId}' is still ${running}; its pane closes when you stop it, or dismiss it once it finishes.`);
+	let result: { closed: number; failures: string[] };
+	try { result = await closePlacedRunPanes({ sourceRunId: runId }); } catch (error) { return dismissError(`Cannot dismiss run '${runId}': ${error instanceof Error ? error.message : String(error)}`); }
+	const { closed, failures } = result;
 	if (failures.length) return dismissError(`Could not close the pane of run '${runId}': ${failures.join("; ")}`);
 	return {
 		content: [{ type: "text", text: `Closed the pane of run '${runId}'${closed > 1 ? ` (${closed} panes)` : ""}. Its session is kept: subagent({action:"resume", id:"${runId}", message}) continues it with its context.` }],

@@ -2374,9 +2374,13 @@ async function resumeAsyncRun(input: {
 	const agentTimeoutMs = input.params.timeoutMs === undefined && input.params.maxRuntimeMs === undefined ? recoveryAgentConfig.defaultTimeoutMs : undefined;
 	const resumeTimeout = input.absoluteDeadlineAt !== undefined ? {} : resolveSingleAgentLaunchTimeout(agentTimeoutMs === undefined ? input.params : { ...input.params, timeoutMs: agentTimeoutMs }, true, resolveConfigDefaultTimeoutMs(input.deps.config.timeoutMs), input.ctx.hasUI === true);
 	if (resumeTimeout.error) return { content: [{ type: "text", text: resumeTimeout.error }], isError: true, details: { mode: "management", results: [] } };
-	// A finished pane-placed child's pane may still be open, its Pi holding the transcript this resume restores.
-	// Close it first so two Pis never write one session file; refuse while a pane cannot be closed.
-	const paneClose = await closePlacedRunPanes(target.runId);
+	// A finished pane-placed child's pane may still be open, its Pi holding the transcript this resume restores; so may
+	// the pane of an earlier resume of it, recorded under that run. Close every open pane of this run or writing this
+	// transcript first, so two Pis never write one session file; refuse while one cannot be closed or the journal is unreadable.
+	let paneClose: { closed: number; failures: string[] };
+	try { paneClose = await closePlacedRunPanes({ sourceRunId: target.runId, ...(revivalSessionFile ? { sessionFile: revivalSessionFile } : {}) }); } catch (error) {
+		return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': ${error instanceof Error ? error.message : String(error)}` }], isError: true, details: { mode: "management", results: [] } };
+	}
 	if (paneClose.failures.length) return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': its pane is still open and could not be closed (${paneClose.failures.join("; ")}). Close the pane, then resume again.` }], isError: true, details: { mode: "management", results: [] } };
 	const runId = randomUUID();
 	const topLevelResume = depth === 0 && !inheritedNestedRoute(input.deps) && !input.params.workflowParentRunId;
@@ -7703,7 +7707,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					return { content: [{ type: "text", text: message }], isError: true, details: { mode: "management", results: [] } };
 				}
 				if (resolved?.kind === "async" || resolved?.kind === "foreground") {
-					const placed = await dismissPlacedRunPane(deps.state, resolved.id, resolved.kind === "async" ? resolved.location.asyncDir : null);
+					// A foreground run is live while its control exists or a remembered child is still running.
+					const foregroundLive = resolved.kind === "foreground" && (deps.state.foregroundControls.has(resolved.id)
+						|| (deps.state.foregroundRuns?.get(resolved.id)?.children.some((child) => child.status === "running" || child.status === "detached") ?? false));
+					const placed = await dismissPlacedRunPane(deps.state, resolved.id, resolved.kind === "async" ? resolved.location.asyncDir : null, { running: foregroundLive });
 					if (placed) return placed;
 				}
 				if (resolved?.kind !== "async") {
