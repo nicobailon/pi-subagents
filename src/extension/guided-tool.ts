@@ -78,12 +78,11 @@ Dependent steps: subagent({task, chain:[{agent, task?, as?}]}); a step's task ca
 const MANAGE_GUIDE = `Manage (id from the launch reply, or a prefix):
 - {action:"status"} lists all runs and child questions; with id, one run
 - {action:"steer", id, message} redirects a live run
-- {action:"slash", id, message:"/compact …"} runs /compact, /model, /thinking, /name or /session in a live child
 - {action:"resume", id, message} continues a finished run; returns a new id
 - {action:"stop", id or [ids]} ends it; interrupt pauses it
 - {action:"reply", replyTo, message} answers a child's question
 - {action:"wait", id} (or all:true) blocks, only when this same turn needs the result
-- also: list, get, models, doctor, validate, create, update, delete, dismiss
+- also: slash, list, get, models, doctor, validate, create, update, delete, dismiss
 - families: schedule, mission, worktree, lane, inspector, project, watchdog, command, refine
 - unsure? {action:"guide", topic:"<action, family or subject, e.g. workflows>"}; a wrong guess lists topics
 - fields arrive blank? put them all in args: subagent({args:{agent, task, …}})`;
