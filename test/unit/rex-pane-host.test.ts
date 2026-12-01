@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { localMachineAccess } from "../../src/runs/shared/local-machine-access.ts";
+import { REX_BUNDLE_BIN } from "../../src/runs/shared/rex-machine.ts";
 import { formatHerdrMachineRunnerUnsupported, resolveMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
 import { closeOwnedRexPane, connectRex, rexPaneHost, RexPlacedRunOwner } from "../../src/runs/shared/rex-pane-host.ts";
 import type { RexMachineReference } from "../../src/shared/types.ts";
@@ -145,6 +146,11 @@ describe("machine 'local' resolution", { skip: process.platform === "win32" }, (
 		assert.deepEqual(fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n"), ["--autostart=false -S unix:///tmp/fake-rex.sock block inspect block:parent --json", `--autostart=false -S unix:///tmp/fake-rex.sock session inspect ${session} --json`]);
 		fs.rmSync(path.join(dir, "inspect.out")); fs.writeFileSync(path.join(dir, "inspect"), "3\n");
 		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: blockOnly }), /not running inside Rex/u);
+	});
+
+	it("reports a missing Rex CLI as such when only REX_BLOCK is set, not as running outside Rex", (t) => {
+		if (fs.existsSync(path.join(os.homedir(), REX_BUNDLE_BIN))) { t.skip("the Rex app bundle is installed on this machine"); return; }
+		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: { PATH: path.join(dir, "no-bin"), REX_BLOCK: "block:parent" } }), /Rex CLI was not found/u);
 	});
 
 	it("fails closed outside Rex, for a session the server does not know, and when the server is unreachable", () => {

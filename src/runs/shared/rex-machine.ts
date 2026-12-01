@@ -48,8 +48,8 @@ function sessionConfirmed(stdout: string, session: string): boolean {
 function sessionOfBlock(env: NodeJS.ProcessEnv, server: string | undefined): string | undefined {
 	const block = env.REX_BLOCK?.trim();
 	if (!block) return undefined;
-	let rex: string;
-	try { rex = resolveRexBinary(env); } catch { return undefined; }
+	// A missing Rex CLI keeps its own error (with install guidance) rather than reading as "not inside Rex".
+	const rex = resolveRexBinary(env);
 	const result = spawnSync(rex, [...rexGlobalArgs(server), "block", "inspect", block, "--json"], { encoding: "utf8", env: rexCommandEnv(env), timeout: REX_CALL_TIMEOUT_MS, maxBuffer: REX_MAX_OUTPUT, windowsHide: true });
 	if (result.error || result.status !== 0) return undefined;
 	try {
