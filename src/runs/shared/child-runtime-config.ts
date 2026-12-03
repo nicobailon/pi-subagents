@@ -6,6 +6,7 @@ import type { ChildWatchdogConfig, ChildWatchdogStatusEvent } from "../../watchd
 import type { ChildToolDiagnostic } from "./tool-availability.ts";
 import type { ResolvedSubagentCapabilityCeiling } from "./capability-ceiling.ts";
 import type { RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
+import type { ChildContributionSnapshot } from "../../shared/child-contributions.ts";
 
 /**
  * Set in processes that host child sessions (the async runner). The extension
@@ -86,6 +87,7 @@ export interface ChildRuntimeConfig {
 	capabilityCeiling?: ResolvedSubagentCapabilityCeiling;
 	/** Immutable root-parent host policy propagated to nested native launches. */
 	requiredExtensions?: RequiredChildExtensionSnapshot;
+	childContributions?: ChildContributionSnapshot;
 	thinkingCeiling?: ThinkingLevel;
 	inheritProjectContext?: boolean;
 	inheritGlobalContext?: boolean;

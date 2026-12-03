@@ -25,6 +25,7 @@ import { getAgentDir } from "../../shared/utils.ts";
 import { resolveRuntimeModulePath, RUNTIME_MODULE_EXTENSIONS } from "../../shared/runtime-module-path.ts";
 import type { PermissionRules } from "./permissions.ts";
 import { snapshotRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
+import { EMPTY_CHILD_CONTRIBUTIONS, snapshotChildContributions, type ChildContributionSnapshot } from "../../shared/child-contributions.ts";
 import {
 	capabilityCeilingAgentRestrictionSources,
 	intersectSubagentCapabilityCeilings,
@@ -108,6 +109,7 @@ export interface ResolvePiLaunchToolPlanInput {
 	extensions?: string[];
 	subagentOnlyExtensions?: string[];
 	requiredExtensions?: RequiredChildExtensionSnapshot;
+	childContributions?: ChildContributionSnapshot;
 	mcpDirectTools?: string[];
 	cwd?: string;
 	requireReadTool?: boolean;
@@ -148,6 +150,8 @@ export interface PiLaunchToolPlan {
 	runtimeExtensions: string[];
 	configuredExtensions: string[];
 	requiredExtensions: RequiredChildExtensionSnapshot;
+	contributedTools: string[];
+	contributedExtensions: string[];
 	extensionArgs: string[];
 	disableAmbientExtensions: boolean;
 	capabilityAudit?: SubagentCapabilityAudit;
@@ -294,6 +298,7 @@ export function resolvePiLaunchToolPlan(
 		input.inheritedCapabilityCeiling,
 	);
 	const requiredExtensions = snapshotRequiredChildExtensions(input.requiredExtensions ?? []);
+	const childContributions = input.childContributions ? snapshotChildContributions(input.childContributions) : EMPTY_CHILD_CONTRIBUTIONS;
 	if (requiredExtensions.length > 0 && capabilityCeiling?.denyExtensions) {
 		throw new Error(`Capability ceiling from ${capabilityCeiling.sources.join(", ") || "unknown source"} denies extensions but this host requires: ${requiredExtensions.map(({ id }) => id).join(", ")}.`);
 	}
@@ -364,11 +369,13 @@ export function resolvePiLaunchToolPlan(
 		(input.mcpDirectTools?.length ?? 0) > 0 ||
 		allowedToolSet !== undefined;
 	const internalTools = (input.structuredOutput ? ["structured_output"] : []).filter((tool) => !excludedToolSet.has(tool));
+	const contributedTools = childContributions.tools.filter((tool) => !excludedToolSet.has(tool) && (!allowedToolSet || allowedToolSet.has(tool)));
 	const effectiveToolAllowlist = [
 		...new Set([
 			...effectiveDeclaredBuiltinTools,
 			...effectiveMcpTools,
 			...internalTools,
+			...(explicitToolAllowlist ? contributedTools : []),
 		]),
 	];
 	// Upward contact stays in the --tools allowlist but is not a strict
@@ -412,13 +419,15 @@ export function resolvePiLaunchToolPlan(
 				...(input.extensions ?? []),
 				...(input.subagentOnlyExtensions ?? []),
 			];
+	const contributedExtensions = capabilityCeiling?.denyExtensions ? [] : [...childContributions.extensionPaths];
 	const ordinaryExtensionArgs = disableAmbientExtensions
-		? [...new Set([...runtimeExtensions, ...configuredExtensions])]
+		? [...new Set([...runtimeExtensions, ...configuredExtensions, ...contributedExtensions])]
 		: [
 				...new Set([
 					...runtimeExtensions,
 					...toolExtensionPaths,
 					...(input.subagentOnlyExtensions ?? []),
+					...contributedExtensions,
 				]),
 			];
 	// Host-required paths have final precedence and cannot be removed by agent defaults or overrides.
@@ -447,7 +456,8 @@ export function resolvePiLaunchToolPlan(
 				removedExtensionCount: capabilityCeiling.denyExtensions
 					? (input.extensions?.length ?? 0) +
 						(input.subagentOnlyExtensions?.length ?? 0) +
-						(input.tools ?? []).filter(isToolExtensionPath).length
+						(input.tools ?? []).filter(isToolExtensionPath).length +
+						childContributions.extensionPaths.length
 					: 0,
 				requestedMcpToolCount: input.mcpDirectTools?.length ?? 0,
 				effectiveMcpTools,
@@ -484,6 +494,8 @@ export function resolvePiLaunchToolPlan(
 		runtimeExtensions,
 		configuredExtensions,
 		requiredExtensions,
+		contributedTools,
+		contributedExtensions,
 		extensionArgs,
 		disableAmbientExtensions,
 		...(capabilityAudit ? { capabilityAudit } : {}),

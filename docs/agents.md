@@ -503,6 +503,8 @@ Required paths follow ordinary extension resolution and survive agent defaults a
 
 With `requireForAllRunners: true`, a launch that resolves to an external CLI runner, an external-job runner, or a machine placement is rejected before a runner process, provider job, or remote owner starts, because only local native Pi children load these extensions. The requirement stays with the run through nested, detached, resumed, recovered, workflow-script, and appended launches, so disposing the registration or setting `extensions: []` cannot drop it. Launch preflight previews the runner-type rejection for the session's current registration; machine placement and requirements retained by nested or resumed runs are checked at launch.
 
+For additive, non-mandatory host tools and extension paths where multiple extensions share a session (and should skip cleanly under `capabilityCeiling` instead of failing closed), use `registerChildContribution` from `pi-subagents/child-contributions`; see [docs/extension-api.md](extension-api.md#additive-child-contributions).
+
 Successful completion is determined by observable gates such as process outcome, required outputs, explicit acceptance, verification commands, independent review, and staged-index integrity. Best-effort mutation observations remain diagnostic: unchanged or unknown evidence does not fail a run, and observed changes do not prove correctness.
 
 ## Per-agent persistent memory

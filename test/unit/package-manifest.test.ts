@@ -130,6 +130,7 @@ test("published extension APIs use supported package entrypoints", async () => {
 		"./capability-ceiling": "./src/api/capability-ceiling.ts",
 		"./workflow-resources": "./src/api/workflow-resources.ts",
 		"./required-child-extensions": "./src/api/required-child-extensions.ts",
+		"./child-contributions": "./src/api/child-contributions.ts",
 		"./delegation": "./src/api/delegation.ts",
 		"./preflight": "./src/api/preflight.ts",
 		"./control-channel": "./src/api/control-channel.ts",
@@ -158,6 +159,11 @@ test("published extension APIs use supported package entrypoints", async () => {
 	assert.equal(typeof externalRuns.updateExternalRun, "function");
 	assert.equal(typeof externalRuns.snapshotExternalRuns, "function");
 	assert.equal(typeof externalRuns.unregisterExternalRun, "function");
+	const childContributions = await import("pi-subagents/child-contributions");
+	assert.equal(childContributions.CHILD_CONTRIBUTIONS_VERSION, 1);
+	assert.equal(childContributions.CHILD_CONTRIBUTIONS_REGISTRY_KEY, "pi-subagents.child-contributions.v1");
+	assert.equal(typeof childContributions.registerChildContribution, "function");
+	assert.equal(typeof childContributions.resolveChildContributions, "function");
 	const capability = await import("pi-subagents/capability-ceiling");
 	const workflowResources = await import("pi-subagents/workflow-resources");
 	assert.deepEqual(Object.keys(workflowResources), ["registerWorkflowResource"]);

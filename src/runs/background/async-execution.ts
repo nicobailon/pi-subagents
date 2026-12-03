@@ -93,6 +93,7 @@ import { omitGitRoutingEnv } from "../shared/git-environment.ts";
 import { assertWorkflowLaneKey, normalizeWorkflowLaneMetadata } from "../shared/lane-metadata.ts";
 import { recoveryDescriptorPath } from "../shared/run-launch-folder.ts";
 import { assertRequiredChildExtensionsAdmitted, resolveRequiredChildExtensions, writeRetainedRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
+import { EMPTY_CHILD_CONTRIBUTIONS, hasChildContributions, resolveChildContributions } from "../../shared/child-contributions.ts";
 import { waitCall } from "../../shared/wait-call.ts";
 
 const require = nodeModule.createRequire(import.meta.url);
@@ -1268,6 +1269,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
 		const fast = s.fast ?? params.fast ?? a.fast;
 		// Admission already refused mandatory entries for a placed child, which skips the rest.
 		const requiredExtensions = externalRunner || machine ? [] : params.requiredExtensions ?? ctx.childRuntime?.requiredExtensions ?? registeredExtensions;
+		const childContributions = externalRunner || machine ? EMPTY_CHILD_CONTRIBUTIONS : ctx.childRuntime?.childContributions ?? resolveChildContributions(ctx.parentSessionId ?? ctx.currentSessionId ?? undefined);
 		const toolPlan = resolvePiLaunchToolPlan({
 			tools: a.tools,
 			excludeTools: a.excludeTools,
@@ -1275,6 +1277,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
 			extensions: a.extensions,
 			subagentOnlyExtensions: a.subagentOnlyExtensions,
 			requiredExtensions,
+			childContributions,
 			mcpDirectTools: a.mcpDirectTools,
 			cwd: stepCwd,
 			requireReadTool: Boolean(resolvedSkills.length),
@@ -1330,6 +1333,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
 			extensions: a.extensions,
 			subagentOnlyExtensions: a.subagentOnlyExtensions,
 			...(!externalRunner ? { requiredExtensions } : {}),
+			...(!externalRunner && hasChildContributions(childContributions) ? { childContributions } : {}),
 			mcpDirectTools: a.mcpDirectTools,
 			...(toolPlan.builtinMcpTools ? { builtinMcpTools: toolPlan.builtinMcpTools } : {}),
 			mutationTools: a.mutationTools,
@@ -2123,6 +2127,7 @@ export function executeAsyncSingle(
 	}
 	// Admission already refused mandatory entries for a placed child, which skips the rest.
 	const requiredExtensions = externalRunner || machine ? [] : params.requiredExtensions ?? ctx.childRuntime?.requiredExtensions ?? registeredExtensions;
+	const childContributions = externalRunner || machine ? EMPTY_CHILD_CONTRIBUTIONS : ctx.childRuntime?.childContributions ?? resolveChildContributions(ctx.parentSessionId ?? ctx.currentSessionId ?? undefined);
 	const toolPlan = resolvePiLaunchToolPlan({
 		tools: agentConfig.tools,
 		excludeTools: agentConfig.excludeTools,
@@ -2130,6 +2135,7 @@ export function executeAsyncSingle(
 		extensions: agentConfig.extensions,
 		subagentOnlyExtensions: agentConfig.subagentOnlyExtensions,
 		requiredExtensions,
+		childContributions,
 		mcpDirectTools: agentConfig.mcpDirectTools,
 		cwd: runnerCwd,
 		requireReadTool: Boolean(resolvedSkills.length),
@@ -2285,6 +2291,7 @@ export function executeAsyncSingle(
 						extensions: agentConfig.extensions,
 						subagentOnlyExtensions: agentConfig.subagentOnlyExtensions,
 						...(!externalRunner ? { requiredExtensions } : {}),
+						...(!externalRunner && hasChildContributions(childContributions) ? { childContributions } : {}),
 						mcpDirectTools: agentConfig.mcpDirectTools,
 						...(toolPlan.builtinMcpTools ? { builtinMcpTools: toolPlan.builtinMcpTools } : {}),
 						mutationTools: agentConfig.mutationTools,

@@ -463,6 +463,31 @@ Semantics:
 
 Schedules created while a ceiling is active are rejected until durable schedule persistence is available; unrestricted schedules remain subject to any policy active when they fire. Public status exposes bounded audit counts and sources, never full extension paths.
 
+## Additive child contributions
+
+Multiple host extensions in the same parent session can append tools and extension paths to local native Pi children without replacing inherited/default extensions or conflicting with a single-registrant `registerRequiredChildExtensions` guard:
+
+```ts
+import { registerChildContribution } from "pi-subagents/child-contributions";
+
+const contribution = registerChildContribution({
+  sessionId: ctx.sessionManager.getSessionId(),
+  source: "my-host-extension",
+  tools: ["codemode"],
+  extensionPaths: ["/abs/path/to/extension.ts"],
+});
+// contribution.dispose() removes only this registrant's entry.
+```
+
+Semantics:
+
+- Register with **`ctx.sessionManager.getSessionId()`** and dispose on `session_shutdown`. Several extensions may register on the same session; active entries merge in registration order and deduplicate.
+- Contributions apply to the already-resolved launch plan after agent discovery and admission; they never re-discover agents or bypass `agentExcludeDirs` or `capabilityCeiling.allowedAgents`.
+- **Allowlist widening:** when an agent defines an explicit `tools:` allowlist, contributed `tools` widen that allowlist with **only** the tool names the host explicitly registered. Unrestricted agents (`tools` omitted) stay unrestricted. Contributed tools are never added to strict `requiredChildTools`.
+- Contributed `extensionPaths` are canonicalized once at registration time and appended to local native Pi children without disabling ambient/default extensions. Host-required extensions registered via `registerRequiredChildExtensions` retain final precedence and fail-closed semantics.
+- Capability ceilings and exclusions always win without throwing: `capabilityCeiling.denyExtensions` skips contributed `extensionPaths`, and `capabilityCeiling.allowedTools` or `excludeTools` skips denied contributed `tools`.
+- Contributions propagate to async runner and nested native local children, and are skipped for external runners and remote machine placements.
+
 ## Background-work provider API
 
 Other Pi extensions can make their current-session jobs visible to `subagent({ action: "wait" })` through the process-local provider contract:
