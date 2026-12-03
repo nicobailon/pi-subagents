@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { cleanupSessionResources, registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { childConfirmationUi } from "./acp-child-confirm.ts";
 import { CHILD_COMMAND_TOOL, createChildCommandRuntime } from "./child-commands.ts";
 import { supervisorChannelDir } from "./child-tool-plan.ts";
 import { installChildFastMode } from "./child-fast-mode.ts";
@@ -657,6 +658,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					if (launch.runtime.fast) installChildFastMode(session, modelRuntime);
 					await session.bindExtensions({
 						mode: "print",
+						uiContext: childConfirmationUi(launch, session.extensionRunner.getUIContext()),
 						onError: (error) => {
 							// Pi's unconnected-MCP-server report means the server's tools are outside this child's tool contract, which the child can run without.
 							if (binding && error.event !== "register_mcp_server" && isRequiredSource(error.extensionPath)) requiredStartupErrors.push(`${error.extensionPath} (${error.event}): ${error.error}`);
