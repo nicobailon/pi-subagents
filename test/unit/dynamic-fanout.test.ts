@@ -142,6 +142,26 @@ describe("dynamic fanout helpers", () => {
 		);
 	});
 
+	it("preserves runner-injected childContributions without admitting it in user-facing validation", () => {
+		const runnerStep = {
+			expand: { from: { output: "targets", path: "/items" }, maxItems: 4 },
+			parallel: {
+				agent: "reviewer",
+				task: "Review {item.path}",
+				childContributions: { tools: ["codemode"], extensionPaths: ["/private/codemode.ts"] },
+			},
+			collect: { as: "reviews" },
+		};
+		assert.doesNotThrow(() => validateDynamicStep(runnerStep, 1, { allowRunnerFields: true }));
+		const materialized = materializeDynamicParallelStep(runnerStep, outputs, 1, { allowRunnerFields: true });
+		assert.ok(materialized.parallel[0] && "childContributions" in materialized.parallel[0]);
+		assert.deepEqual(materialized.parallel[0].childContributions, { tools: ["codemode"], extensionPaths: ["/private/codemode.ts"] });
+		assert.throws(
+			() => validateDynamicStep(runnerStep, 1),
+			(error: unknown) => error instanceof DynamicFanoutError && /childContributions/.test(error.message),
+		);
+	});
+
 	it("accepts fast and toolBudget on dynamic parallel templates", () => {
 		const step = {
 			expand: { from: { output: "targets", path: "/items" }, maxItems: 4 },

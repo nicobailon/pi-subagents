@@ -167,6 +167,20 @@ export function registerChildContribution(input: RegisterChildContributionInput)
 	if (sessionEntries && sessionEntries.size >= MAX_REGISTRATIONS_PER_SESSION) {
 		throw new Error(`Child contributions registry supports at most ${MAX_REGISTRATIONS_PER_SESSION} registrations per session.`);
 	}
+	const mergedTools = new Set<string>(snapshot.tools);
+	const mergedExtensions = new Set<string>(snapshot.extensionPaths);
+	if (sessionEntries) {
+		for (const { snapshot: existing } of sessionEntries.values()) {
+			for (const tool of existing.tools) mergedTools.add(tool);
+			for (const extensionPath of existing.extensionPaths) mergedExtensions.add(extensionPath);
+		}
+	}
+	if (mergedTools.size > MAX_SNAPSHOT_TOOLS) {
+		throw new Error(`Child contributions for session exceed the maximum of ${MAX_SNAPSHOT_TOOLS} distinct tools.`);
+	}
+	if (mergedExtensions.size > MAX_SNAPSHOT_EXTENSIONS) {
+		throw new Error(`Child contributions for session exceed the maximum of ${MAX_SNAPSHOT_EXTENSIONS} distinct extensionPaths.`);
+	}
 	if (!sessionEntries) {
 		sessionEntries = new Map();
 		store.bySession.set(sessionId, sessionEntries);

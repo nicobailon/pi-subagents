@@ -419,7 +419,11 @@ export function resolvePiLaunchToolPlan(
 				...(input.extensions ?? []),
 				...(input.subagentOnlyExtensions ?? []),
 			];
-	const contributedExtensions = capabilityCeiling?.denyExtensions ? [] : [...childContributions.extensionPaths];
+	const requiredExtensionPaths = requiredExtensions.map(({ path }) => path);
+	const requiredExtensionPathSet = new Set(requiredExtensionPaths);
+	const contributedExtensions = capabilityCeiling?.denyExtensions
+		? []
+		: childContributions.extensionPaths.filter((extensionPath) => !requiredExtensionPathSet.has(extensionPath));
 	const ordinaryExtensionArgs = disableAmbientExtensions
 		? [...new Set([...runtimeExtensions, ...configuredExtensions, ...contributedExtensions])]
 		: [
@@ -431,7 +435,7 @@ export function resolvePiLaunchToolPlan(
 				]),
 			];
 	// Host-required paths have final precedence and cannot be removed by agent defaults or overrides.
-	const extensionArgs = [...new Set([...ordinaryExtensionArgs, ...requiredExtensions.map(({ path }) => path)])];
+	const extensionArgs = [...new Set([...ordinaryExtensionArgs, ...requiredExtensionPaths])];
 	const requestedToolNames =
 		input.tools !== undefined
 			? [

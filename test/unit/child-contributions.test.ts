@@ -73,6 +73,48 @@ describe("child contributions", () => {
 		}
 	});
 
+	it("enforces aggregate session tool and extension limits at registration time so launches never fail", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-contrib-agg-"));
+		const toolSession = `session-agg-tools-${Date.now()}`;
+		const extSession = `session-agg-exts-${Date.now()}`;
+		const disposers: Array<() => void> = [];
+		try {
+			// 256 distinct tools across 2 registrations succeed; a 3rd adding a 257th is refused, while overlapping duplicates succeed.
+			const firstBatch = Array.from({ length: 128 }, (_, i) => `tool_a_${i}`);
+			const secondBatch = Array.from({ length: 128 }, (_, i) => `tool_b_${i}`);
+			const regT1 = registerChildContribution({ sessionId: toolSession, source: "ext-1", tools: firstBatch });
+			disposers.push(() => regT1.dispose());
+			const regT2 = registerChildContribution({ sessionId: toolSession, source: "ext-2", tools: secondBatch });
+			disposers.push(() => regT2.dispose());
+			const regTDup = registerChildContribution({ sessionId: toolSession, source: "ext-dup", tools: [firstBatch[0]!] });
+			disposers.push(() => regTDup.dispose());
+			assert.throws(() => registerChildContribution({ sessionId: toolSession, source: "ext-3", tools: ["tool_overflow"] }), /maximum of 256 distinct tools/);
+			assert.doesNotThrow(() => resolvePiLaunchToolPlan({ tools: ["read"], childContributions: resolveChildContributions(toolSession) }));
+			regT2.dispose();
+			const regT3 = registerChildContribution({ sessionId: toolSession, source: "ext-3", tools: ["tool_overflow"] });
+			disposers.push(() => regT3.dispose());
+			assert.equal(resolveChildContributions(toolSession).tools.includes("tool_overflow"), true);
+
+			// 64 distinct extensions across 2 registrations succeed; a 3rd adding a 65th is refused.
+			const extFiles = Array.from({ length: 65 }, (_, i) => makeTempExtension(dir, `ext-${i}.ts`));
+			const regE1 = registerChildContribution({ sessionId: extSession, source: "ext-1", extensionPaths: extFiles.slice(0, 32) });
+			disposers.push(() => regE1.dispose());
+			const regE2 = registerChildContribution({ sessionId: extSession, source: "ext-2", extensionPaths: extFiles.slice(32, 64) });
+			disposers.push(() => regE2.dispose());
+			const regEDup = registerChildContribution({ sessionId: extSession, source: "ext-dup", extensionPaths: [extFiles[0]!] });
+			disposers.push(() => regEDup.dispose());
+			assert.throws(() => registerChildContribution({ sessionId: extSession, source: "ext-3", extensionPaths: [extFiles[64]!] }), /maximum of 64 distinct extensionPaths/);
+			assert.doesNotThrow(() => resolvePiLaunchToolPlan({ tools: ["read"], childContributions: resolveChildContributions(extSession) }));
+			regE2.dispose();
+			const regE3 = registerChildContribution({ sessionId: extSession, source: "ext-3", extensionPaths: [extFiles[64]!] });
+			disposers.push(() => regE3.dispose());
+			assert.equal(resolveChildContributions(extSession).extensionPaths.includes(fs.realpathSync(extFiles[64]!)), true);
+		} finally {
+			for (const dispose of disposers) dispose();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("validates inputs strictly at registration time", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-contrib-val-"));
 		const sessionId = `session-val-${Date.now()}`;
@@ -172,6 +214,16 @@ describe("child contributions", () => {
 				assert.deepEqual(plan.effectiveToolAllowlist, ["read", "codemode"]);
 				assert.equal(plan.extensionArgs.indexOf(fs.realpathSync(contribExt)) !== -1, true);
 				assert.equal(plan.extensionArgs.at(-1), fs.realpathSync(guardExt));
+
+				// Even when a contribution lists a required extension before other contributed extensions, required stays last.
+				const orderedPlan = resolvePiLaunchToolPlan({
+					tools: ["read"],
+					requiredExtensions,
+					childContributions: { tools: [], extensionPaths: [fs.realpathSync(guardExt), fs.realpathSync(contribExt)] },
+				});
+				assert.deepEqual(orderedPlan.contributedExtensions, [fs.realpathSync(contribExt)]);
+				assert.equal(orderedPlan.extensionArgs.indexOf(fs.realpathSync(contribExt)) < orderedPlan.extensionArgs.indexOf(fs.realpathSync(guardExt)), true);
+				assert.equal(orderedPlan.extensionArgs.at(-1), fs.realpathSync(guardExt));
 
 				assert.throws(() => resolvePiLaunchToolPlan({
 					requiredExtensions,
