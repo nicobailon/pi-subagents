@@ -66,27 +66,35 @@ function coreAccess(machine: HerdrCoreMachineReference, ssh?: PlacementMachineAc
 }
 
 /**
- * One SSH probe on the remote machine: the physical cwd (as the remote Pi reports it), its hostname, and the Pi executable
- * (the configured one, else the login shell's `pi`). Exit 3: no such directory; exit 4: no executable Pi.
+ * One SSH probe on the remote machine: its hostname, the Pi executable (the configured one, else the `pi` that the login shell
+ * finds from the SSH user's home, so the project directory never shapes PATH), and then the physical cwd (`$PWD` after
+ * `cd -P`, as the remote Pi reports it). Prints the three fields NUL-terminated so paths keep every byte.
+ * Exit 3: no such directory; exit 4: no executable Pi; exit 5: no hostname.
  */
-const REMOTE_CORE_PROBE_SCRIPT = `case "$1" in "~") d=$HOME;; "~/"*) d=$HOME/\${1#"~/"};; *) d=$1;; esac; cd -P -- "$d" 2>/dev/null || exit 3; printf 'cwd=%s\\n' "$(pwd -P)"; printf 'host=%s\\n' "$(hostname 2>/dev/null || uname -n)"; if [ -n "$2" ]; then p=$2; else p=$(exec "\${SHELL:-/bin/sh}" -lc 'command -v pi' 2>/dev/null | tail -n 1); fi; if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ]; then printf 'pi=%s\\n' "$p"; else exit 4; fi`;
+const REMOTE_CORE_PROBE_SCRIPT = `case "$1" in "~") d=$HOME;; "~/"*) d=$HOME/\${1#"~/"};; *) d=$1;; esac; h=$(hostname 2>/dev/null || uname -n) || exit 5; [ -n "$h" ] || exit 5; if [ -n "$2" ]; then p=$2; else p=$(cd "$HOME" 2>/dev/null && exec "\${SHELL:-/bin/sh}" -lc 'command -v pi' 2>/dev/null | tail -n 1); fi; [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] || exit 4; cd -P -- "$d" 2>/dev/null || exit 3; printf '%s\\0%s\\0%s\\0' "$PWD" "$h" "$p"`;
 
-function sameHost(reported: string, probed: string): boolean {
-	const label = (value: string) => value.trim().toLowerCase().split(".")[0];
-	return label(reported) === label(probed);
+/** The same host: equal names, or a short name equal to the first label of the other's fully qualified name. Two different FQDNs never match. */
+export function sameHerdrCoreHost(reported: string, probed: string): boolean {
+	const a = reported.trim().toLowerCase(), b = probed.trim().toLowerCase();
+	if (!a || !b) return false;
+	if (a === b) return true;
+	if (!a.includes(".")) return b.split(".")[0] === a;
+	if (!b.includes(".")) return a.split(".")[0] === b;
+	return false;
 }
 
 /** The remote reference as launched: physical cwd and an absolute Pi executable, on the host hc reported for that machine. */
 export async function prepareHerdrCoreRemoteMachine(access: PlacementMachineAccess, machine: HerdrCoreRemoteMachineReference): Promise<HerdrCoreRemoteMachineReference> {
+	if (!machine.host) throw new Error(`Herdr Core reports no host for machine '${machine.on}', so pi-subagents cannot check that ssh ${machine.target} reaches it.`);
 	const result = await access.runAsync(access.shellCommand(REMOTE_CORE_PROBE_SCRIPT, [machine.cwd, machine.piBinary ?? ""]), { timeout: 15_000, maxBuffer: 64 * 1024 });
 	if (result.error) throw new Error(`Could not reach Herdr Core machine '${machine.on}' over ssh ${machine.target}: ${result.error.message}`, { cause: result.error });
 	if (result.status === 3) throw new Error(`Nothing at ${machine.cwd} on ${machine.on}. Clone the repo there first; pi-subagents never clones, pulls, or checks out on a machine.`);
 	if (result.status === 4) throw new Error(machine.piBinary ? `subagents.machines.${machine.on}.piBinary (${machine.piBinary}) is not an executable file on ${machine.on}.` : `Pi was not found on ${machine.on}: its login shell has no pi on PATH. Install Pi there or set subagents.machines.${machine.on}.piBinary in your user settings.`);
 	if (result.status !== 0) throw new Error(`The ssh probe of Herdr Core machine '${machine.on}' (ssh ${machine.target}) exited with code ${result.status}: ${result.stderr.trim().slice(0, 512)}`);
-	const fields = new Map(result.stdout.split("\n").flatMap((line) => { const at = line.indexOf("="); return at > 0 ? [[line.slice(0, at), line.slice(at + 1).trim()] as const] : []; }));
-	const cwd = fields.get("cwd"), pi = fields.get("pi"), host = fields.get("host");
-	if (!cwd || !path.posix.isAbsolute(cwd) || !pi || !path.posix.isAbsolute(pi)) throw new Error(`The ssh probe of Herdr Core machine '${machine.on}' returned no absolute cwd and Pi path.`);
-	if (machine.host && (!host || !sameHost(machine.host, host))) throw new Error(`ssh ${machine.target} reached host ${host || "(unknown)"}, but Herdr Core reports machine '${machine.on}' as ${machine.host}. Make the hc machine's ssh target reach that host.`);
+	const fields = result.stdout.split("\0");
+	const [cwd, host, pi] = fields;
+	if (fields.length !== 4 || fields[3] !== "" || !cwd || !path.posix.isAbsolute(cwd) || !pi || !path.posix.isAbsolute(pi) || !host?.trim()) throw new Error(`The ssh probe of Herdr Core machine '${machine.on}' returned a malformed record.`);
+	if (!sameHerdrCoreHost(machine.host, host)) throw new Error(`ssh ${machine.target} reached host ${host.trim()}, but Herdr Core reports machine '${machine.on}' as ${machine.host}. Make the hc machine's ssh target reach that host.`);
 	return { ...machine, cwd, piBinary: pi };
 }
 
@@ -105,6 +113,21 @@ async function closeOwnedCoreTerminal(connection: HerdrCoreConnection, owned: Pl
 	const current = await connection.client.call<HcTerminal>("terminal.get", { terminal });
 	if (current.address !== terminal || !ownedBy(current, connection.parentTerminal, run.runId, run.agentName)) throw new Error("Refusing Herdr Core cleanup because terminal ownership changed.");
 	if (current.state === "live") await connection.client.call("terminal.kill", { terminal });
+}
+
+/**
+ * A terminal.run whose result was refused may still have started a child the owner never recorded. It is closed only
+ * when a fresh terminal.get proves this run owns it (parent and both labels); otherwise it is named and left alone.
+ */
+async function closeRejectedCoreTerminal(connection: HerdrCoreConnection, terminal: HcTerminal, runId: string, agentName: string, reason: string): Promise<Error> {
+	const address = terminal.address;
+	if (typeof address !== "string" || !address) return new Error(reason);
+	try {
+		await closeOwnedCoreTerminal(connection, { workspaceId: address, tabId: address, paneId: address }, { runId, terminalId: address, agentName });
+		return new Error(`${reason} Its terminal ${address} was closed.`);
+	} catch (error) {
+		return new Error(`${reason} Terminal ${address} was not closed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+	}
 }
 
 export const herdrCoreHost = {
@@ -128,11 +151,12 @@ export const herdrCoreHost = {
 			no_notify: true,
 			labels: { "pi-subagents.run": runId, "pi-subagents.agent": request.name },
 		});
-		if (typeof terminal.address !== "string" || terminal.parent !== core.parentTerminal || terminal.state !== "live") throw new Error("Herdr Core returned an invalid child terminal identity.");
-		if (remote && !terminal.address.startsWith(`${core.on}/`)) throw new Error(`Herdr Core started the child at ${terminal.address}, not on machine '${core.on}'.`);
-		const owned = { workspaceId: terminal.address, tabId: terminal.address, paneId: terminal.address };
+		const invalid = typeof terminal.address !== "string" || terminal.parent !== core.parentTerminal || terminal.state !== "live" ? "Herdr Core returned an invalid child terminal identity." : remote && !terminal.address.startsWith(`${core.on}/`) ? `Herdr Core started the child at ${terminal.address}, not on machine '${core.on}'.` : undefined;
+		if (invalid) throw await closeRejectedCoreTerminal(connection, terminal, runId, request.name, invalid);
+		const address = terminal.address!;
+		const owned = { workspaceId: address, tabId: address, paneId: address };
 		await onTerminal(owned);
-		return { owned, terminalId: terminal.address };
+		return { owned, terminalId: address };
 	},
 	async prompt(connection, identity, text, options: PlacementPromptOptions = {}) {
 		if (options.stopped?.()) throw new Error("Herdr Core prompt was not sent because the run was stopped.");

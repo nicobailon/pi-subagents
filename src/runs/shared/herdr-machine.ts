@@ -315,16 +315,28 @@ function inHerdrCoreTerminal(env: NodeJS.ProcessEnv): boolean {
 
 /** The Herdr Core machine named `requested` (id first, then name), or undefined when hc lists none. */
 function findHerdrCoreMachine(requested: string, env: NodeJS.ProcessEnv, hcBin: string | undefined): HerdrCoreMachineCatalogEntry | undefined {
-	const bin = hcBin ?? "hc";
-	const result = spawnSync(bin, ["machine", "ls", "--json"], { env, encoding: "utf-8", maxBuffer: MAX_HERDR_MACHINE_LIST_BYTES, timeout: HERDR_MACHINE_LIST_TIMEOUT_MS, windowsHide: true });
-	if (result.error) throw new Error((result.error as NodeJS.ErrnoException).code === "ENOENT" ? `Machine '${requested}' needs the Herdr Core CLI to look up Herdr Core machines, but '${bin}' was not found on PATH.` : `Failed to run hc machine ls: ${result.error.message}`, { cause: result.error });
-	if (result.status !== 0) throw new Error(`hc machine ls exited with code ${result.status}: ${(result.stderr || result.stdout).trim().slice(0, 512)}`);
-	const catalog = parseHerdrCoreMachineCatalog(result.stdout);
+	const catalog = readHerdrCoreMachineCatalog(requested, env, hcBin);
 	const byId = catalog.find((entry) => entry.id === requested);
 	if (byId) return byId;
 	const named = catalog.filter((entry) => entry.name === requested);
 	if (named.length > 1) throw new Error(`Herdr Core machine name '${requested}' is ambiguous; use its machine id.`);
 	return named[0];
+}
+
+/** A launch checks the runner and then resolves the placement; both read one listing within this window. */
+const HERDR_CORE_CATALOG_REUSE_MS = 5_000;
+let lastHerdrCoreCatalog: { key: string; at: number; catalog: HerdrCoreMachineCatalogEntry[] } | undefined;
+
+/** `hc machine ls --json`. A failing hc fails the launch: inside Herdr Core, a name is never rerouted to the Herdr catalog because hc could not answer. */
+function readHerdrCoreMachineCatalog(requested: string, env: NodeJS.ProcessEnv, hcBin: string | undefined): HerdrCoreMachineCatalogEntry[] {
+	const bin = hcBin ?? "hc", key = JSON.stringify([bin, env.HC_TERMINAL_SOCKET ?? ""]);
+	if (lastHerdrCoreCatalog?.key === key && Date.now() - lastHerdrCoreCatalog.at < HERDR_CORE_CATALOG_REUSE_MS) return lastHerdrCoreCatalog.catalog;
+	const result = spawnSync(bin, ["machine", "ls", "--json"], { env, encoding: "utf-8", maxBuffer: MAX_HERDR_MACHINE_LIST_BYTES, timeout: HERDR_MACHINE_LIST_TIMEOUT_MS, windowsHide: true });
+	if (result.error) throw new Error((result.error as NodeJS.ErrnoException).code === "ENOENT" ? `Machine '${requested}' needs the Herdr Core CLI to look up Herdr Core machines, but '${bin}' was not found on PATH.` : `Failed to run hc machine ls: ${result.error.message}`, { cause: result.error });
+	if (result.status !== 0) throw new Error(`hc machine ls exited with code ${result.status}: ${(result.stderr || result.stdout).trim().slice(0, 512)}`);
+	const catalog = parseHerdrCoreMachineCatalog(result.stdout);
+	lastHerdrCoreCatalog = { key, at: Date.now(), catalog };
+	return catalog;
 }
 
 /** A Herdr Core machine as a placement: connected, direct (not `via` another machine) and not temporary, with an ssh target for the bridge. */
