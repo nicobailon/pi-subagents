@@ -128,16 +128,34 @@ describe("Herdr Core remote machines", { skip: process.platform === "win32" }, (
 		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
-	it("accepts only native Pi without managed worktrees on an hc machine", (t) => {
+	it("checks the runner against the one hc listing that resolution reads", () => {
 		const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-remote-")));
-		const saved = { PATH: process.env.PATH, HC_TERMINAL_ID: process.env.HC_TERMINAL_ID, HC_TERMINAL_SOCKET: process.env.HC_TERMINAL_SOCKET, HERDR_ENV: process.env.HERDR_ENV };
-		t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } fs.rmSync(dir, { recursive: true, force: true }); });
-		fakeHc(dir);
-		process.env.PATH = `${dir}:${saved.PATH ?? "/usr/bin:/bin"}`; process.env.HC_TERMINAL_ID = "t1"; process.env.HC_TERMINAL_SOCKET = path.join(dir, "core.sock"); delete process.env.HERDR_ENV;
-		assert.match(formatHerdrMachineRunnerUnsupported({ machine: "w1", agentName: "claude-code", runnerType: "external-cli", adapter: "claude-code" }) ?? "", /Herdr Core machines run native Pi children only/u);
-		assert.match(formatHerdrMachineRunnerUnsupported({ machine: "w1", agentName: "worker", worktree: true }) ?? "", /managed worktrees cannot be combined/u);
-		assert.equal(formatHerdrMachineRunnerUnsupported({ machine: "w1", agentName: "worker", runnerType: "pi" }), undefined);
-		assert.equal(formatHerdrMachineRunnerUnsupported({ machine: "not-in-hc", agentName: "claude-code", runnerType: "external-cli", adapter: "claude-code" }), undefined, "a name hc does not list keeps the Herdr saved-machine rules");
+		try {
+			const hc = fakeHc(dir), log = path.join(dir, "calls");
+			const counting = path.join(dir, "hc-counting");
+			fs.writeFileSync(counting, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${hc}' "$@"\n`, { mode: 0o755 });
+			const base = { machine: "w1", cwd: dir, env: coreEnv(dir), settings: { cwd: "/repo" }, hcBin: counting };
+			assert.throws(() => resolveMachinePlacement({ ...base, runner: { agentName: "claude-code", runnerType: "external-cli" } }), /Herdr Core machines run native Pi children only/u);
+			assert.throws(() => resolveMachinePlacement({ ...base, runner: { agentName: "worker", worktree: true } }), /managed worktrees cannot be combined/u);
+			assert.equal(resolveMachinePlacement({ ...base, runner: { agentName: "worker", runnerType: "pi" } }).machine.provider, "herdr-core");
+			const calls = fs.readFileSync(log, "utf8").trim().split("\n");
+			assert.deepEqual(calls.filter((call) => call === "machine ls --json").length, 3, "each resolution lists machines once, and no listing is reused across launches");
+			assert.equal(formatHerdrMachineRunnerUnsupported({ machine: "w1", agentName: "worker", runnerType: "pi" }), undefined, "the preflight never asks hc");
+		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+	});
+
+	it("refuses a cwd with surrounding whitespace instead of trimming it, with both directories present", () => {
+		const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-remote-")));
+		try {
+			const hc = fakeHc(dir);
+			fs.mkdirSync(path.join(dir, "repo ")); fs.mkdirSync(path.join(dir, "repo"));
+			assert.throws(() => resolveMachinePlacement({ machine: "w1", cwd: dir, stepCwd: path.join(dir, "repo "), env: coreEnv(dir), settings: {}, hcBin: hc }), /leading or trailing whitespace/u);
+			assert.throws(() => resolveMachinePlacement({ machine: "w1", cwd: dir, stepCwd: ` ${path.join(dir, "repo")}`, env: coreEnv(dir), settings: {}, hcBin: hc }), /leading or trailing whitespace/u);
+			assert.equal(resolveMachinePlacement({ machine: "w1", cwd: dir, stepCwd: path.join(dir, "repo"), env: coreEnv(dir), settings: {}, hcBin: hc }).machine.cwd, path.join(dir, "repo"));
+			fs.mkdirSync(path.join(dir, ".pi"));
+			fs.writeFileSync(path.join(dir, ".pi", "settings.json"), JSON.stringify({ subagents: { machines: { w1: { cwd: `${path.join(dir, "repo")} ` } } } }));
+			assert.throws(() => resolveMachinePlacement({ machine: "w1", cwd: dir, env: coreEnv(dir), hcBin: hc }), /leading or trailing whitespace/u, "a padded configured root is refused too");
+		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
 	it("launches the remote Pi with on and caller and never parent", async () => {
@@ -153,7 +171,7 @@ describe("Herdr Core remote machines", { skip: process.platform === "win32" }, (
 	it("refuses a remote child that hc started elsewhere or under another parent, closing it only when ownership is proven", async () => {
 		const launch = (run: Record<string, unknown>, get: Record<string, unknown> = run, calls: Array<{ method: string; params: Record<string, unknown> }> = [], machine = remote) => herdrCoreHost.launch(split(calls, run, get), machine, "run", "/tmp/run", { kind: "pi", name: "pi-run", args: [] }, async () => { throw new Error("onTerminal must not run"); });
 		const closed: Array<{ method: string; params: Record<string, unknown> }> = [];
-		await assert.rejects(launch({ address: "w2/t7", parent: "t1", state: "live", labels }, undefined, closed), /at w2\/t7, not on machine 'w1'\. Its terminal w2\/t7 was closed\./u);
+		await assert.rejects(launch({ address: "w2/t7", parent: "t1", state: "live", labels }, undefined, closed), /at w2\/t7, not on machine 'w1'\. Its terminal w2\/t7 was killed\./u);
 		assert.deepEqual(closed.map((call) => call.method), ["terminal.run", "terminal.get", "terminal.kill"]);
 		assert.deepEqual(closed[2]!.params, { terminal: "w2/t7" });
 		for (const [run, get] of [
@@ -165,6 +183,12 @@ describe("Herdr Core remote machines", { skip: process.platform === "win32" }, (
 			await assert.rejects(launch(run, get, refused), /was not closed: Refusing Herdr Core cleanup because terminal ownership changed/u);
 			assert.deepEqual(refused.map((call) => call.method), ["terminal.run", "terminal.get"], "an unproven terminal is never killed");
 		}
+		const finished: Array<{ method: string; params: Record<string, unknown> }> = [];
+		await assert.rejects(launch({ address: "w2/t7", parent: "t1", state: "live", labels }, { address: "w2/t7", parent: "t1", state: "finished", labels }, finished), /Its terminal w2\/t7 had already finished\./u);
+		assert.deepEqual(finished.map((call) => call.method), ["terminal.run", "terminal.get"], "a finished terminal is not killed or reported killed");
+		const unknown: Array<{ method: string; params: Record<string, unknown> }> = [];
+		await assert.rejects(launch({ address: "w2/t7", parent: "t1", state: "live", labels }, { address: "w2/t7", parent: "t1", state: "lost", labels }, unknown), /is in state lost and was not killed\./u);
+		assert.deepEqual(unknown.map((call) => call.method), ["terminal.run", "terminal.get"]);
 		const { piBinary: _pi, ...unresolved } = remote;
 		const none: Array<{ method: string; params: Record<string, unknown> }> = [];
 		await assert.rejects(launch({ address: "w1/t7", parent: "t1", state: "live", labels }, undefined, none, unresolved), /no resolved Pi executable/u);
@@ -195,7 +219,7 @@ describe("Herdr Core remote machines", { skip: process.platform === "win32" }, (
 		await assert.rejects(prepareHerdrCoreRemoteMachine(fakeSsh({ probe: { status: 3, stdout: "", stderr: "" } }), remote), /Nothing at \/local\/home\/me\/repo on w1/u);
 		await assert.rejects(prepareHerdrCoreRemoteMachine(fakeSsh({ probe: { status: 4, stdout: "", stderr: "" } }), unresolved), /login shell has no pi on PATH/u);
 		await assert.rejects(prepareHerdrCoreRemoteMachine(fakeSsh({ probe: { status: 4, stdout: "", stderr: "" } }), remote), /piBinary \(\/home\/me\/.local\/bin\/pi\) is not an executable file/u);
-		for (const stdout of ["/r\ndev-w1\n/p\n", "/r\0dev-w1\0", "/r\0dev-w1\0/p\0extra\0", "relative\0dev-w1\0/p\0", "/r\0 \0/p\0"]) {
+		for (const stdout of ["/r\ndev-w1\n/p\n", "/r\0dev-w1\0", "/r\0dev-w1\0/p\0extra\0", "relative\0dev-w1\0/p\0", "/r\0 \0/p\0", "/r\uFFFD\0dev-w1\0/p\0"]) {
 			await assert.rejects(prepareHerdrCoreRemoteMachine(fakeSsh({ probe: { status: 0, stdout, stderr: "" } }), remote), /returned a malformed record/u, JSON.stringify(stdout));
 		}
 	});
@@ -233,6 +257,24 @@ describe("Herdr Core remote machines", { skip: process.platform === "win32" }, (
 			const placed = await prepareHerdrCoreRemoteMachine(access, machine);
 			assert.equal(placed.piBinary, path.join(home, "bin", "pi"));
 			assert.equal(placed.cwd, project, "the symlink resolves to the physical directory, trailing space kept");
+		} finally { fs.rmSync(root, { recursive: true, force: true }); }
+	});
+
+	it("ignores what a login profile prints and needs command -v pi to succeed", async () => {
+		const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-probe-")));
+		try {
+			const home = path.join(root, "home"), project = path.join(root, "repo");
+			fs.mkdirSync(home); fs.mkdirSync(project);
+			// A noisy profile: it prints an absolute executable path before running the command.
+			const shell = path.join(root, "login-sh");
+			fs.writeFileSync(shell, '#!/bin/sh\necho /bin/sh\nPATH="$HOME/bin:/usr/bin:/bin"; export PATH; exec /bin/sh -c "$2"\n', { mode: 0o755 });
+			const hostname = spawnSync("hostname", { encoding: "utf8" }).stdout.trim();
+			const access = localMachineAccess({ env: { PATH: "/usr/bin:/bin", HOME: home, SHELL: shell } });
+			const { piBinary: _pi, ...unresolved } = remote;
+			const machine = { ...unresolved, host: hostname, cwd: project };
+			await assert.rejects(prepareHerdrCoreRemoteMachine(access, machine), /login shell has no pi on PATH/u, "/bin/sh from the profile is never taken as Pi");
+			fs.mkdirSync(path.join(home, "bin")); fs.writeFileSync(path.join(home, "bin", "pi"), "#!/bin/sh\n", { mode: 0o755 });
+			assert.equal((await prepareHerdrCoreRemoteMachine(access, machine)).piBinary, path.join(home, "bin", "pi"));
 		} finally { fs.rmSync(root, { recursive: true, force: true }); }
 	});
 

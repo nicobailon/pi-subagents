@@ -68,10 +68,11 @@ function coreAccess(machine: HerdrCoreMachineReference, ssh?: PlacementMachineAc
 /**
  * One SSH probe on the remote machine: its hostname, the Pi executable (the configured one, else the `pi` that the login shell
  * finds from the SSH user's home, so the project directory never shapes PATH), and then the physical cwd (`$PWD` after
- * `cd -P`, as the remote Pi reports it). Prints the three fields NUL-terminated so paths keep every byte.
- * Exit 3: no such directory; exit 4: no executable Pi; exit 5: no hostname.
+ * `cd -P`, as the remote Pi reports it). The login shell's answer counts only when `command -v pi` succeeded, and only the
+ * text between its two markers, so anything the profile prints is ignored. The three fields print NUL-terminated so paths
+ * keep every byte. Exit 3: no such directory; exit 4: no executable Pi; exit 5: no hostname.
  */
-const REMOTE_CORE_PROBE_SCRIPT = `case "$1" in "~") d=$HOME;; "~/"*) d=$HOME/\${1#"~/"};; *) d=$1;; esac; h=$(hostname 2>/dev/null || uname -n) || exit 5; [ -n "$h" ] || exit 5; if [ -n "$2" ]; then p=$2; else p=$(cd "$HOME" 2>/dev/null && exec "\${SHELL:-/bin/sh}" -lc 'command -v pi' 2>/dev/null | tail -n 1); fi; [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] || exit 4; cd -P -- "$d" 2>/dev/null || exit 3; printf '%s\\0%s\\0%s\\0' "$PWD" "$h" "$p"`;
+const REMOTE_CORE_PROBE_SCRIPT = `case "$1" in "~") d=$HOME;; "~/"*) d=$HOME/\${1#"~/"};; *) d=$1;; esac; h=$(hostname 2>/dev/null || uname -n) || exit 5; [ -n "$h" ] || exit 5; if [ -n "$2" ]; then p=$2; else o=$(cd "$HOME" 2>/dev/null && exec "\${SHELL:-/bin/sh}" -lc 'p=$(command -v pi) || exit 1; printf "@@pi-subagents-pi@@%s@@pi-subagents-end@@" "$p"' 2>/dev/null) || exit 4; case "$o" in *@@pi-subagents-pi@@*@@pi-subagents-end@@*) ;; *) exit 4;; esac; p=\${o##*@@pi-subagents-pi@@}; p=\${p%%@@pi-subagents-end@@*}; fi; [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] || exit 4; cd -P -- "$d" 2>/dev/null || exit 3; printf '%s\\0%s\\0%s\\0' "$PWD" "$h" "$p"`;
 
 /** The same host: equal names, or a short name equal to the first label of the other's fully qualified name. Two different FQDNs never match. */
 export function sameHerdrCoreHost(reported: string, probed: string): boolean {
@@ -93,7 +94,8 @@ export async function prepareHerdrCoreRemoteMachine(access: PlacementMachineAcce
 	if (result.status !== 0) throw new Error(`The ssh probe of Herdr Core machine '${machine.on}' (ssh ${machine.target}) exited with code ${result.status}: ${result.stderr.trim().slice(0, 512)}`);
 	const fields = result.stdout.split("\0");
 	const [cwd, host, pi] = fields;
-	if (fields.length !== 4 || fields[3] !== "" || !cwd || !path.posix.isAbsolute(cwd) || !pi || !path.posix.isAbsolute(pi) || !host?.trim()) throw new Error(`The ssh probe of Herdr Core machine '${machine.on}' returned a malformed record.`);
+	// runBoundedCommand decodes as UTF-8; a replacement character means bytes that cannot be passed on unchanged.
+	if (fields.length !== 4 || fields[3] !== "" || result.stdout.includes("\uFFFD") || !cwd || !path.posix.isAbsolute(cwd) || !pi || !path.posix.isAbsolute(pi) || !host?.trim()) throw new Error(`The ssh probe of Herdr Core machine '${machine.on}' returned a malformed record.`);
 	if (!sameHerdrCoreHost(machine.host, host)) throw new Error(`ssh ${machine.target} reached host ${host.trim()}, but Herdr Core reports machine '${machine.on}' as ${machine.host}. Make the hc machine's ssh target reach that host.`);
 	return { ...machine, cwd, piBinary: pi };
 }
@@ -107,12 +109,13 @@ function eventTerminal(event: unknown): { terminalId: unknown; paneId: unknown; 
 	return state ? { terminalId: value.terminal, paneId: value.terminal, state } : undefined;
 }
 
-async function closeOwnedCoreTerminal(connection: HerdrCoreConnection, owned: PlacementOwnedPane, run: PlacementOwnedRun): Promise<void> {
+async function closeOwnedCoreTerminal(connection: HerdrCoreConnection, owned: PlacementOwnedPane, run: PlacementOwnedRun): Promise<string | undefined> {
 	const terminal = owned.paneId;
 	if (!run.agentName || (run.terminalId !== undefined && run.terminalId !== terminal)) throw new Error("Refusing Herdr Core cleanup because terminal ownership is incomplete.");
 	const current = await connection.client.call<HcTerminal>("terminal.get", { terminal });
 	if (current.address !== terminal || !ownedBy(current, connection.parentTerminal, run.runId, run.agentName)) throw new Error("Refusing Herdr Core cleanup because terminal ownership changed.");
-	if (current.state === "live") await connection.client.call("terminal.kill", { terminal });
+	if (current.state === "live") { await connection.client.call("terminal.kill", { terminal }); return "killed"; }
+	return current.state;
 }
 
 /**
@@ -123,8 +126,8 @@ async function closeRejectedCoreTerminal(connection: HerdrCoreConnection, termin
 	const address = terminal.address;
 	if (typeof address !== "string" || !address) return new Error(reason);
 	try {
-		await closeOwnedCoreTerminal(connection, { workspaceId: address, tabId: address, paneId: address }, { runId, terminalId: address, agentName });
-		return new Error(`${reason} Its terminal ${address} was closed.`);
+		const outcome = await closeOwnedCoreTerminal(connection, { workspaceId: address, tabId: address, paneId: address }, { runId, terminalId: address, agentName });
+		return new Error(`${reason} ${outcome === "killed" ? `Its terminal ${address} was killed.` : outcome === "finished" ? `Its terminal ${address} had already finished.` : `Its terminal ${address} is in state ${outcome ?? "unknown"} and was not killed.`}`);
 	} catch (error) {
 		return new Error(`${reason} Terminal ${address} was not closed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 	}
@@ -169,7 +172,7 @@ export const herdrCoreHost = {
 	paneEvent: eventTerminal,
 	async panes(connection, identity) { return { terminals: [await connection.client.call<HcTerminal>("terminal.get", { terminal: identity.terminalId })] }; },
 	reconcile: reconcileHerdrCoreRun,
-	closeOwnedPane: closeOwnedCoreTerminal,
+	async closeOwnedPane(connection, owned, run) { await closeOwnedCoreTerminal(connection, owned, run); },
 } satisfies PlacementPaneHost<HerdrCoreConnection, HerdrCoreCandidate>;
 
 export class HerdrCorePlacedRunOwner extends PlacedRunOwner<HerdrCoreConnection, HerdrCoreMachineReference> {

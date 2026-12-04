@@ -41,6 +41,8 @@ interface MachineSettingsEntry {
 	rex?: { ssh: string };
 	/** User settings only: the Pi executable on a Herdr Core machine; by default its login shell's `pi`. */
 	piBinary?: string;
+	/** The configured cwd had surrounding whitespace, which `cwd` no longer shows. */
+	cwdPadded?: boolean;
 }
 
 export interface ResolveHerdrMachinePlacementInput {
@@ -57,6 +59,17 @@ export interface ResolveHerdrMachinePlacementInput {
 	settings?: MachineSettingsEntry;
 	herdrBin?: string;
 	hcBin?: string;
+	/** The launching agent's runner, checked against a Herdr Core machine once resolution has found one. */
+	runner?: HerdrCoreRunnerCheck;
+}
+
+export interface HerdrCoreRunnerCheck { agentName: string; runnerType?: string; worktree?: boolean }
+
+/** Herdr Core machines run native Pi only, without managed worktrees. */
+function herdrCoreRunnerUnsupported(machine: string, runner: HerdrCoreRunnerCheck): string | undefined {
+	if (runner.runnerType !== undefined && runner.runnerType !== "pi") return `Agent '${runner.agentName}' requested machine '${machine}', but Herdr Core machines run native Pi children only. Remove the machine or use a native Pi agent.`;
+	if (runner.worktree === true) return `Agent '${runner.agentName}' requested machine '${machine}', but managed worktrees cannot be combined with machine placement.`;
+	return undefined;
 }
 
 export interface HerdrMachinePlacement extends MachinePlacement { machine: HerdrMachineReference }
@@ -174,6 +187,7 @@ function machineSettingsFrom(settings: Record<string, unknown>, keys: readonly s
 	if (record.cwd !== undefined) {
 		if (typeof record.cwd !== "string" || !record.cwd.trim()) throw new Error(`Subagent settings in '${filePath}' have invalid 'machines.${key}.cwd'; expected a non-empty string.`);
 		entry.cwd = validateRemoteCwd(record.cwd, key);
+		if (record.cwd !== record.cwd.trim()) entry.cwdPadded = true;
 	}
 	if (record.env !== undefined) {
 		if (!record.env || typeof record.env !== "object" || Array.isArray(record.env) || Object.entries(record.env).some(([name, item]) => !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) || typeof item !== "string")) {
@@ -323,20 +337,13 @@ function findHerdrCoreMachine(requested: string, env: NodeJS.ProcessEnv, hcBin: 
 	return named[0];
 }
 
-/** A launch checks the runner and then resolves the placement; both read one listing within this window. */
-const HERDR_CORE_CATALOG_REUSE_MS = 5_000;
-let lastHerdrCoreCatalog: { key: string; at: number; catalog: HerdrCoreMachineCatalogEntry[] } | undefined;
-
-/** `hc machine ls --json`. A failing hc fails the launch: inside Herdr Core, a name is never rerouted to the Herdr catalog because hc could not answer. */
+/** `hc machine ls --json`, read once per resolution. A failing hc fails the launch: inside Herdr Core, a name is never rerouted to the Herdr catalog because hc could not answer. */
 function readHerdrCoreMachineCatalog(requested: string, env: NodeJS.ProcessEnv, hcBin: string | undefined): HerdrCoreMachineCatalogEntry[] {
-	const bin = hcBin ?? "hc", key = JSON.stringify([bin, env.HC_TERMINAL_SOCKET ?? ""]);
-	if (lastHerdrCoreCatalog?.key === key && Date.now() - lastHerdrCoreCatalog.at < HERDR_CORE_CATALOG_REUSE_MS) return lastHerdrCoreCatalog.catalog;
+	const bin = hcBin ?? "hc";
 	const result = spawnSync(bin, ["machine", "ls", "--json"], { env, encoding: "utf-8", maxBuffer: MAX_HERDR_MACHINE_LIST_BYTES, timeout: HERDR_MACHINE_LIST_TIMEOUT_MS, windowsHide: true });
 	if (result.error) throw new Error((result.error as NodeJS.ErrnoException).code === "ENOENT" ? `Machine '${requested}' needs the Herdr Core CLI to look up Herdr Core machines, but '${bin}' was not found on PATH.` : `Failed to run hc machine ls: ${result.error.message}`, { cause: result.error });
 	if (result.status !== 0) throw new Error(`hc machine ls exited with code ${result.status}: ${(result.stderr || result.stdout).trim().slice(0, 512)}`);
-	const catalog = parseHerdrCoreMachineCatalog(result.stdout);
-	lastHerdrCoreCatalog = { key, at: Date.now(), catalog };
-	return catalog;
+	return parseHerdrCoreMachineCatalog(result.stdout);
 }
 
 /** A Herdr Core machine as a placement: connected, direct (not `via` another machine) and not temporary, with an ssh target for the bridge. */
@@ -345,9 +352,13 @@ function resolveHerdrCoreRemotePlacement(input: ResolveHerdrMachinePlacementInpu
 	if (selected.state !== "connected") throw new Error(`Herdr Core machine '${selected.name}' is ${selected.state}, not connected. Run hc machine ls to check it.`);
 	if (selected.via) throw new Error(`Herdr Core machine '${selected.name}' is reached through another machine; pi-subagents places children only on machines this core reaches directly.`);
 	if (selected.temporary) throw new Error(`Herdr Core machine '${selected.name}' is temporary; add it as a saved machine to place children on it.`);
+	const runnerError = input.runner && herdrCoreRunnerUnsupported(requested, input.runner);
+	if (runnerError) throw new Error(runnerError);
 	const parent = confirmHerdrCoreParent(env, input.hcBin, `Machine '${requested}'`);
 	const keys = [...new Set([requested, selected.name, selected.id])];
 	const settings = input.settings ?? readMachineSettings(input.cwd, keys);
+	// Placement resolution trims paths elsewhere; here surrounding whitespace is refused, so `/srv/repo ` never becomes `/srv/repo`.
+	if (settings?.cwdPadded || (input.stepCwd !== undefined && input.stepCwd !== input.stepCwd.trim())) throw new Error(`Machine '${requested}' cwd has leading or trailing whitespace; Herdr Core placement uses the path exactly, so remove the whitespace or rename the directory.`);
 	const cwd = validateRemoteCwd(remoteMachineCwd(input.stepCwd, settings?.cwd, selected.name), requested);
 	const machine: HerdrCoreRemoteMachineReference = { provider: "herdr-core", id: selected.id, on: selected.name, target: validateTarget(selected.target, requested), ...(selected.host ? { host: selected.host } : {}), ...parent, cwd, ...(settings?.piBinary ? { piBinary: settings.piBinary } : {}) };
 	return { machine };
@@ -391,13 +402,10 @@ export function formatHerdrMachineRunnerUnsupported(input: {
 	const local = name === REX_LOCAL_MACHINE;
 	let rex: boolean;
 	try { rex = local || userRexMachine(name); } catch (error) { return error instanceof Error ? error.message : String(error); }
-	// A failed lookup is reported by placement resolution; here it only skips the Herdr Core rules.
-	let core = false;
-	if (!rex && inHerdrCoreTerminal(process.env)) { try { core = findHerdrCoreMachine(name, process.env, undefined) !== undefined; } catch { core = false; } }
-	if (rex || core) {
-		if (input.runnerType !== undefined && input.runnerType !== "pi") return `Agent '${input.agentName}' requested machine '${name}', but ${local ? "machine 'local' runs" : core ? "Herdr Core machines run" : "Rex supports"} native Pi children only. Remove the machine or use a native Pi agent.`;
+	if (rex) {
+		if (input.runnerType !== undefined && input.runnerType !== "pi") return `Agent '${input.agentName}' requested machine '${name}', but ${local ? "machine 'local' runs" : "Rex supports"} native Pi children only. Remove the machine or use a native Pi agent.`;
 		if (input.worktree === true) return `Agent '${input.agentName}' requested machine '${name}', but managed worktrees cannot be combined with machine placement.`;
-		if (process.platform === "win32") return `Machine '${name}' runs the child in ${local ? "a Herdr, Herdr Core or Rex terminal" : core ? "a Herdr Core terminal" : "a Rex pane"}, which is not supported on Windows.`;
+		if (process.platform === "win32") return `Machine '${name}' runs the child in ${local ? "a Herdr, Herdr Core or Rex terminal" : "a Rex pane"}, which is not supported on Windows.`;
 		return undefined;
 	}
 	if (input.runnerType !== undefined && input.runnerType !== "pi" && input.runnerType !== "external-cli") {
