@@ -623,13 +623,20 @@ function formatLaneChip(chip: string, theme: Theme): string {
 	return text;
 }
 
+/** A lane's workspace says nothing the operator can act on when it is the directory they are in. */
+function laneWorkspaceIsSessionDir(workspace: string | undefined): boolean {
+	return workspace !== undefined && workspace === shortenPath(process.cwd());
+}
+
 function formatLaneProjectionDetails(lane: AsyncLaneProjection, theme: Theme): string | undefined {
 	const details = [
 		lane.phase ? `phase:${lane.phase}` : undefined,
 		lane.gate ? `gate:${lane.gate}` : undefined,
 		lane.next ? `next:${lane.next}` : undefined,
 		lane.output ? `out:${lane.output}` : undefined,
-		lane.workspace ? `workspace:${lane.workspace}` : lane.ref ? `ref:${lane.ref}` : undefined,
+		lane.workspace
+			? (laneWorkspaceIsSessionDir(lane.workspace) ? undefined : `workspace:${lane.workspace}`)
+			: lane.ref ? `ref:${lane.ref}` : undefined,
 	].filter(Boolean);
 	const chips = lane.chips.map((chip) => formatLaneChip(chip, theme));
 	return [...(details.length ? [theme.fg("dim", details.join(" · "))] : []), ...chips].join(" · ") || undefined;
@@ -2793,7 +2800,7 @@ function progressiveJobLine(job: AsyncJobState, theme: Theme, width: number, fra
 	const status = job.status === "complete" ? "done" : job.status;
 	const lane = projectAsyncLane(job, laneStepForJob(job, projection.steps));
 	const laneSummary = lane
-		? [lane.label ?? lane.role, lane.phase ? `phase:${lane.phase}` : undefined, lane.output ? `out:${lane.output}` : undefined, lane.workspace ? `workspace:${lane.workspace}` : `ref:${lane.ref}`].filter(Boolean).join(" · ")
+		? [lane.label ?? lane.role, lane.phase ? `phase:${lane.phase}` : undefined, lane.output ? `out:${lane.output}` : undefined, lane.workspace ? (laneWorkspaceIsSessionDir(lane.workspace) ? undefined : `workspace:${lane.workspace}`) : `ref:${lane.ref}`].filter(Boolean).join(" · ")
 		: "";
 	const laneSignals = lane
 		? [lane.next ? `next:${lane.next}` : undefined, ...lane.chips.map((chip) => formatLaneChip(chip, theme))].filter(Boolean).join(" · ")
