@@ -350,6 +350,8 @@ export interface AsyncLaneProjection {
 	next?: string;
 	output?: string;
 	workspace?: string;
+	/** The run's cwd is the directory the operator is already in; set from the full paths, before any display bounding. */
+	workspaceIsSessionDir?: true;
 	ref: string;
 	chips: string[];
 }
@@ -579,6 +581,9 @@ export function projectAsyncLane(job: AsyncJobState, ...args: [selectedStep?: As
 	const selectedStep = args.length === 0 ? laneStepForJob(job) : args[0];
 	const trace = laneTraceForJob(job);
 	const workspace = job.cwd ? boundedLaneValue(shortenPath(job.cwd)) : undefined;
+	// Compare the unshortened paths: `workspace` is bounded to 48 chars, so two different long
+	// directories can share a display value while only one of them is the session's own directory.
+	const workspaceIsSessionDir = job.cwd !== undefined && shortenPath(job.cwd) === shortenPath(process.cwd());
 	const label = compactTaskText(selectedStep?.description, selectedStep?.label)
 		?? boundedLaneValue(trace?.label)
 		?? (workspace ? undefined : boundedLaneValue(selectedStep?.workflowKey ?? job.workflowKey));
@@ -599,7 +604,7 @@ export function projectAsyncLane(job: AsyncJobState, ...args: [selectedStep?: As
 	const state = isTerminalLaneState(job.status) ? job.status : selectedStep?.status ?? job.status;
 	const next = laneNextAction(state, selectedStep, output, gate);
 	if (!label && !phase && !gate && !output && !selectedStep?.workflowKey && !job.workflowKey && !trace?.label && !trace?.phase) return undefined;
-	return { ...(label ? { label } : {}), role, ...(phase ? { phase } : {}), state, ...(gate ? { gate } : {}), ...(next ? { next } : {}), ...(output ? { output } : {}), ...(workspace ? { workspace } : {}), ref, chips };
+	return { ...(label ? { label } : {}), role, ...(phase ? { phase } : {}), state, ...(gate ? { gate } : {}), ...(next ? { next } : {}), ...(output ? { output } : {}), ...(workspace ? { workspace } : {}), ...(workspaceIsSessionDir ? { workspaceIsSessionDir: true as const } : {}), ref, chips };
 }
 
 function laneStateLabel(state: AsyncLaneProjection["state"], theme: Theme): string {
@@ -623,13 +628,20 @@ function formatLaneChip(chip: string, theme: Theme): string {
 	return text;
 }
 
+/** A lane's workspace says nothing the operator can act on when it is the directory they are in. */
+function laneWorkspaceIsSessionDir(lane: AsyncLaneProjection): boolean {
+	return lane.workspace !== undefined && (lane.workspaceIsSessionDir === true || lane.workspace === shortenPath(process.cwd()));
+}
+
 function formatLaneProjectionDetails(lane: AsyncLaneProjection, theme: Theme): string | undefined {
 	const details = [
 		lane.phase ? `phase:${lane.phase}` : undefined,
 		lane.gate ? `gate:${lane.gate}` : undefined,
 		lane.next ? `next:${lane.next}` : undefined,
 		lane.output ? `out:${lane.output}` : undefined,
-		lane.workspace ? `workspace:${lane.workspace}` : lane.ref ? `ref:${lane.ref}` : undefined,
+		lane.workspace
+			? (laneWorkspaceIsSessionDir(lane) ? undefined : `workspace:${lane.workspace}`)
+			: lane.ref ? `ref:${lane.ref}` : undefined,
 	].filter(Boolean);
 	const chips = lane.chips.map((chip) => formatLaneChip(chip, theme));
 	return [...(details.length ? [theme.fg("dim", details.join(" · "))] : []), ...chips].join(" · ") || undefined;
@@ -2793,7 +2805,7 @@ function progressiveJobLine(job: AsyncJobState, theme: Theme, width: number, fra
 	const status = job.status === "complete" ? "done" : job.status;
 	const lane = projectAsyncLane(job, laneStepForJob(job, projection.steps));
 	const laneSummary = lane
-		? [lane.label ?? lane.role, lane.phase ? `phase:${lane.phase}` : undefined, lane.output ? `out:${lane.output}` : undefined, lane.workspace ? `workspace:${lane.workspace}` : `ref:${lane.ref}`].filter(Boolean).join(" · ")
+		? [lane.label ?? lane.role, lane.phase ? `phase:${lane.phase}` : undefined, lane.output ? `out:${lane.output}` : undefined, lane.workspace ? (laneWorkspaceIsSessionDir(lane) ? undefined : `workspace:${lane.workspace}`) : `ref:${lane.ref}`].filter(Boolean).join(" · ")
 		: "";
 	const laneSignals = lane
 		? [lane.next ? `next:${lane.next}` : undefined, ...lane.chips.map((chip) => formatLaneChip(chip, theme))].filter(Boolean).join(" · ")

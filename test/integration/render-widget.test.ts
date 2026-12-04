@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, it } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { extractToolArgsPreview } from "../../src/shared/utils.ts";
@@ -7,7 +10,7 @@ const { buildWidgetLines, clearLegacyResultAnimationTimer, compactTaskText, proj
 	buildWidgetLines: (jobs: Array<Record<string, unknown>>, theme: { fg(name: string, text: string): string; bold(text: string): string; getThinkingBorderColor(level: string): (text: string) => string }, width?: number, expanded?: boolean, frame?: number) => string[];
 	clearLegacyResultAnimationTimer: (context: { state: { subagentResultAnimationTimer?: ReturnType<typeof setInterval> } }) => void;
 	compactTaskText: (task: string | undefined, label?: string) => string | undefined;
-	projectAsyncLane: (job: Record<string, unknown>) => { label?: string; role: string; phase?: string; state: string; gate?: string; next?: string; output?: string; workspace?: string; ref: string; chips: string[] } | undefined;
+	projectAsyncLane: (job: Record<string, unknown>) => { label?: string; role: string; phase?: string; state: string; gate?: string; next?: string; output?: string; workspace?: string; workspaceIsSessionDir?: true; ref: string; chips: string[] } | undefined;
 	renderWidget: (ctx: Record<string, unknown>, jobs: Array<Record<string, unknown>>) => void;
 	widgetRenderKey: (job: Record<string, unknown>, expanded?: boolean) => string;
 };
@@ -393,6 +396,58 @@ describe("subagent async widget rendering", () => {
 			const text = buildWidgetLines([job], theme, 180, true).join("\n");
 			assert.match(text, new RegExp(`workspace:${escapeRegExp(workspace)}`));
 			assert.doesNotMatch(text, new RegExp(`ref:${escapeRegExp(workflowKey)}`));
+		}
+	});
+
+	it("omits a lane's workspace when it is the session's own directory", () => {
+		const job = {
+			asyncId: "session-dir-run",
+			asyncDir: "/tmp/session-dir-run",
+			cwd: process.cwd(),
+			status: "running",
+			mode: "single",
+			agents: ["worker"],
+			workflowKey: "session-dir-workflow-key",
+			steps: [{ index: 0, agent: "worker", status: "running", workflowKey: "session-dir-workflow-key" }],
+		};
+
+		const text = buildWidgetLines([job], theme, 180, true).join("\n");
+		assert.match(text, /worker/);
+		assert.doesNotMatch(text, /workspace:/);
+		// The row does not fall back to an internal archive key either: it has nothing to say about cwd.
+		assert.doesNotMatch(text, /ref:session-dir-workflow-key/);
+	});
+
+	it("keeps a long session directory out of the lane row", () => {
+		// `workspace` is bounded to 48 chars for display. Compare the unbounded paths, so a session
+		// directory longer than that still matches and the row does not restate it truncated.
+		const originalCwd = process.cwd();
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-dir-"));
+		const sessionDir = path.join(root, "a-directory-name-long-enough-to-exceed-the-display-budget");
+		fs.mkdirSync(sessionDir);
+		try {
+			process.chdir(sessionDir);
+			assert.ok(sessionDir.length > 48, "the fixture path must exceed the 48-char workspace display budget");
+			const job = {
+				asyncId: "long-session-dir-run",
+				asyncDir: "/tmp/long-session-dir-run",
+				cwd: sessionDir,
+				status: "running",
+				mode: "single",
+				agents: ["worker"],
+				workflowKey: "long-session-dir-workflow-key",
+				steps: [{ index: 0, agent: "worker", status: "running", workflowKey: "long-session-dir-workflow-key" }],
+			};
+			const lane = projectAsyncLane(job);
+			assert.equal(lane?.workspaceIsSessionDir, true);
+
+			const text = buildWidgetLines([job], theme, 180, true).join("\n");
+			assert.match(text, /worker/);
+			assert.doesNotMatch(text, /workspace:/);
+			assert.doesNotMatch(text, /ref:long-session-dir-workflow-key/);
+		} finally {
+			process.chdir(originalCwd);
+			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
 
