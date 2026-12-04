@@ -46,6 +46,8 @@ function connection(calls: Array<{ method: string; params: Record<string, unknow
 	};
 }
 
+function localHostname(): string { return spawnSync("hostname", { encoding: "utf8" }).stdout.trim(); }
+
 /** terminal.run answers `run`; terminal.get answers `get`. */
 function split(calls: Array<{ method: string; params: Record<string, unknown> }>, run: Record<string, unknown>, get: Record<string, unknown>): HerdrCoreConnection {
 	const core = connection(calls, run);
@@ -144,17 +146,38 @@ describe("Herdr Core remote machines", { skip: process.platform === "win32" }, (
 		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
-	it("refuses a cwd with surrounding whitespace instead of trimming it, with both directories present", () => {
+	it("uses the cwd verbatim and lets the remote cd -P resolve it, with both `repo ` and `repo` present", async () => {
 		const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-remote-")));
 		try {
-			const hc = fakeHc(dir);
+			const hc = fakeHc(dir), env = coreEnv(dir);
 			fs.mkdirSync(path.join(dir, "repo ")); fs.mkdirSync(path.join(dir, "repo"));
-			assert.throws(() => resolveMachinePlacement({ machine: "w1", cwd: dir, stepCwd: path.join(dir, "repo "), env: coreEnv(dir), settings: {}, hcBin: hc }), /leading or trailing whitespace/u);
-			assert.throws(() => resolveMachinePlacement({ machine: "w1", cwd: dir, stepCwd: ` ${path.join(dir, "repo")}`, env: coreEnv(dir), settings: {}, hcBin: hc }), /leading or trailing whitespace/u);
-			assert.equal(resolveMachinePlacement({ machine: "w1", cwd: dir, stepCwd: path.join(dir, "repo"), env: coreEnv(dir), settings: {}, hcBin: hc }).machine.cwd, path.join(dir, "repo"));
-			fs.mkdirSync(path.join(dir, ".pi"));
-			fs.writeFileSync(path.join(dir, ".pi", "settings.json"), JSON.stringify({ subagents: { machines: { w1: { cwd: `${path.join(dir, "repo")} ` } } } }));
-			assert.throws(() => resolveMachinePlacement({ machine: "w1", cwd: dir, env: coreEnv(dir), hcBin: hc }), /leading or trailing whitespace/u, "a padded configured root is refused too");
+			fs.mkdirSync(path.join(dir, "real", "repo"), { recursive: true }); fs.mkdirSync(path.join(dir, "real", "work")); fs.symlinkSync(path.join(dir, "real", "repo"), path.join(dir, "link"));
+			const resolve = (stepCwd: string | undefined, root?: string) => resolveMachinePlacement({ machine: "w1", cwd: dir, ...(stepCwd !== undefined ? { stepCwd } : {}), env, settings: root ? { cwd: root, rawCwd: root } : {}, hcBin: hc }).machine as HerdrCoreRemoteMachineReference;
+			assert.equal(resolve(undefined, `${dir}/repo /`).cwd, `${dir}/repo /`, "a root ending in a slash after a space keeps both");
+			assert.equal(resolve("../work", `${dir}/link`).cwd, `${dir}/link/../work`, "a relative step is appended, not collapsed");
+			assert.equal(resolve("sub", `${dir}/link/`).cwd, `${dir}/link/sub`);
+			assert.equal(resolve(`${dir}/repo`).cwd, `${dir}/repo`);
+			for (const padded of [`${dir}/repo `, ` ${dir}/repo`, "sub ", `${dir}/re\tpo`]) assert.throws(() => resolve(padded, `${dir}/repo`), /surrounding whitespace or control characters/u, JSON.stringify(padded));
+			assert.throws(() => resolve(undefined, `${dir}/repo `), /root .* has surrounding whitespace/u);
+			// The real probe resolves what was written, symlinks first.
+			const access = localMachineAccess({ env: { PATH: "/usr/bin:/bin", HOME: dir } });
+			const probe = (cwd: string) => prepareHerdrCoreRemoteMachine(access, { ...remote, host: localHostname(), piBinary: "/bin/sh", cwd });
+			assert.equal((await probe(`${dir}/repo /`)).cwd, `${dir}/repo `);
+			assert.equal((await probe(`${dir}/link/../work`)).cwd, path.join(dir, "real", "work"), "`..` is taken after following the symlink");
+		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+	});
+
+	it("reads a padded configured root or piBinary from settings files as an error, never trimmed", () => {
+		const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-remote-")));
+		try {
+			const hc = fakeHc(dir), env = coreEnv(dir), settingsPath = path.join(dir, ".pi", "settings.json");
+			fs.mkdirSync(path.join(dir, ".pi")); fs.mkdirSync(path.join(dir, "repo ")); fs.mkdirSync(path.join(dir, "repo"));
+			fs.writeFileSync(settingsPath, JSON.stringify({ subagents: { machines: { w1: { cwd: `${dir}/repo ` } } } }));
+			assert.throws(() => resolveMachinePlacement({ machine: "w1", cwd: dir, env, hcBin: hc }), /root .* has surrounding whitespace/u);
+			fs.writeFileSync(settingsPath, JSON.stringify({ subagents: { machines: { w1: { cwd: `${dir}/repo /` } } } }));
+			assert.equal(resolveMachinePlacement({ machine: "w1", cwd: dir, env, hcBin: hc }).machine.cwd, `${dir}/repo /`, "the configured root reaches the probe as written");
+			fs.writeFileSync(settingsPath, JSON.stringify({ subagents: { machines: { w1: { cwd: "/repo", piBinary: "/opt/pi " } } } }));
+			assert.throws(() => resolveMachinePlacement({ machine: "w1", cwd: dir, env, hcBin: hc }), /invalid 'machines\.w1\.piBinary'.*without surrounding whitespace/u);
 		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
@@ -247,7 +270,7 @@ describe("Herdr Core remote machines", { skip: process.platform === "win32" }, (
 			fs.writeFileSync(path.join(project, "bin", "pi"), "#!/bin/sh\n", { mode: 0o755 });
 			// A login profile that puts ./bin on PATH.
 			const shell = path.join(root, "login-sh");
-			fs.writeFileSync(shell, '#!/bin/sh\nPATH="$PWD/bin:/usr/bin:/bin"; export PATH; exec /bin/sh -c "$2"\n', { mode: 0o755 });
+			fs.writeFileSync(shell, '#!/bin/sh\nPATH="$PWD/bin:/usr/bin:/bin"; export PATH; exec /bin/sh -c "$3"\n', { mode: 0o755 });
 			const hostname = spawnSync("hostname", { encoding: "utf8" }).stdout.trim();
 			const access = localMachineAccess({ env: { PATH: "/usr/bin:/bin", HOME: home, SHELL: shell } });
 			const { piBinary: _pi, ...unresolved } = remote;
@@ -260,19 +283,50 @@ describe("Herdr Core remote machines", { skip: process.platform === "win32" }, (
 		} finally { fs.rmSync(root, { recursive: true, force: true }); }
 	});
 
-	it("ignores what a login profile prints and needs command -v pi to succeed", async () => {
+	it("refuses a lookup whose login shell prints anything beside the Pi path, or whose command -v pi fails", async () => {
 		const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-probe-")));
 		try {
 			const home = path.join(root, "home"), project = path.join(root, "repo");
 			fs.mkdirSync(home); fs.mkdirSync(project);
 			// A noisy profile: it prints an absolute executable path before running the command.
 			const shell = path.join(root, "login-sh");
-			fs.writeFileSync(shell, '#!/bin/sh\necho /bin/sh\nPATH="$HOME/bin:/usr/bin:/bin"; export PATH; exec /bin/sh -c "$2"\n', { mode: 0o755 });
-			const hostname = spawnSync("hostname", { encoding: "utf8" }).stdout.trim();
+			fs.writeFileSync(shell, '#!/bin/sh\necho /bin/sh\nPATH="$HOME/bin:/usr/bin:/bin"; export PATH; exec /bin/sh -c "$3"\n', { mode: 0o755 });
 			const access = localMachineAccess({ env: { PATH: "/usr/bin:/bin", HOME: home, SHELL: shell } });
 			const { piBinary: _pi, ...unresolved } = remote;
-			const machine = { ...unresolved, host: hostname, cwd: project };
-			await assert.rejects(prepareHerdrCoreRemoteMachine(access, machine), /login shell has no pi on PATH/u, "/bin/sh from the profile is never taken as Pi");
+			const machine = { ...unresolved, host: localHostname(), cwd: project };
+			await assert.rejects(prepareHerdrCoreRemoteMachine(access, machine), /login shell has no pi on PATH/u, "/bin/sh from the profile is never taken as Pi when the lookup fails");
+			fs.mkdirSync(path.join(home, "bin")); fs.writeFileSync(path.join(home, "bin", "pi"), "#!/bin/sh\n", { mode: 0o755 });
+			await assert.rejects(prepareHerdrCoreRemoteMachine(access, machine), /printed other output along with the path/u, "a successful lookup next to profile output is refused, not guessed");
+		} finally { fs.rmSync(root, { recursive: true, force: true }); }
+	});
+
+	it("hands the login shell only `command -v pi`, so a non-POSIX shell finds Pi", async () => {
+		const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-probe-")));
+		try {
+			const home = path.join(root, "home"), project = path.join(root, "repo");
+			fs.mkdirSync(path.join(home, "bin"), { recursive: true }); fs.mkdirSync(project);
+			fs.writeFileSync(path.join(home, "bin", "pi"), "#!/bin/sh\n", { mode: 0o755 });
+			// Rejects any argv other than a login `command -v pi`, as a shell that can't parse POSIX assignments or $(...) would.
+			const shell = path.join(root, "strict-sh");
+			fs.writeFileSync(shell, '#!/bin/sh\n[ "$#" -eq 3 ] && [ "$1" = -l ] && [ "$2" = -c ] && [ "$3" = "command -v pi" ] || { echo "syntax error" >&2; exit 127; }\nPATH="$HOME/bin:/usr/bin:/bin"; export PATH; exec /bin/sh -c "$3"\n', { mode: 0o755 });
+			const access = localMachineAccess({ env: { PATH: "/usr/bin:/bin", HOME: home, SHELL: shell } });
+			const { piBinary: _pi, ...unresolved } = remote;
+			assert.equal((await prepareHerdrCoreRemoteMachine(access, { ...unresolved, host: localHostname(), cwd: project })).piBinary, path.join(home, "bin", "pi"));
+		} finally { fs.rmSync(root, { recursive: true, force: true }); }
+	});
+
+	const fish = spawnSync("/bin/sh", ["-c", "command -v fish"], { encoding: "utf8" }).stdout.trim();
+	it("finds Pi through a real fish login shell", { skip: fish ? false : "fish is not installed" }, async () => {
+		const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-fish-")));
+		try {
+			const home = path.join(root, "home"), project = path.join(root, "repo"), config = path.join(root, "config");
+			fs.mkdirSync(path.join(config, "fish"), { recursive: true }); fs.mkdirSync(home); fs.mkdirSync(project);
+			fs.writeFileSync(path.join(config, "fish", "config.fish"), "set -gx PATH $HOME/bin /usr/bin /bin\n");
+			const env = { PATH: "/usr/bin:/bin", HOME: home, SHELL: fish, XDG_CONFIG_HOME: config, XDG_DATA_HOME: path.join(root, "data"), XDG_CACHE_HOME: path.join(root, "cache"), XDG_STATE_HOME: path.join(root, "state") };
+			const access = localMachineAccess({ env });
+			const { piBinary: _pi, ...unresolved } = remote;
+			const machine = { ...unresolved, host: localHostname(), cwd: project };
+			await assert.rejects(prepareHerdrCoreRemoteMachine(access, machine), /login shell has no pi on PATH/u);
 			fs.mkdirSync(path.join(home, "bin")); fs.writeFileSync(path.join(home, "bin", "pi"), "#!/bin/sh\n", { mode: 0o755 });
 			assert.equal((await prepareHerdrCoreRemoteMachine(access, machine)).piBinary, path.join(home, "bin", "pi"));
 		} finally { fs.rmSync(root, { recursive: true, force: true }); }

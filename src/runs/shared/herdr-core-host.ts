@@ -66,13 +66,15 @@ function coreAccess(machine: HerdrCoreMachineReference, ssh?: PlacementMachineAc
 }
 
 /**
- * One SSH probe on the remote machine: its hostname, the Pi executable (the configured one, else the `pi` that the login shell
- * finds from the SSH user's home, so the project directory never shapes PATH), and then the physical cwd (`$PWD` after
- * `cd -P`, as the remote Pi reports it). The login shell's answer counts only when `command -v pi` succeeded, and only the
- * text between its two markers, so anything the profile prints is ignored. The three fields print NUL-terminated so paths
- * keep every byte. Exit 3: no such directory; exit 4: no executable Pi; exit 5: no hostname.
+ * One SSH probe on the remote machine: its hostname, the Pi executable, and then the physical cwd (`$PWD` after `cd -P`, as
+ * the remote Pi reports it). An explicit `piBinary` is used as given. Otherwise the login shell (bash, zsh, fish, ...) runs
+ * only `command -v pi`, from the SSH user's home with stdin from /dev/null, so the project directory never shapes PATH and
+ * the login shell never parses POSIX syntax. This POSIX sh keeps its exit status and its output, which must be exactly one
+ * line holding an absolute executable path; any profile output beside it fails the lookup. The three fields print
+ * NUL-terminated, a byte no shell value can hold, so paths keep every byte.
+ * Exit 3: no such directory; exit 4: no executable Pi; exit 5: no hostname; exit 6: the login shell printed more than the path.
  */
-const REMOTE_CORE_PROBE_SCRIPT = `case "$1" in "~") d=$HOME;; "~/"*) d=$HOME/\${1#"~/"};; *) d=$1;; esac; h=$(hostname 2>/dev/null || uname -n) || exit 5; [ -n "$h" ] || exit 5; if [ -n "$2" ]; then p=$2; else o=$(cd "$HOME" 2>/dev/null && exec "\${SHELL:-/bin/sh}" -lc 'p=$(command -v pi) || exit 1; printf "@@pi-subagents-pi@@%s@@pi-subagents-end@@" "$p"' 2>/dev/null) || exit 4; case "$o" in *@@pi-subagents-pi@@*@@pi-subagents-end@@*) ;; *) exit 4;; esac; p=\${o##*@@pi-subagents-pi@@}; p=\${p%%@@pi-subagents-end@@*}; fi; [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] || exit 4; cd -P -- "$d" 2>/dev/null || exit 3; printf '%s\\0%s\\0%s\\0' "$PWD" "$h" "$p"`;
+const REMOTE_CORE_PROBE_SCRIPT = `case "$1" in "~") d=$HOME;; "~/"*) d=$HOME/\${1#"~/"};; *) d=$1;; esac; h=$(hostname 2>/dev/null || uname -n) || exit 5; [ -n "$h" ] || exit 5; if [ -n "$2" ]; then p=$2; else p=$(cd "$HOME" 2>/dev/null && "\${SHELL:-/bin/sh}" -l -c 'command -v pi' </dev/null 2>/dev/null) || exit 4; nl=$(printf '\\n_'); nl=\${nl%_}; case "$p" in *"$nl"*) exit 6;; esac; fi; case "$p" in /*) ;; *) exit 4;; esac; [ -f "$p" ] && [ -x "$p" ] || exit 4; cd -P -- "$d" 2>/dev/null || exit 3; printf '%s\\0%s\\0%s\\0' "$PWD" "$h" "$p"`;
 
 /** The same host: equal names, or a short name equal to the first label of the other's fully qualified name. Two different FQDNs never match. */
 export function sameHerdrCoreHost(reported: string, probed: string): boolean {
@@ -90,6 +92,7 @@ export async function prepareHerdrCoreRemoteMachine(access: PlacementMachineAcce
 	const result = await access.runAsync(access.shellCommand(REMOTE_CORE_PROBE_SCRIPT, [machine.cwd, machine.piBinary ?? ""]), { timeout: 15_000, maxBuffer: 64 * 1024 });
 	if (result.error) throw new Error(`Could not reach Herdr Core machine '${machine.on}' over ssh ${machine.target}: ${result.error.message}`, { cause: result.error });
 	if (result.status === 3) throw new Error(`Nothing at ${machine.cwd} on ${machine.on}. Clone the repo there first; pi-subagents never clones, pulls, or checks out on a machine.`);
+	if (result.status === 6) throw new Error(`The login shell on ${machine.on} printed other output along with the path from 'command -v pi'. Make its login startup quiet or set subagents.machines.${machine.on}.piBinary in your user settings.`);
 	if (result.status === 4) throw new Error(machine.piBinary ? `subagents.machines.${machine.on}.piBinary (${machine.piBinary}) is not an executable file on ${machine.on}.` : `Pi was not found on ${machine.on}: its login shell has no pi on PATH. Install Pi there or set subagents.machines.${machine.on}.piBinary in your user settings.`);
 	if (result.status !== 0) throw new Error(`The ssh probe of Herdr Core machine '${machine.on}' (ssh ${machine.target}) exited with code ${result.status}: ${result.stderr.trim().slice(0, 512)}`);
 	const fields = result.stdout.split("\0");

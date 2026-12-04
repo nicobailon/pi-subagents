@@ -41,8 +41,8 @@ interface MachineSettingsEntry {
 	rex?: { ssh: string };
 	/** User settings only: the Pi executable on a Herdr Core machine; by default its login shell's `pi`. */
 	piBinary?: string;
-	/** The configured cwd had surrounding whitespace, which `cwd` no longer shows. */
-	cwdPadded?: boolean;
+	/** The configured `cwd` exactly as written; Herdr Core machines use it verbatim. Set together with `cwd`, so a project override replaces both. */
+	rawCwd?: string;
 }
 
 export interface ResolveHerdrMachinePlacementInput {
@@ -187,7 +187,7 @@ function machineSettingsFrom(settings: Record<string, unknown>, keys: readonly s
 	if (record.cwd !== undefined) {
 		if (typeof record.cwd !== "string" || !record.cwd.trim()) throw new Error(`Subagent settings in '${filePath}' have invalid 'machines.${key}.cwd'; expected a non-empty string.`);
 		entry.cwd = validateRemoteCwd(record.cwd, key);
-		if (record.cwd !== record.cwd.trim()) entry.cwdPadded = true;
+		entry.rawCwd = record.cwd;
 	}
 	if (record.env !== undefined) {
 		if (!record.env || typeof record.env !== "object" || Array.isArray(record.env) || Object.entries(record.env).some(([name, item]) => !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) || typeof item !== "string")) {
@@ -204,8 +204,9 @@ function machineSettingsFrom(settings: Record<string, unknown>, keys: readonly s
 		entry.rex = { ssh: validateTarget(ssh, key) };
 	}
 	if (record.piBinary !== undefined) {
-		if (typeof record.piBinary !== "string" || !path.posix.isAbsolute(record.piBinary.trim()) || CONTROL_CHARS.test(record.piBinary)) throw new Error(`Subagent settings in '${filePath}' have invalid 'machines.${key}.piBinary'; expected an absolute path to Pi on that machine.`);
-		entry.piBinary = record.piBinary.trim();
+		// Used verbatim on the machine: an absolute path, never trimmed, so padding is refused rather than rewritten.
+		if (typeof record.piBinary !== "string" || !path.posix.isAbsolute(record.piBinary) || record.piBinary !== record.piBinary.trim() || CONTROL_CHARS.test(record.piBinary)) throw new Error(`Subagent settings in '${filePath}' have invalid 'machines.${key}.piBinary'; expected an absolute path to Pi on that machine, without surrounding whitespace or control characters.`);
+		entry.piBinary = record.piBinary;
 	}
 	return entry;
 }
@@ -244,6 +245,21 @@ function remoteMachineCwd(stepCwd: string | undefined, root: string | undefined,
 	if (step && isRemoteAbsolute(step)) return step;
 	if (!root) throw new Error(`No root for ${name} in this repo. Set subagents.machines.${name}.cwd in .pi/settings.json or pass an absolute cwd on that machine.`);
 	return step ? path.posix.join(root, step) : root;
+}
+
+/**
+ * A Herdr Core machine's cwd, used verbatim: an absolute or `~` step cwd as given, a relative one appended to the root by
+ * plain concatenation, so `..` and symlinks are resolved by the remote `cd -P`, never here. Nothing is trimmed or
+ * normalized; a path with surrounding whitespace or control characters is refused.
+ */
+function verbatimHerdrCoreCwd(stepCwd: string | undefined, root: string | undefined, name: string, requested: string): string {
+	const check = (value: string, what: string) => { if (value !== value.trim() || CONTROL_CHARS.test(value)) throw new Error(`Machine '${requested}' ${what} ${JSON.stringify(value)} has surrounding whitespace or control characters; Herdr Core placement uses the path exactly as written.`); return value; };
+	const step = stepCwd === undefined || stepCwd === "" ? undefined : check(stepCwd, "cwd");
+	if (step && isRemoteAbsolute(step)) return step;
+	if (!root) throw new Error(`No root for ${name} in this repo. Set subagents.machines.${name}.cwd in .pi/settings.json or pass an absolute cwd on that machine.`);
+	check(root, "root");
+	if (!isRemoteAbsolute(root)) throw new Error(`Machine '${requested}' root must be an absolute POSIX path or start with '~': ${JSON.stringify(root)}.`);
+	return step ? `${root.endsWith("/") ? root : `${root}/`}${step}` : root;
 }
 
 export function resolveHerdrMachinePlacement(input: ResolveHerdrMachinePlacementInput): HerdrMachinePlacement {
@@ -357,9 +373,7 @@ function resolveHerdrCoreRemotePlacement(input: ResolveHerdrMachinePlacementInpu
 	const parent = confirmHerdrCoreParent(env, input.hcBin, `Machine '${requested}'`);
 	const keys = [...new Set([requested, selected.name, selected.id])];
 	const settings = input.settings ?? readMachineSettings(input.cwd, keys);
-	// Placement resolution trims paths elsewhere; here surrounding whitespace is refused, so `/srv/repo ` never becomes `/srv/repo`.
-	if (settings?.cwdPadded || (input.stepCwd !== undefined && input.stepCwd !== input.stepCwd.trim())) throw new Error(`Machine '${requested}' cwd has leading or trailing whitespace; Herdr Core placement uses the path exactly, so remove the whitespace or rename the directory.`);
-	const cwd = validateRemoteCwd(remoteMachineCwd(input.stepCwd, settings?.cwd, selected.name), requested);
+	const cwd = verbatimHerdrCoreCwd(input.stepCwd, settings?.rawCwd ?? settings?.cwd, selected.name, requested);
 	const machine: HerdrCoreRemoteMachineReference = { provider: "herdr-core", id: selected.id, on: selected.name, target: validateTarget(selected.target, requested), ...(selected.host ? { host: selected.host } : {}), ...parent, cwd, ...(settings?.piBinary ? { piBinary: settings.piBinary } : {}) };
 	return { machine };
 }
