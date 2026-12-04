@@ -52,6 +52,8 @@ async subagent worker · background
     Press configured-expand-key for live detail
 ```
 
+An expanded workflow card lists one row per lane — key, state, agent, duration, and what the lane is for — and puts that lane's spend, task, error, current tool, recent output and output log under the same row. A lane is never listed twice: a child run that is live in the widget is that lane's detail, not a second card, and finished lanes keep their row without the evidence.
+
 To inspect one background child in text, use `subagent({ action: "status", id: "...", options: { view: "transcript" } })`; add `index` for a specific child in a parallel or chain run.
 
 In Pi fullscreen mode with mouse dispatch, left-click

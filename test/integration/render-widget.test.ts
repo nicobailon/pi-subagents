@@ -343,11 +343,14 @@ describe("subagent async widget rendering", () => {
 			chips: ["fresh"],
 		});
 		const text = buildWidgetLines([job], theme, 180).join("\n");
-		assert.match(text, /Review #1610 — Inspect the current status surface · role:reviewer · running/);
+		assert.match(text, /Review #1610 — Inspect the current status surface \(reviewer\) \[fresh\] · running/);
 		assert.match(text, /phase:fresh-review · gate:review required · next:review output · out:review\.md · ref:review · \[fresh\]/);
 		assert.match(text, /Fix candidate/);
-		assert.match(text, /Fix candidate · role:writer · pending/);
+		assert.match(text, /Fix candidate \(writer\) · pending/);
 		assert.match(text, /phase:implementation · next:await launch · out:fix\.md/);
+		// The step row carries the agent and state; the lane projection must not repeat them.
+		assert.doesNotMatch(text, /· role:reviewer · running/);
+		assert.doesNotMatch(text, /· role:writer · pending/);
 		assert.doesNotMatch(text, /lane:/);
 	});
 
@@ -1379,17 +1382,50 @@ describe("subagent async widget rendering", () => {
 		resetWidgetLayout();
 	});
 
+	it("renders one row per workflow lane in the expanded card, with the live child as its detail", () => {
+		const parent = {
+			asyncId: "wf-once", asyncDir: "/tmp/wf-once", mode: "workflow", status: "running",
+			description: "One row per lane", startedAt: 1_000, updatedAt: 400_000, turnCount: 12,
+			steps: [
+				{ index: 0, workflowKey: "scan", agent: "scout", label: "Scan the tree", status: "complete", durationMs: 4_000, toolCount: 6, description: "Scan the tree" },
+				{ index: 1, workflowKey: "fix", agent: "worker", label: "Apply the fix", status: "running", runId: "child-fix", description: "Apply the fix" },
+				{ index: 2, workflowKey: "gate", agent: "reviewer", label: "Review the fix", status: "failed", durationMs: 9_000, error: "review rejected the diff" },
+			],
+		};
+		const child = {
+			asyncId: "child-fix", asyncDir: "/tmp/child-fix", parentWorkflowRunId: "wf-once", workflowKey: "fix",
+			mode: "single", agents: ["worker"], status: "running", startedAt: 30_000, updatedAt: 390_000,
+			turnCount: 20, toolCount: 31, currentTool: "edit", currentToolArgs: "src/app.ts",
+			steps: [{ index: 0, agent: "worker", label: "Apply the fix", status: "running", currentTool: "edit", currentToolArgs: "src/app.ts", currentToolStartedAt: 380_000, turnCount: 20, toolCount: 31, recentOutput: ["patched handler"] }],
+		};
+
+		const text = buildWidgetLines([parent, child], theme, 180, true).join("\n");
+		for (const key of ["scan", "fix", "gate"]) {
+			assert.equal((text.match(new RegExp(`^\\s*[├└]─ ${key} `, "gm")) ?? []).length, 1, `one row for ${key}:\n${text}`);
+		}
+		assert.doesNotMatch(text, /Checklist \d+\/\d+ done/, "the stats line owns the counts");
+		assert.doesNotMatch(text, /Step \d+\/\d+:/, "step rows must not repeat the lanes");
+		assert.equal((text.match(/1\/3 done · 1 active · 1 failed/g) ?? []).length, 1, text);
+		// The live child is the lane's detail, not a second card at another indent.
+		assert.doesNotMatch(text, /async subagent/, text);
+		assert.match(text, /⎿ {2}edit: src\/app\.ts/, text);
+		assert.match(text, /error: review rejected the diff/, "the failed lane keeps its diagnostic");
+		assert.doesNotMatch(text, /output:.*child-fix.*output-0\.log[\s\S]*child-fix/, "one output line for the lane");
+	});
+
 	it("folds the oldest done lanes so the active and newest lanes stay visible (#3118)", () => {
 		const keys = Array.from({ length: 15 }, (_, index) => `s${String(index + 1).padStart(2, "0")}`);
 		const workflow = { asyncId: "wf", asyncDir: "/tmp/wf", mode: "workflow", status: "running",
 			steps: keys.map((key, index) => ({ index, workflowKey: key, agent: "worker", label: `Implement ${key}`, status: index < 14 ? "complete" : "running" })) };
 
 		const expanded = buildWidgetLines([workflow], theme, 160, true);
-		const checklist = expanded.findIndex((line) => line.includes("Checklist 14/15 done"));
-		assert.match(expanded[checklist + 1] ?? "", /bottleneck · Implement s15/, expanded.join("\n"));
-		assert.match(expanded.join("\n"), /… 10 earlier done\n.*✓ Implement s11 · worker/);
-		assert.match(expanded.join("\n"), /✓ Implement s14 · worker/);
-		assert.doesNotMatch(expanded.join("\n"), /✓ Implement s01 · worker/);
+		assert.match(expanded[1] ?? "", /id: wf · 14\/15 done · 1 active/, expanded.join("\n"));
+		// One row per lane: the active lane leads, the newest done lanes follow, older history folds.
+		assert.match(expanded.join("\n"), /… 10 earlier done\n[\s\S]*s11 ✓ worker · Implement s11/);
+		assert.match(expanded.join("\n"), /s14 ✓ worker · Implement s14/);
+		assert.match(expanded.join("\n"), /s15 ● worker · active · Implement s15/, "the active lane stays last in list order");
+		assert.doesNotMatch(expanded.join("\n"), /s01/);
+		assert.equal(expanded.filter((line) => line.includes("14/15 done")).length, 1, "counts appear once");
 
 		resetWidgetLayout();
 		withStdoutSize(26, 120, () => {
