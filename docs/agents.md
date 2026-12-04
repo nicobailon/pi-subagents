@@ -324,6 +324,26 @@ Programs in a Rex tab run under the Rex app's macOS privacy permissions. If Pi o
 
 To watch the tab, open the `subagents` session in Rex on that Mac. To watch it from this Mac, add that Mac's Rex server to your hosts here once (`rex hosts add workmac <endpoint>`; after `rex server tailscale on` there, `rex whoami` on that Mac shows its Tailscale address). Tab lifecycle and limits are the same as for `machine: "local"`.
 
+## Running a Pi child on another Herdr Core machine
+
+When this Pi runs in a Herdr Core terminal, `machine` can name a machine your core lists in `hc machine ls` (its name or its id). The child runs as a headless Herdr Core terminal on that machine, at an address like `w1/t7`, parented to this Pi's terminal, so the Herdr app shows it in its agent tree. Give the repo root on that machine as for a Herdr saved machine; the Pi path is optional and only user settings may set it:
+
+```json
+{
+  "subagents": {
+    "machines": {
+      "w1": { "cwd": "~/dev/app", "piBinary": "/home/me/.local/share/mise/shims/pi" }
+    }
+  }
+}
+```
+
+- **Which machines.** The machine must be `connected`. A machine reached through another one (`via`) or a temporary one is refused. A name `hc machine ls` doesn't list keeps its Herdr saved-machine meaning, and in a Herdr pane the Herdr catalog decides, as for `local`.
+- **How it's reached.** pi-subagents asks this Pi's own core to start the child with `terminal.run` and `on: "<machine>"`. The bridge needs SSH as well: pi-subagents uses the machine's `target` from `hc machine ls` to make the child's runtime directory, read its bridge manifest and forward its bridge socket. So `ssh <target>` must work without a prompt, and it must reach the host hc reports for that machine, or the launch fails before the child starts.
+- **Which Pi.** By default, pi-subagents runs the `pi` that the machine's login shell finds (`$SHELL -lc 'command -v pi'`). If your PATH only gets set in an interactive shell (for example mise activated in `.zshrc`), set `piBinary` to an absolute path on that machine. A `piBinary` in a project's `.pi/settings.json` fails the launch, so a cloned repo can't choose which program runs.
+- **What the child needs there.** pi-subagents installed at the same version, and the model credentials the agent uses. The child starts with the Herdr Core server's environment on that machine, not your login shell's. It resolves the agent by name from that machine's own agents and settings, so an agent that is disabled or missing there fails the launch. `cwd` is resolved on that machine with symlinks followed (`/home/me` can become `/local/home/me`).
+- **Lifecycle and limits.** These are the same as for a Herdr Core `machine: "local"` child: its Pi is ended when the run is disposed and always ends with its parent, and it runs native Pi only, with fresh context and no managed worktrees. The bridge restrictions also apply. The child edits that machine's disk, so its changed files come from that machine's Git state.
+
 ## Sandboxing background children with a launcher
 
 A launcher wraps an agent's background runner in a command you choose, so that agent can run in a different sandbox from the parent session. Define the command in the user config key [`runnerLaunchers`](configuration.md#runnerlaunchers), then name it in the agent file:
