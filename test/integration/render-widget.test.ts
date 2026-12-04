@@ -396,6 +396,25 @@ describe("subagent async widget rendering", () => {
 		}
 	});
 
+	it("omits a lane's workspace when it is the session's own directory", () => {
+		const job = {
+			asyncId: "session-dir-run",
+			asyncDir: "/tmp/session-dir-run",
+			cwd: process.cwd(),
+			status: "running",
+			mode: "single",
+			agents: ["worker"],
+			workflowKey: "session-dir-workflow-key",
+			steps: [{ index: 0, agent: "worker", status: "running", workflowKey: "session-dir-workflow-key" }],
+		};
+
+		const text = buildWidgetLines([job], theme, 180, true).join("\n");
+		assert.match(text, /worker/);
+		assert.doesNotMatch(text, /workspace:/);
+		// The row does not fall back to an internal archive key either: it has nothing to say about cwd.
+		assert.doesNotMatch(text, /ref:session-dir-workflow-key/);
+	});
+
 	it("keeps the bounded workflow-key fallback when no workspace is loaded", () => {
 		const workflowKey = `internal-${"workflow-key-".repeat(8)}`;
 		const job = {
