@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
 import { HerdrCorePlacedRunOwner, herdrCoreHost, prepareHerdrCoreRemoteMachine, sameHerdrCoreHost, type HerdrCoreConnection } from "../../src/runs/shared/herdr-core-host.ts";
 import { formatHerdrMachineRunnerUnsupported, parseHerdrCoreMachineCatalog, resolveMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
+import { runBoundedCommand } from "../../src/runs/shared/herdr-connection.ts";
 import { localMachineAccess } from "../../src/runs/shared/local-machine-access.ts";
 import type { PlacementCommandResult, PlacementMachineAccess } from "../../src/runs/shared/placement-host.ts";
 import type { HerdrCoreRemoteMachineReference } from "../../src/shared/types.ts";
@@ -44,6 +45,13 @@ function connection(calls: Array<{ method: string; params: Record<string, unknow
 		async forwardRemoteSocket(socketPath) { return { socketPath, async close() {} }; },
 		async close() {},
 	};
+}
+
+/** The script and arguments inside a base64-encoded probe command. */
+function decodedProbe(command: string): string {
+	const encoded = /printf %s ([A-Za-z0-9+/=]+) \| base64 -d/u.exec(command)?.[1];
+	assert.ok(encoded, "probe command is base64-encoded");
+	return Buffer.from(encoded, "base64").toString("utf8");
 }
 
 function localHostname(): string { return spawnSync("hostname", { encoding: "utf8" }).stdout.trim(); }
@@ -236,9 +244,10 @@ describe("Herdr Core remote machines", { skip: process.platform === "win32" }, (
 		const placed = await prepareHerdrCoreRemoteMachine(fakeSsh({ probe: { status: 0, stdout: "/local/home/me/repo \0DEV-W1.eu-west-1.example.com\0/home/me/.local/share/mise/shims/pi\0", stderr: "" } }, commands), { ...unresolved, cwd: "~/repo " });
 		assert.equal(placed.cwd, "/local/home/me/repo ", "path bytes are kept, trailing space included");
 		assert.equal(placed.piBinary, "/home/me/.local/share/mise/shims/pi");
-		assert.deepEqual(JSON.parse(commands[0]!).slice(1), ["~/repo ", ""], "no configured piBinary asks the login shell");
+		assert.match(commands[0]!, /^sh -c 'eval "\$\(printf %s [A-Za-z0-9+/=]+ \| base64 -d\)"'$/u, "the ssh command holds only plain characters");
+		assert.ok(decodedProbe(commands[0]!).startsWith("set -- '~/repo ' ''; "), "no configured piBinary asks the login shell");
 		await prepareHerdrCoreRemoteMachine(fakeSsh({}, commands), remote);
-		assert.deepEqual(JSON.parse(commands[1]!).slice(1), ["/local/home/me/repo", "/home/me/.local/bin/pi"]);
+		assert.ok(decodedProbe(commands[1]!).startsWith("set -- '/local/home/me/repo' '/home/me/.local/bin/pi'; "));
 		await assert.rejects(prepareHerdrCoreRemoteMachine(fakeSsh({ probe: { status: 3, stdout: "", stderr: "" } }), remote), /Nothing at \/local\/home\/me\/repo on w1/u);
 		await assert.rejects(prepareHerdrCoreRemoteMachine(fakeSsh({ probe: { status: 4, stdout: "", stderr: "" } }), unresolved), /login shell has no pi on PATH/u);
 		await assert.rejects(prepareHerdrCoreRemoteMachine(fakeSsh({ probe: { status: 4, stdout: "", stderr: "" } }), remote), /piBinary \(\/home\/me\/.local\/bin\/pi\) is not an executable file/u);
@@ -316,6 +325,37 @@ describe("Herdr Core remote machines", { skip: process.platform === "win32" }, (
 	});
 
 	const fish = spawnSync("/bin/sh", ["-c", "command -v fish"], { encoding: "utf8" }).stdout.trim();
+	it("keeps backslashes and quotes in paths when fish is the shell that reads the ssh command", { skip: fish ? false : "fish is not installed" }, async () => {
+		const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-fish-outer-")));
+		try {
+			const project = path.join(root, "re\\\\po'x\\'s"), bin = path.join(root, "b\\\\in'q");
+			fs.mkdirSync(project); fs.mkdirSync(bin);
+			const pi = path.join(bin, "pi");
+			fs.writeFileSync(pi, "#!/bin/sh\n", { mode: 0o755 });
+			const env = { PATH: "/usr/bin:/bin", HOME: root, XDG_CONFIG_HOME: path.join(root, "config"), XDG_DATA_HOME: path.join(root, "data"), XDG_CACHE_HOME: path.join(root, "cache"), XDG_STATE_HOME: path.join(root, "state") };
+			// What ssh does with the command string: the account's login shell (fish here) parses it.
+			const local = localMachineAccess({ env });
+			const access = { ...local, runAsync: (command: string, limits = {}) => runBoundedCommand(fish, ["-c", command], { env, ...limits }) };
+			const placed = await prepareHerdrCoreRemoteMachine(access, { ...remote, host: localHostname(), piBinary: pi, cwd: project });
+			assert.equal(placed.cwd, project);
+			assert.equal(placed.piBinary, pi);
+		} finally { fs.rmSync(root, { recursive: true, force: true }); }
+	});
+
+	it("counts the login shell's lines from its raw output, line endings included", async () => {
+		const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-probe-")));
+		try {
+			const home = path.join(root, "home"), project = path.join(root, "repo");
+			fs.mkdirSync(path.join(home, "bin"), { recursive: true }); fs.mkdirSync(project);
+			fs.writeFileSync(path.join(home, "bin", "pi"), "#!/bin/sh\n", { mode: 0o755 });
+			const shell = path.join(root, "blank-line-sh");
+			fs.writeFileSync(shell, '#!/bin/sh\nprintf \'%s\\n\\n\' "$HOME/bin/pi"\n', { mode: 0o755 });
+			const access = localMachineAccess({ env: { PATH: "/usr/bin:/bin", HOME: home, SHELL: shell } });
+			const { piBinary: _pi, ...unresolved } = remote;
+			await assert.rejects(prepareHerdrCoreRemoteMachine(access, { ...unresolved, host: localHostname(), cwd: project }), /printed other output along with the path/u, "a trailing blank line is an extra line, not stripped");
+		} finally { fs.rmSync(root, { recursive: true, force: true }); }
+	});
+
 	it("finds Pi through a real fish login shell", { skip: fish ? false : "fish is not installed" }, async () => {
 		const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-fish-")));
 		try {
