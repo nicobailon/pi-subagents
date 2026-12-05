@@ -550,7 +550,12 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 				if (note.key) keys.push(note.key);
 			}
 			if (deps.canLaunch !== false && !result.isError && isLaunchRequest(record) && !taught.has("guide") && taught.teach("agents").length) {
-				const others = otherAgentsNote((await deps.guide(ctx)).summary?.agents ?? [], launchedAgents(record));
+				// The child is already running: a failed agent lookup (unreadable settings) must not replace its launch reply.
+				let agents: readonly string[] = [];
+				try {
+					agents = (await deps.guide(ctx)).summary?.agents ?? [];
+				} catch {}
+				const others = otherAgentsNote(agents, launchedAgents(record));
 				if (others) notes.push(others);
 				keys.push("agents");
 			}

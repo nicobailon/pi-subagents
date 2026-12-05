@@ -348,6 +348,14 @@ describe("first launch", () => {
 		assert.equal(await launch(names, { workflow: "parallel", args: { tasks: [{ agent: "a1", task: "x" }, { agent: "a2", task: "y" }] } }), 'launched\nOther agents here: a3, a4, a5, a6, a7, a8, a9, a10, +1 more; {action:"list"} describes them.');
 		assert.equal(await launch(["a1"], { agent: "a1", task: "x" }), "launched");
 	});
+	it("returns the launch reply when the agent lookup fails after the launch", async () => {
+		const call = guidedTool({
+			guide: async () => { throw new Error("Failed to parse settings file"); },
+			run: async () => ({ content: [{ type: "text", text: "launched" }], details: { mode: "single", results: [] } }),
+		});
+		assert.equal(replyText(await call({ agent: "scout", task: "one" })), "launched");
+	});
+
 
 	it("gives a failure after a successful launch no guide, with or without other agents to name", async () => {
 		for (const agents of [["scout", "worker"], []]) {
