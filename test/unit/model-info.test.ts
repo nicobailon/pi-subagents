@@ -174,6 +174,7 @@ describe("toModelInfo registry fields", () => {
 		assert.notEqual(info.cost?.tiers, tiers);
 		assert.notEqual(info.cost?.tiers?.[0], tiers[0]);
 	});
+
 	describe("modelInfoFromModelReference", () => {
 		it("derives the provider from a provider-qualified reference", () => {
 			assert.deepEqual(modelInfoFromModelReference("llama.cpp/unsloth/qwen3.8-27b-Q8"), {
