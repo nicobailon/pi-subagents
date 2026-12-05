@@ -348,6 +348,22 @@ describe("first launch", () => {
 		assert.equal(await launch(names, { workflow: "parallel", args: { tasks: [{ agent: "a1", task: "x" }, { agent: "a2", task: "y" }] } }), 'launched\nOther agents here: a3, a4, a5, a6, a7, a8, a9, a10, +1 more; {action:"list"} describes them.');
 		assert.equal(await launch(["a1"], { agent: "a1", task: "x" }), "launched");
 	});
+
+	it("gives a failure after a successful launch no guide, with or without other agents to name", async () => {
+		for (const agents of [["scout", "worker"], []]) {
+			let fail = false;
+			const call = guidedTool({
+				guide: async () => ({ text: "GUIDE", summary: { tokens: 900, launch: [], manage: [], agents } }),
+				run: async () => fail
+					? { content: [{ type: "text", text: "worker failed: tests still red" }], isError: true, details: { mode: "single", results: [] } }
+					: { content: [{ type: "text", text: "launched" }], details: { mode: "single", results: [] } },
+			});
+			await call({ agent: "scout", task: "one" });
+			fail = true;
+			await assert.rejects(call({ agent: "worker", task: "two" }), { message: "worker failed: tests still red" });
+			await assert.rejects(call({ agent: "worker", task: "two", bogus: 1 }), (error: Error) => /unknown field 'bogus'/.test(error.message) && !error.message.includes("GUIDE"));
+		}
+	});
 });
 
 describe("taught state", () => {

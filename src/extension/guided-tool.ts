@@ -467,7 +467,8 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 			}
 			const misplaced = typeof params.action === "string" ? misplacedGuideCall(params.action) : undefined;
 			if (misplaced) throw new Error(misplaced);
-			const firstCall = !taught.has("guide");
+			// Before the guide and before the first successful launch: only then does a failure bring the guide.
+			const firstCall = !taught.has("guide") && !taught.has("agents");
 			let request: SubagentParamsLike;
 			let ids: string[] | undefined;
 			try {
@@ -550,10 +551,8 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 			}
 			if (deps.canLaunch !== false && !result.isError && isLaunchRequest(record) && !taught.has("guide") && taught.teach("agents").length) {
 				const others = otherAgentsNote((await deps.guide(ctx)).summary?.agents ?? [], launchedAgents(record));
-				if (others) {
-					notes.push(others);
-					keys.push("agents");
-				}
+				if (others) notes.push(others);
+				keys.push("agents");
 			}
 			const taughtResult = withTeaching(result, notes, keys);
 			if (keys.length === 0) return finalizeToolResult(taughtResult);
