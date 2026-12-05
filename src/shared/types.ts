@@ -1469,7 +1469,6 @@ export interface Details {
 	mode: SubagentResultMode | "management";
 	taught?: string[];
 	guide?: GuideSummary;
-	heldLaunch?: string;
 	guideTopic?: GuideTopicView;
 	workflowReceiptPath?: string;
 	runId?: string;
