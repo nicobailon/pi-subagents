@@ -31,7 +31,7 @@ import { PI_CODING_AGENT_PACKAGE_ROOT_ENV, PROMPT_REDACTED, resolveChildCwd } fr
 import { resolveEffectiveSubagentModel, resolveModelOrigin, resolveModelSelection, resolveSubagentModelOverride, type AvailableModelInfo, type KnownProviders, type ModelOrigin, type ParentModel } from "../shared/model-resolution.ts";
 import { resolveToolTimeoutMs, toolTimeoutFromEnv } from "../shared/tool-timeout.ts";
 import { resolveModelScopesForAgent, type ModelScopeConfig } from "../shared/model-scope.ts";
-import { findModelInfo, resolveEffectiveThinking } from "../../shared/model-info.ts";
+import { findModelInfo, modelInfoFromModelReference, resolveEffectiveThinking } from "../../shared/model-info.ts";
 import { assertThinkingWithinCeiling, intersectThinkingCeilings, type ThinkingLevel } from "../../shared/thinking-ceiling.ts";
 import { buildWorktreeNaming, resolveExpectedWorktreeAgentCwd, resolveWorktreeProvider, shouldDeferWorktreeCwd, WORKTREE_AGENT_CWD_PLACEHOLDER } from "../shared/worktree.ts";
 import { buildWorkflowGraphSnapshot } from "../shared/workflow-graph.ts";
@@ -1280,7 +1280,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
 			requireReadTool: Boolean(resolvedSkills.length),
 			structuredOutput: Boolean(behavior.outputSchema),
 			fast,
-			modelInfo: findModelInfo(selectedModel, availableModels, a.modelProvider ?? ctx.currentModelProvider),
+			modelInfo: findModelInfo(selectedModel, availableModels, a.modelProvider ?? ctx.currentModelProvider) ?? modelInfoFromModelReference(selectedModel),
 			capabilityCeiling: params.capabilityCeiling,
 			inheritedCapabilityCeiling: ctx.childRuntime?.capabilityCeiling,
 			agentName: a.name,
@@ -2135,7 +2135,7 @@ export function executeAsyncSingle(
 		requireReadTool: Boolean(resolvedSkills.length),
 		structuredOutput: Boolean(params.structuredOutputSchema),
 		fast: params.fast ?? agentConfig.fast,
-		modelInfo: findModelInfo(selectedModel, availableModels, agentConfig.modelProvider ?? ctx.currentModelProvider),
+		modelInfo: findModelInfo(selectedModel, availableModels, agentConfig.modelProvider ?? ctx.currentModelProvider) ?? modelInfoFromModelReference(selectedModel),
 		capabilityCeiling,
 		inheritedCapabilityCeiling: ctx.childRuntime?.capabilityCeiling,
 		agentName: agentConfig.name,

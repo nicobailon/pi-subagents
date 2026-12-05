@@ -119,7 +119,7 @@ export interface ResolvePiLaunchToolPlanInput {
 				outputPath: string;
 		  };
 	fast?: boolean;
-	modelInfo?: Pick<ModelInfo, "fullId" | "api">;
+	modelInfo?: Pick<ModelInfo, "fullId" | "api" | "provider">;
 	capabilityCeiling?: ResolvedSubagentCapabilityCeiling;
 	inheritedCapabilityCeiling?: ResolvedSubagentCapabilityCeiling;
 	agentName?: string;
@@ -286,6 +286,17 @@ export function resolvePermissionSystemExtension(): string | undefined {
 	return undefined;
 }
 
+/**
+ * Model providers that Pi's built-in extensions register but in-process loaders never
+ * inject: the CLI loads every built-in extension itself, while SDK-created sessions see
+ * only the factories their caller passes (earendil-works/pi#12590). The child session
+ * resolves the named source by registering the host package's built-in factories
+ * (child-session.ts), so the child can select its model's provider.
+ */
+const PROVIDER_BUILTIN_EXTENSION_SOURCES: Record<string, string> = {
+	"llama.cpp": "builtin:llama.cpp",
+};
+
 export function resolvePiLaunchToolPlan(
 	input: ResolvePiLaunchToolPlanInput,
 ): PiLaunchToolPlan {
@@ -405,12 +416,21 @@ export function resolvePiLaunchToolPlan(
 	const disableAmbientExtensions =
 		capabilityCeiling?.denyExtensions === true ||
 		input.extensions !== undefined;
+	// The model's provider, when an extension-provided built-in supplies it, must load in the
+	// child or the child cannot resolve its model at all; a ceiling that denies extensions
+	// stays a hard denial and the launch fails with the model-not-found diagnostic.
+	const modelProviderBuiltinExtension = capabilityCeiling?.denyExtensions
+		? undefined
+		: PROVIDER_BUILTIN_EXTENSION_SOURCES[input.modelInfo?.provider ?? ""];
+	const alreadyConfiguredExtensions = new Set([...toolExtensionPaths, ...(input.extensions ?? []), ...(input.subagentOnlyExtensions ?? [])]);
+	const providerBuiltinExtension = modelProviderBuiltinExtension && !alreadyConfiguredExtensions.has(modelProviderBuiltinExtension) ? modelProviderBuiltinExtension : undefined;
 	const configuredExtensions = capabilityCeiling?.denyExtensions
 		? []
 		: [
 				...toolExtensionPaths,
 				...(input.extensions ?? []),
 				...(input.subagentOnlyExtensions ?? []),
+				...(providerBuiltinExtension ? [providerBuiltinExtension] : []),
 			];
 	const ordinaryExtensionArgs = disableAmbientExtensions
 		? [...new Set([...runtimeExtensions, ...configuredExtensions])]
@@ -419,6 +439,7 @@ export function resolvePiLaunchToolPlan(
 					...runtimeExtensions,
 					...toolExtensionPaths,
 					...(input.subagentOnlyExtensions ?? []),
+					...(providerBuiltinExtension ? [providerBuiltinExtension] : []),
 				]),
 			];
 	// Host-required paths have final precedence and cannot be removed by agent defaults or overrides.

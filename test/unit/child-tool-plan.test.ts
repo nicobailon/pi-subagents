@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -325,5 +326,58 @@ describe("production launch path keeps declared child tools", () => {
 		} finally {
 			fs.rmSync(cwd, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("model provider built-in extension sources", () => {
+	const llamaModel = { fullId: "llama.cpp/unsloth/qwen3.8-27b-Q8", api: "openai-completions", provider: "llama.cpp" };
+
+	it("loads the provider's built-in extension for a child whose model uses it", () => {
+		const plan = resolvePiLaunchToolPlan({ tools: ["read"], modelInfo: llamaModel });
+		assert.ok(plan.extensionArgs.includes("builtin:llama.cpp"));
+		assert.ok(plan.configuredExtensions.includes("builtin:llama.cpp"));
+	});
+
+	it("keeps the source out of plans for other providers and missing models", () => {
+		const other = resolvePiLaunchToolPlan({ tools: ["read"], modelInfo: { fullId: "anthropic/claude-sonnet", api: "anthropic-messages", provider: "anthropic" } });
+		assert.ok(!other.extensionArgs.includes("builtin:llama.cpp"));
+		assert.ok(!other.configuredExtensions.includes("builtin:llama.cpp"));
+		const none = resolvePiLaunchToolPlan({ tools: ["read"] });
+		assert.ok(!none.extensionArgs.includes("builtin:llama.cpp"));
+	});
+
+	it("does not duplicate a source the agent already configured", () => {
+		const plan = resolvePiLaunchToolPlan({ tools: ["read"], modelInfo: llamaModel, subagentOnlyExtensions: ["builtin:llama.cpp"] });
+		assert.equal(plan.extensionArgs.filter((entry) => entry === "builtin:llama.cpp").length, 1);
+		assert.equal(plan.configuredExtensions.filter((entry) => entry === "builtin:llama.cpp").length, 1);
+	});
+
+	it("applies the source in the explicit-extension branch", () => {
+		const plan = resolvePiLaunchToolPlan({ tools: ["read"], modelInfo: llamaModel, extensions: ["extension.ts"] });
+		assert.ok(plan.extensionArgs.includes("builtin:llama.cpp"));
+		assert.ok(plan.extensionArgs.includes("extension.ts"));
+	});
+
+	it("stays a hard denial under a ceiling that denies extensions", () => {
+		const plan = resolvePiLaunchToolPlan({ tools: ["read"], modelInfo: llamaModel, capabilityCeiling: { version: 1, allowedAgents: [], denyExtensions: true, sources: ["plan-mode"] } });
+		assert.ok(!plan.extensionArgs.includes("builtin:llama.cpp"));
+		assert.ok(!plan.configuredExtensions.includes("builtin:llama.cpp"));
+	});
+
+	it("derives the source from the model reference in the in-process launch", () => {
+		const launch = buildInProcessChildLaunch({
+			host: "runner",
+			cwd: process.cwd(),
+			sessionEnabled: false,
+			inheritProjectContext: false,
+			inheritGlobalContext: false,
+			inheritSkills: false,
+			childAgentName: "worker",
+			childIndex: 0,
+			model: "llama.cpp/model:low",
+		});
+		const identifier = `sha256:${createHash("sha256").update(path.normalize("builtin:llama.cpp")).digest("hex").slice(0, 16)}`;
+		assert.ok(launch.launchResolvedExtensions.effective.includes(identifier));
+		assert.ok(launch.session.extensionPaths.includes("builtin:llama.cpp"));
 	});
 });

@@ -116,6 +116,22 @@ export function findModelInfo(model: string | undefined, availableModels: ModelI
 	return matches.length === 1 ? matches[0] : undefined;
 }
 
+/**
+ * Minimal model identity from a `provider/id[:thinking]` reference. Registry-less
+ * contexts (the detached runner) derive the provider this way so they apply the
+ * same launch rules as the parent; returns undefined when the reference has no
+ * provider prefix (a bare id is ambiguous and maps to no provider).
+ */
+export function modelInfoFromModelReference(model: string | undefined): Pick<ModelInfo, "provider" | "id" | "fullId"> | undefined {
+	if (!model) return undefined;
+	const { baseModel } = splitKnownThinkingSuffix(model);
+	const slash = baseModel.indexOf("/");
+	if (slash <= 0 || slash === baseModel.length - 1) return undefined;
+	const provider = baseModel.slice(0, slash);
+	const id = baseModel.slice(slash + 1);
+	return { provider, id, fullId: `${provider}/${id}` };
+}
+
 export function getSupportedThinkingLevels(model: ModelInfo | undefined): ThinkingLevel[] {
 	if (!model) return THINKING_LEVELS.filter((level) => level !== "max");
 	if (model.reasoning === false) return ["off"];

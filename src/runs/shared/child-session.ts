@@ -464,6 +464,79 @@ function isUnknownRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export const BUILTIN_EXTENSION_SOURCE_PATTERN = /^builtin:([A-Za-z][A-Za-z0-9._-]*)$/;
+
+/** A registered built-in extension entry: pi's loader matches `builtin:<name>` paths against these. */
+export interface BuiltinExtensionEntry {
+	readonly name: string;
+	readonly factory: (api: unknown) => void | Promise<void>;
+	readonly builtin: true;
+	readonly replaceable?: boolean;
+}
+
+export function isBuiltinExtensionSource(extensionPath: string): boolean {
+	return BUILTIN_EXTENSION_SOURCE_PATTERN.test(extensionPath);
+}
+
+export function builtinExtensionName(extensionPath: string): string | undefined {
+	return BUILTIN_EXTENSION_SOURCE_PATTERN.exec(extensionPath)?.[1];
+}
+
+/** Per-entry import cache; a failed load drops out so the next launch retries. */
+const builtinExtensionModuleCache = new Map<string, Promise<Map<string, BuiltinExtensionEntry>>>();
+
+/**
+ * The host package's built-in extension factories, resolved by name. In-process loaders only
+ * know the built-ins their caller registered, so `builtin:<name>` extension sources are
+ * resolved against the installed host package here (earendil-works/pi#12590); a name the host
+ * does not provide rejects the launch instead of deferring to a later Pi error.
+ */
+export async function resolveHostBuiltinExtensionEntries(names: readonly string[]): Promise<BuiltinExtensionEntry[]> {
+	const uniqueNames = [...new Set(names)];
+	if (uniqueNames.length === 0) return [];
+	const root = resolveHostPiPackageRoot();
+	if (!root) {
+		throw new Error(
+			`cannot load built-in extension source ${uniqueNames.map((name) => `builtin:${name}`).join(", ")}: no resolvable ${PI_CODING_AGENT_PACKAGE} root; set ${PI_CODING_AGENT_PACKAGE_ROOT_ENV} to the installed package directory.`,
+		);
+	}
+	const entry = fs.realpathSync(resolveHostPackageEntry(root, undefined));
+	const extensionsIndex = path.join(path.dirname(entry), "extensions", "index.js");
+	let pending = builtinExtensionModuleCache.get(extensionsIndex);
+	if (!pending) {
+		pending = (async () => {
+			const module = await import(pathToFileURL(extensionsIndex).href) as { builtInExtensions?: unknown };
+			if (!Array.isArray(module.builtInExtensions)) {
+				throw new Error(`${extensionsIndex} does not export a builtInExtensions array; the host package layout is not supported by pi-subagents.`);
+			}
+			const byName = new Map<string, BuiltinExtensionEntry>();
+			for (const candidate of module.builtInExtensions) {
+				if (!isUnknownRecord(candidate) || candidate.builtin !== true || typeof candidate.name !== "string" || typeof candidate.factory !== "function") continue;
+				const factory = candidate.factory as BuiltinExtensionEntry["factory"];
+				byName.set(candidate.name, {
+					name: candidate.name,
+					factory,
+					builtin: true,
+					...(candidate.replaceable === true ? { replaceable: true } : {}),
+				});
+			}
+			return byName;
+		})().catch((error: unknown) => {
+			builtinExtensionModuleCache.delete(extensionsIndex);
+			throw error;
+		});
+		builtinExtensionModuleCache.set(extensionsIndex, pending);
+	}
+	const byName = await pending;
+	const missing = uniqueNames.filter((name) => !byName.has(name));
+	if (missing.length > 0) {
+		throw new Error(
+			`host package at ${root} does not provide built-in extension ${missing.map((name) => `builtin:${name}`).join(", ")}; known built-ins: ${[...byName.keys()].join(", ") || "(none)"}.`,
+		);
+	}
+	return uniqueNames.map((name) => byName.get(name)!);
+}
+
 /**
  * Default factory: detached/background sessions retain the existing shared
  * runtime; each parent-bound foreground launch gets an isolated runtime.
@@ -546,6 +619,10 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				})) }]
 				: [];
 			const requiredPaths = new Set((launch.requiredExtensions ?? []).map(({ path }) => path));
+			// `builtin:<name>` extension sources load the host package's built-in factories (the model's
+			// provider built-in, or an operator-configured source); a name the host lacks rejects the launch.
+			const builtinExtensionNames = [...new Set(launch.extensionPaths.map(builtinExtensionName).filter((name): name is string => name !== undefined))];
+			const builtinExtensionEntries = builtinExtensionNames.length > 0 ? await resolveHostBuiltinExtensionEntries(builtinExtensionNames) : [];
 			const requiredExtensionIdentity = createRequiredChildExtensionIdentity(requiredPaths);
 			const resolvedExtensionPaths = new Map<string, string>();
 			// Pi reports failures by source path, without resolvedPath. A source Pi never loaded is classified by the
@@ -566,7 +643,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				noThemes: true,
 				noContextFiles: launch.noContextFiles,
 				additionalExtensionPaths: builtinMcp ? [...launch.extensionPaths, "builtin:mcp"] : launch.extensionPaths,
-				extensionFactories: [...launch.hooks, ...(commands ? [{ name: "pi-subagents:commands", factory: (api: ExtensionAPI) => {
+				extensionFactories: [...launch.hooks, ...builtinExtensionEntries, ...(commands ? [{ name: "pi-subagents:commands", factory: (api: ExtensionAPI) => {
 					api.registerTool(commands.wrap(pi.createBashTool(launch.cwd, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }) as ToolDefinition));
 					api.registerTool(commands.tool());
 				} }] : []), ...codemode, ...(builtinMcp ? [builtinMcp] : [])],

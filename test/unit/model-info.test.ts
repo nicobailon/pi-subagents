@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { findModelInfo, getSupportedThinkingLevels, qualifyModelWithProvider, splitKnownThinkingSuffix, toModelInfo, type ModelInfo } from "../../src/shared/model-info.ts";
+import { findModelInfo, getSupportedThinkingLevels, modelInfoFromModelReference, qualifyModelWithProvider, splitKnownThinkingSuffix, toModelInfo, type ModelInfo } from "../../src/shared/model-info.ts";
 
 describe("model info helpers", () => {
 	const ambiguousModels: ModelInfo[] = [
@@ -173,5 +173,38 @@ describe("toModelInfo registry fields", () => {
 		assert.deepEqual(info.cost?.tiers, tiers);
 		assert.notEqual(info.cost?.tiers, tiers);
 		assert.notEqual(info.cost?.tiers?.[0], tiers[0]);
+	});
+	describe("modelInfoFromModelReference", () => {
+		it("derives the provider from a provider-qualified reference", () => {
+			assert.deepEqual(modelInfoFromModelReference("llama.cpp/unsloth/qwen3.8-27b-Q8"), {
+				provider: "llama.cpp",
+				id: "unsloth/qwen3.8-27b-Q8",
+				fullId: "llama.cpp/unsloth/qwen3.8-27b-Q8",
+			});
+		});
+
+		it("ignores a known thinking suffix", () => {
+			assert.deepEqual(modelInfoFromModelReference("llama.cpp/model:low"), {
+				provider: "llama.cpp",
+				id: "model",
+				fullId: "llama.cpp/model",
+			});
+		});
+
+		it("keeps ids that repeat the provider prefix", () => {
+			assert.deepEqual(modelInfoFromModelReference("openrouter/openrouter/auto-beta"), {
+				provider: "openrouter",
+				id: "openrouter/auto-beta",
+				fullId: "openrouter/openrouter/auto-beta",
+			});
+		});
+
+		it("returns undefined for bare ids and malformed references", () => {
+			assert.equal(modelInfoFromModelReference("qwen3.8"), undefined);
+			assert.equal(modelInfoFromModelReference("/model"), undefined);
+			assert.equal(modelInfoFromModelReference("provider/"), undefined);
+			assert.equal(modelInfoFromModelReference(""), undefined);
+			assert.equal(modelInfoFromModelReference(undefined), undefined);
+		});
 	});
 });
