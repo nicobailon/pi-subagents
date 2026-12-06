@@ -757,7 +757,7 @@ function formatAgentCapabilitiesLine(agent: AgentConfig, providerNames: Set<stri
 	return `- ${agent.name} (${agentListMetadata(agent, providerNames, externalCliAvailability)}): Description: ${previewDisplayText(agent.description, 240)}; Tools: ${tools}; Model: ${model}; Thinking: ${thinking}${machine}${acceptance ? `; ${acceptance}` : ""}`;
 }
 
-/** The level a default launch enforces: the declared default can raise the role's inferred level, never lower it. */
+/** The level a single-agent launch enforces: the declared default can raise the role's inferred level, never lower it. Chain steps and parallel tasks do not apply the declared default. */
 function effectiveAcceptanceLabel(agent: AgentConfig): string | undefined {
 	if (agent.defaultAcceptance === undefined && !agent.acceptanceRole) return undefined;
 	// External runners refuse an explicit acceptance at launch, so only the role inference applies to them.
@@ -767,7 +767,7 @@ function effectiveAcceptanceLabel(agent: AgentConfig): string | undefined {
 		...(agent.acceptanceRole ? { acceptanceRole: agent.acceptanceRole } : {}),
 		...(!external && agent.defaultAcceptance !== undefined ? { explicit: agent.defaultAcceptance } : {}),
 	});
-	return `Effective acceptance: ${effective.level}`;
+	return `Effective acceptance (single launch): ${effective.level}`;
 }
 
 function formatAcceptanceSummary(agent: AgentConfig): string | undefined {
