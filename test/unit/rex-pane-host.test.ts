@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { localMachineAccess } from "../../src/runs/shared/local-machine-access.ts";
+import { REX_BUNDLE_BIN } from "../../src/runs/shared/rex-machine.ts";
 import { formatHerdrMachineRunnerUnsupported, resolveMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
 import { closeOwnedRexPane, connectRex, REX_TAB_TITLE_NAME_MAX_CHARS, rexPaneHost, RexPlacedRunOwner, rexTabTitle } from "../../src/runs/shared/rex-pane-host.ts";
 import type { RexMachineReference } from "../../src/shared/types.ts";
@@ -154,6 +155,21 @@ describe("machine 'local' resolution", { skip: process.platform === "win32" }, (
 		assert.deepEqual(placement, { machine: { provider: "rex", id: "local", session, server: "unix:///tmp/fake-rex.sock", cwd: path.join(dir, "repo") } });
 		assert.deepEqual(fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n"), [`--autostart=false -S unix:///tmp/fake-rex.sock session inspect ${session} --json`]);
 		assert.equal(fs.readFileSync(path.join(dir, "selectors"), "utf8").trim(), "unset unset unset");
+	});
+
+	it("finds the session from REX_BLOCK when Rex exports no REX_SESSION, and fails closed for a block the server does not know", () => {
+		const blockOnly = parentEnv({ REX_BLOCK: "block:parent", REX_SERVER: "unix:///tmp/fake-rex.sock" });
+		fs.writeFileSync(path.join(dir, "inspect.out"), JSON.stringify({ block_id: "block:parent", session_id: session }));
+		const placement = resolveMachinePlacement({ machine: "local", cwd: dir, env: blockOnly, herdrBin: path.join(dir, "no-herdr") });
+		assert.deepEqual(placement, { machine: { provider: "rex", id: "local", session, server: "unix:///tmp/fake-rex.sock", cwd: dir } });
+		assert.deepEqual(fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n"), ["--autostart=false -S unix:///tmp/fake-rex.sock block inspect block:parent --json", `--autostart=false -S unix:///tmp/fake-rex.sock session inspect ${session} --json`]);
+		fs.rmSync(path.join(dir, "inspect.out")); fs.writeFileSync(path.join(dir, "inspect"), "3\n");
+		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: blockOnly }), /not running inside Rex/u);
+	});
+
+	it("reports a missing Rex CLI as such when only REX_BLOCK is set, not as running outside Rex", (t) => {
+		if (fs.existsSync(path.join(os.homedir(), REX_BUNDLE_BIN))) { t.skip("the Rex app bundle is installed on this machine"); return; }
+		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: { PATH: path.join(dir, "no-bin"), REX_BLOCK: "block:parent" } }), /Rex CLI was not found/u);
 	});
 
 	it("fails closed outside Rex, for a session the server does not know, and when the server is unreachable", () => {
