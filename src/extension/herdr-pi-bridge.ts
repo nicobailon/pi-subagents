@@ -7,7 +7,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import packageJson from "../../package.json" with { type: "json" };
 import { encodeHerdrPiFrame, HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES, HERDR_PI_MAX_FRAME_BYTES, HERDR_PI_PROTOCOL, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV, HerdrPiFrameDecoder, validateHerdrPiRunId, type HerdrPiFrame } from "../runs/shared/herdr-pi-protocol.ts";
-import { configuredPackageIdentities, discoverAgents, packageSourceIdentity } from "../agents/agents.ts";
+import { configuredPackageIdentities, discoverAgents, packageSourceIdentity, resolveAgentName } from "../agents/agents.ts";
 import { buildSkillInjection, resolveSkills } from "../agents/skills.ts";
 import { buildAgentMemoryInjection } from "../agents/agent-memory.ts";
 import { appendAgentRefinementOverlay } from "../agents/agent-refinements.ts";
@@ -75,9 +75,9 @@ export function assertMachineLoadsSubagentOnlyExtensions(agentName: string, sour
 
 export function resolveRemoteHerdrResources(cwd: string, resources: { agent: string; skills?: string[]; toolCeiling?: string[]; reads?: string[] | false }, remoteDefaultTools: string[] = [], projectTrusted = false): { agent: string; skills: string[]; tools: string[]; systemPrompt: string; inheritProjectContext: boolean; inheritGlobalContext: boolean; inheritSkills: boolean } {
 	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(resources.agent) || resources.skills?.some((name) => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name)) || resources.toolCeiling?.some((name) => !/^[A-Za-z0-9_-]{1,64}$/u.test(name)) || (resources.reads !== undefined && resources.reads !== false && (!Array.isArray(resources.reads) || resources.reads.some((name) => typeof name !== "string")))) throw new Error("Remote logical resource names are invalid.");
-	const discovered = discoverAgents(cwd, "both").agents.filter((agent) => agent.name === resources.agent || agent.aliases?.includes(resources.agent));
-	if (discovered.length !== 1) throw new Error(`Remote agent '${resources.agent}' was not found unambiguously in ${cwd}.`);
-	const agent = discovered[0]!; const names = resources.skills ?? agent.skills ?? [];
+	const agent = resolveAgentName(resources.agent, discoverAgents(cwd, "both").agents).agent;
+	if (!agent) throw new Error(`Remote agent '${resources.agent}' was not found unambiguously in ${cwd}.`);
+	const names = resources.skills ?? agent.skills ?? [];
 	assertMachineLoadsSubagentOnlyExtensions(agent.name, agent.subagentOnlyExtensions ?? [], () => configuredPackageIdentities(cwd, projectTrusted));
 	const skills = resolveSkills(names, cwd); if (skills.missing.length) throw new Error(`Remote Pi skills not found: ${skills.missing.join(", ")}. Configure them on the saved machine.`);
 	const skillPrompt = buildSkillInjection(skills.resolved);

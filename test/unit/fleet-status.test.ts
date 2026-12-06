@@ -1247,6 +1247,135 @@ describe("below-editor subagent FleetView", () => {
 		]);
 	});
 
+	it("attaches an async child to the workflow run that lists it after a reload", () => {
+		const state = stateForTest();
+		state.asyncJobs.set("workflow-after-reload", {
+			asyncId: "workflow-after-reload",
+			asyncDir: "/tmp/workflow-after-reload",
+			status: "running",
+			mode: "workflow",
+			startedAt: 21,
+			updatedAt: 30,
+			workflowChildren: {
+				version: 1,
+				parentToolCallId: "call-1",
+				workflowRunId: "workflow-after-reload",
+				inventoryComplete: false,
+				workflowState: "running",
+				children: [{ childId: "review", runId: "child-review", agent: "reviewer" }],
+			},
+			steps: [{ agent: "reviewer", workflowKey: "review", runId: "child-review", status: "running" }],
+		});
+		state.asyncJobs.set("child-review", {
+			asyncId: "child-review",
+			asyncDir: "/tmp/child-review",
+			status: "running",
+			mode: "single",
+			parentWorkflowRunId: "workflow-before-reload",
+			workflowKey: "review",
+			startedAt: 11,
+			updatedAt: 30,
+			steps: [{ agent: "reviewer", status: "running" }],
+		});
+
+		const entries = collectFleetStatusEntries(state);
+		assert.deepEqual(entries.map((entry) => [entry.key, entry.parentKey]), [
+			["async:child-review:0", "async:workflow-after-reload"],
+			["async:workflow-after-reload", undefined],
+		]);
+	});
+
+	it("finds the owning run when the runs between two reloads are no longer restored", () => {
+		const state = stateForTest();
+		// Only the newest run survives a restart of the session; the stopped runs between the two reloads are gone.
+		state.asyncJobs.set("workflow-third", {
+			asyncId: "workflow-third",
+			asyncDir: "/tmp/workflow-third",
+			status: "running",
+			mode: "workflow",
+			startedAt: 31,
+			updatedAt: 40,
+			workflow: { reusedFrom: "workflow-second" },
+			workflowChildren: {
+				version: 1,
+				parentToolCallId: "call-1",
+				workflowRunId: "workflow-third",
+				inventoryComplete: false,
+				workflowState: "running",
+				children: [{ childId: "review", runId: "child-review", agent: "reviewer" }],
+			},
+			steps: [{ agent: "reviewer", workflowKey: "review", runId: "child-review", status: "running" }],
+		});
+		state.asyncJobs.set("child-review", {
+			asyncId: "child-review",
+			asyncDir: "/tmp/child-review",
+			status: "running",
+			mode: "single",
+			parentWorkflowRunId: "workflow-first",
+			workflowKey: "review",
+			startedAt: 11,
+			updatedAt: 40,
+			steps: [{ agent: "reviewer", status: "running" }],
+		});
+
+		const entries = collectFleetStatusEntries(state);
+		assert.deepEqual(entries.map((entry) => [entry.key, entry.parentKey]), [
+			["async:child-review:0", "async:workflow-third"],
+			["async:workflow-third", undefined],
+		]);
+	});
+
+	it("leaves an old child top-level when the resumed run did not reuse it", () => {
+		const state = stateForTest();
+		state.asyncJobs.set("workflow-after-reload", {
+			asyncId: "workflow-after-reload",
+			asyncDir: "/tmp/workflow-after-reload",
+			status: "running",
+			mode: "workflow",
+			startedAt: 21,
+			updatedAt: 30,
+			workflow: { reusedFrom: "workflow-before-reload" },
+			workflowChildren: {
+				version: 1,
+				parentToolCallId: "call-1",
+				workflowRunId: "workflow-after-reload",
+				inventoryComplete: false,
+				workflowState: "running",
+				children: [{ childId: "review", runId: "child-review-again", agent: "reviewer" }],
+			},
+			steps: [{ agent: "reviewer", workflowKey: "review", runId: "child-review-again", status: "running" }],
+		});
+		state.asyncJobs.set("child-review-again", {
+			asyncId: "child-review-again",
+			asyncDir: "/tmp/child-review-again",
+			status: "running",
+			mode: "single",
+			parentWorkflowRunId: "workflow-after-reload",
+			workflowKey: "review",
+			startedAt: 22,
+			updatedAt: 30,
+			steps: [{ agent: "reviewer", status: "running" }],
+		});
+		state.asyncJobs.set("child-review", {
+			asyncId: "child-review",
+			asyncDir: "/tmp/child-review",
+			status: "running",
+			mode: "single",
+			parentWorkflowRunId: "workflow-before-reload",
+			workflowKey: "review",
+			startedAt: 11,
+			updatedAt: 30,
+			steps: [{ agent: "reviewer", status: "running" }],
+		});
+
+		const entries = collectFleetStatusEntries(state);
+		assert.deepEqual(entries.map((entry) => [entry.key, entry.parentKey]), [
+			["async:child-review:0", undefined],
+			["async:workflow-after-reload", undefined],
+			["async:child-review-again:0", "async:workflow-after-reload"],
+		]);
+	});
+
 	it("keeps workflow shell rows when no materialized child is present", () => {
 		const state = stateForTest();
 		state.asyncJobs.set("workflow-1", {

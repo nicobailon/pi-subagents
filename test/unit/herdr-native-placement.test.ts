@@ -246,6 +246,15 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		try { const defaults = resolveRemoteHerdrResources(remote, { agent: "defaults", toolCeiling: ["read"] }, ["read", "bash"]); assert.deepEqual(defaults.tools, ["read"]); assert.ok(defaults.systemPrompt.includes(`[Read from: ${path.join(remote, "remote-only.md")}]`)); assert.doesNotMatch(resolveRemoteHerdrResources(remote, { agent: "defaults", reads: false }, ["read"]).systemPrompt, /remote-only\.md/u); assert.deepEqual(resolveRemoteHerdrResources(remote, { agent: "wide", toolCeiling: ["read"] }, ["read", "bash"]).tools, ["read"]); } finally { fs.rmSync(remote, { recursive: true, force: true }); }
 	});
 
+	it("resolves a remote agent by its exact name before another agent's alias", () => {
+		const remote = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-alias-")); fs.mkdirSync(path.join(remote, ".git")); fs.mkdirSync(path.join(remote, ".pi", "agents"), { recursive: true });
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "coder.md"), "---\nname: coder\ndescription: exact\n---\nEXACT\n");
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "other.md"), "---\nname: other\ndescription: other\naliases: coder\n---\nOTHER\n");
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "dup-a.md"), "---\nname: dup-a\ndescription: dup a\naliases: dup\n---\nA\n");
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "dup-b.md"), "---\nname: dup-b\ndescription: dup b\naliases: dup\n---\nB\n");
+		try { const resolved = resolveRemoteHerdrResources(remote, { agent: "coder" }, ["read"]); assert.equal(resolved.agent, "coder"); assert.match(resolved.systemPrompt, /EXACT/u); assert.doesNotMatch(resolved.systemPrompt, /OTHER/u); assert.throws(() => resolveRemoteHerdrResources(remote, { agent: "dup" }, ["read"]), /not found unambiguously/u); } finally { fs.rmSync(remote, { recursive: true, force: true }); }
+	});
+
 	it("rejects Pi tool modifier entries in the remote agent's tools instead of filtering or activating them", () => {
 		const remote = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-modifiers-")); fs.mkdirSync(path.join(remote, ".git")); fs.mkdirSync(path.join(remote, ".pi", "agents"), { recursive: true });
 		fs.writeFileSync(path.join(remote, ".pi", "agents", "modifier.md"), "---\nname: modifier\ndescription: modifier\ntools: read, +codemode\n---\nModifier\n");

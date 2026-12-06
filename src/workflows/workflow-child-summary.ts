@@ -119,6 +119,8 @@ export function workflowChildSummary(input: {
 		const result = Array.isArray(child.results) ? child.results.find((value) => value && typeof value === "object") as Record<string, unknown> | undefined : undefined;
 		const state = child.state === "running" ? "running" : child.detached ? "detached" : child.stopped ? "stopped" : child.interrupted ? "paused" : child.ok ? "completed" : result?.acceptance && typeof result.acceptance === "object" && (result.acceptance as { status?: unknown }).status === "rejected" ? "rejected" : "failed";
 		rows.set(child.key, {
+			// A child stopped because its workflow ended has no result of its own; keep the run and session its launch recorded.
+			...rows.get(child.key),
 			childId: child.key,
 			state,
 			...(bounded(child.runId, 256) ? { runId: bounded(child.runId, 256) } : {}),
