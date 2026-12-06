@@ -3170,14 +3170,27 @@ function widgetUnattachedNestedLines(job: AsyncJobState, steps: readonly AsyncJo
 	return formatNestedWidgetLines(unattached, theme, width, true, job.updatedAt, 12).map((line) => `${indent}${line}`);
 }
 
-/** What a finished stage still has to say: an open gate or warning, and any error. */
+/** What a finished stage still has to say: an open gate or warning, and any error, on every agent of its child run. */
 function widgetDoneStageProblemLines(stage: WorkflowLaneStage, items: readonly WorkflowChecklistItem[], theme: Theme): string[] {
-	const lane = stage.step ? projectAsyncLane(stage.job, stage.step) : undefined;
-	const warning = lane && ((lane.gate !== undefined && lane.gate !== "reviewed" && lane.gate !== "acceptance")
-		|| lane.chips.some((chip) => chip === "blocked" || chip === "stale" || chip === "attention" || chip.startsWith("wd:")));
-	const details = warning ? formatLaneProjectionDetails(lane, theme) : undefined;
-	const error = stage.step?.error?.trim() || stage.step?.execution?.error?.trim() || items.find((item) => item.key === stage.key)?.error?.trim();
-	return [...(details ? [`    ${details}`] : []), ...(error ? [`    ${theme.fg("error", `error: ${oneLine(error)}`)}`] : [])];
+	// A parallel or chain child can leave a problem on any agent, not only on the first one `stage.step` holds.
+	const agentRows = stage.child?.mode === "parallel" || stage.child?.mode === "chain";
+	const steps = agentRows ? stage.child!.steps ?? [] : stage.step ? [stage.step] : [];
+	const lines: string[] = [];
+	let stepError = false;
+	for (const step of steps) {
+		const lane = projectAsyncLane(stage.job, step);
+		const warning = lane && ((lane.gate !== undefined && lane.gate !== "reviewed" && lane.gate !== "acceptance")
+			|| lane.chips.some((chip) => chip === "blocked" || chip === "stale" || chip === "attention" || chip.startsWith("wd:")));
+		const details = warning ? formatLaneProjectionDetails(lane, theme) : undefined;
+		const error = step.error?.trim() || step.execution?.error?.trim();
+		const who = agentRows ? `${widgetSessionIdentity(step)}: ` : "";
+		if (details) lines.push(`    ${who}${details}`);
+		if (error) lines.push(`    ${theme.fg("error", `${who}error: ${oneLine(error)}`)}`);
+		stepError ||= Boolean(error);
+	}
+	const itemError = items.find((item) => item.key === stage.key)?.error?.trim();
+	if (itemError && !stepError) lines.push(`    ${theme.fg("error", `error: ${oneLine(itemError)}`)}`);
+	return lines;
 }
 
 /** Expanded-only evidence for a lane: each unfinished stage's spend, task, failure and current work; a finished stage only its problems. */

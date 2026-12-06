@@ -1608,6 +1608,33 @@ describe("subagent async widget rendering", () => {
 		assert.doesNotMatch(text, /ref:ok/, `a plain finished lane stays one row:\n${text}`);
 	});
 
+	it("keeps a problem on any agent of a finished lane's child, or on any stage, and never folds that lane", () => {
+		const done = (key: string, index: number, extra: Record<string, unknown> = {}) => ({ index, workflowKey: key, agent: `agent-${key}`, label: `Lane ${key}`, status: "complete", durationMs: 1_000, ...extra });
+		const parent = {
+			asyncId: "wf-la", asyncDir: "/tmp/wf-la", mode: "workflow", status: "running", description: "later agents", startedAt: 1_000, updatedAt: 100_000,
+			preflight: { version: 1, coverage: "complete", lanes: [{ key: "staged" }] },
+			steps: [
+				done("fan", 0, { runId: "run-fan" }), done("relay", 1, { runId: "run-relay" }),
+				done("staged.one", 2), done("staged.two", 3, { error: "second stage broke" }),
+				done("ok1", 4), done("ok2", 5), done("ok3", 6), done("ok4", 7), done("ok5", 8), done("ok6", 9),
+			],
+		};
+		const child = (key: string, mode: string, second: Record<string, unknown>) => ({
+			asyncId: `run-${key}`, asyncDir: `/tmp/run-${key}`, parentWorkflowRunId: "wf-la", workflowKey: key, mode, agents: ["first", "second"], status: "complete", startedAt: 10_000, updatedAt: 50_000,
+			steps: [{ index: 0, agent: "first", label: "First", status: "complete" }, { index: 1, agent: "second", label: "Second", status: "complete", ...second }],
+		});
+		const lines = buildWidgetLines([
+			parent,
+			child("fan", "parallel", { review: { status: "blockers" } }),
+			child("relay", "chain", { watchdog: { phase: "active", warnings: [{ id: "w1", severity: "blocker", importance: "high", message: "loop" }] }, error: "relay output missing" }),
+		], theme, 200, true);
+		const text = lines.join("\n");
+		assert.match(text, /[├└]─ fan ✓ [^\n]*\n {4}second: gate:review blockers · next:resolve review blockers/, `the second agent's open gate:\n${text}`);
+		assert.match(text, /[├└]─ relay ✓ [^\n]*\n {4}second: next:resolve watchdog blockers[^\n]*\[wd:1\]\n {4}second: error: relay output missing/, `the second agent's warning and error:\n${text}`);
+		assert.match(text, /[├└]─ staged ✓ [^\n]*\n[^\n]*staged\.two[^\n]*\n {4}error: second stage broke/, `the second stage's error:\n${text}`);
+		assert.match(text, /… 2 earlier done/, `only the six plain finished lanes fold, down to four:\n${text}`);
+	});
+
 	it("folds the oldest done lanes so the active and newest lanes stay visible (#3118)", () => {
 		const keys = Array.from({ length: 15 }, (_, index) => `s${String(index + 1).padStart(2, "0")}`);
 		const workflow = { asyncId: "wf", asyncDir: "/tmp/wf", mode: "workflow", status: "running",
