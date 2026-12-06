@@ -333,6 +333,15 @@ describe("a forked child session", () => {
 		assert.equal(result!.content[0]!.text, "Supervisor progress update queued.");
 	});
 
+	it("declares exactly its parent's tools when both have the subagent tools, so a fanout fork reuses the parent's prompt cache", async () => {
+		const { forkFile, parentTools, parentDeclarations } = await forkOfParent("fanout", { tools: ["read", "bash", "ls", "subagent"] });
+
+		const requests = await run({ sessionFile: forkFile, tools: ["read", "subagent"], replies: [fauxAssistantMessage("done")], forkCacheKey: "pi-fork:test" });
+
+		assert.deepEqual(parentTools.filter((name) => name.startsWith("subagent")), ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"]);
+		for (const request of requests) assert.equal(request.declarations, parentDeclarations, "the same tools, order and definitions as the parent");
+	});
+
 	it("keeps its working contact_supervisor in a background runner that loads this package as an ambient extension", async () => {
 		const extensions = path.join(process.env.PI_CODING_AGENT_DIR!, "extensions");
 		fs.mkdirSync(extensions, { recursive: true });

@@ -7,6 +7,7 @@ import { disabledFeatureSectionNotice, type DisabledFeatureSurface } from "../sh
 import { isStaleExtensionContextError } from "../shared/extension-context.ts";
 import type { Details, GuideSummary } from "../shared/types.ts";
 import { finalizeToolResult } from "./tool-result.ts";
+import { forkNote, type LaunchFacts } from "./core-tools.ts";
 import { isWorkflowScriptPath } from "./public-execution.ts";
 import { readReplyWorkflowScript } from "./reply-workflow-script.ts";
 import { isBlankValue, liftArgsFields, prepareSubagentToolArguments } from "./subagent-options.ts";
@@ -324,25 +325,7 @@ export const EVENT_NOTES = {
 	failed: "A failed run blocks its lane: stop, report the exact failure and the run's state, then retry once the same way. Switching to another tool or CLI needs the user's approval.",
 } as const;
 
-function formatBytes(bytes: number): string {
-	const units = ["B", "KB", "MB", "GB", "TB"];
-	let value = bytes;
-	let unit = 0;
-	while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
-	return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
-}
-
-function forkNote(fork: { sessionBytes: number; folder: string; freeBytes?: number }): string {
-	const free = fork.freeBytes === undefined ? "" : `; ${formatBytes(fork.freeBytes)} free on that disk`;
-	return `Fork: the child got a copy of this session (${formatBytes(fork.sessionBytes)}) under ${fork.folder}${free}. Each fork adds one. Once a forked child is accepted or dropped and won't be resumed, delete its <run id> folder there; never one whose run is still active.`;
-}
-
-export interface CallFacts {
-	liveRunsInCwd?: { cwd: string; runs: Array<{ label: string; id: string }> };
-	cappedWriter?: string;
-	child?: boolean;
-	fork?: { sessionBytes: number; folder: string; freeBytes?: number };
-}
+export type CallFacts = LaunchFacts;
 
 /** The call carries a script the model wrote: the reply's ```js block, a script path, or options.script; a named workflow such as "parallel" carries none. */
 function suppliesWorkflowScript(request: SubagentParamsLike): boolean {

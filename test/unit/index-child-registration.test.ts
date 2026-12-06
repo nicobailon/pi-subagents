@@ -100,6 +100,7 @@ describe("subagent extension child mode", () => {
 	it("rejects model-sent workflowScript and workflowScriptPath on parent and fanout tools before execution", () => {
 		const script = String.raw`
 			import assert from "node:assert/strict";
+			import { validateToolArguments } from "@earendil-works/pi-ai";
 			import registerSubagentExtension from "./index.ts";
 			import registerFanoutChildSubagentExtension from "./src/extension/fanout-child.ts";
 			const tools = {};
@@ -117,11 +118,15 @@ describe("subagent extension child mode", () => {
 				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; }, getBranch() { return []; }, buildContextEntries() { return []; } },
 				modelRegistry: { getAvailable() { return []; } },
 			};
-			for (const tool of [tools.parent, tools.fanout]) {
+			for (const tool of [tools.parent]) {
 				const first = await tool.execute("model-script", { workflowScript: "return 1" }, new AbortController().signal, undefined, ctx);
 				assert.equal(first.isError, true);
 				assert.match(first.content[0].text, /workflowScript was removed.*subagent\(\{ workflow: true \}\)/);
 				await assert.rejects(tool.execute("model-path", { workflowScriptPath: "ci/sweep.js" }, new AbortController().signal, undefined, ctx), /workflowScriptPath was removed.*workflow: "\.\/path\/to\/script\.js"/);
+			}
+			// The fanout child's typed launch tool declares neither field, so Pi's validation refuses both.
+			for (const field of ["workflowScript", "workflowScriptPath"]) {
+				assert.throws(() => validateToolArguments(tools.fanout, { type: "toolCall", id: "model", name: "subagent", arguments: { agent: "scout", task: "t", [field]: "x" } }), /must not have additional properties/);
 			}
 			assert.deepEqual(expanded, [], "rejected calls must not reach parent execution");
 		`;
@@ -1929,8 +1934,9 @@ describe("subagent extension child mode", () => {
 
 			registerSubagentExtension(makePi("index.ts"));
 			registerFanoutChildSubagentExtension(makePi("fanout-child.ts"), childRuntime);
-			if (registrations.length !== 1 || registrations[0].name !== "subagent" || registrations[0].source !== "fanout-child.ts") {
-				throw new Error("expected only fanout-child.ts to register subagent, got " + JSON.stringify(registrations));
+			const expected = ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"];
+			if (JSON.stringify(registrations) !== JSON.stringify(expected.map((name) => ({ source: "fanout-child.ts", name })))) {
+				throw new Error("expected only fanout-child.ts to register the nine subagent tools, got " + JSON.stringify(registrations));
 			}
 		`;
 
@@ -1948,35 +1954,33 @@ describe("subagent extension child mode", () => {
 		);
 	});
 
-	it("lets fanout children call read-only list but blocks mutating management actions", () => {
+	it("gives fanout children the nine tools, read-only management, and no way to reach mutating actions", () => {
 		const script = String.raw`
 			import assert from "node:assert/strict";
 			import registerFanoutChildSubagentExtension from "./src/extension/fanout-child.ts";
-			let registeredTool;
+			const tools = new Map();
 			const fakePi = {
 				on() {},
 				events: { on() { return () => {}; }, emit() {} },
-				registerTool(tool) { registeredTool = tool; },
+				registerTool(tool) { tools.set(tool.name, tool); },
 				getSessionName() { return undefined; },
 			};
 			registerFanoutChildSubagentExtension(fakePi, { fanoutChild: true, depth: 1, fast: false });
-			if (!registeredTool) throw new Error("tool not registered");
+			assert.deepEqual([...tools.keys()], ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"]);
 			const ctx = {
 				cwd: process.cwd(),
 				isIdle() { return false; }, hasUI: false,
 				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; }, buildContextEntries() { return []; } },
 				modelRegistry: { getAvailable() { return []; } },
 			};
-			const list = await registeredTool.execute("list-check", { action: "list" }, new AbortController().signal, undefined, ctx);
-			if (list.isError) throw new Error("list should be allowed: " + JSON.stringify(list.content));
-			const refused = async (params, pattern, callCtx = ctx) => {
-				const result = await registeredTool.execute("refused", params, new AbortController().signal, undefined, callCtx);
-				assert.equal(result.isError, true);
-				assert.match(result.content.map((part) => part.text ?? "").join("\n"), pattern);
-			};
-			await refused({ action: "create", options: { config: { name: "x" } } }, /not available from child-safe subagent fanout mode/);
-			await refused({ action: "refine", agent: "worker" }, /not available from child-safe subagent fanout mode/);
-			await refused({ action: "grant-spawn-budget", options: { additional: 1 } }, /root interactive parent session/, { ...ctx, hasUI: true });
+			const list = await tools.get("subagent_agents").execute("list-check", {}, new AbortController().signal, undefined, ctx);
+			assert.notEqual(list.isError, true, JSON.stringify(list.content));
+			// subagent_status reaches the child-safe executor, which scopes status to this child's own runs.
+			await assert.rejects(tools.get("subagent_status").execute("status-check", {}, new AbortController().signal, undefined, ctx), /Child-safe subagent status requires an id when no foreground run is active/);
+			// Agent edits, refinement and spawn-budget grants have no tool in a child, and the old action shape is refused.
+			for (const action of ["create", "refine", "grant-spawn-budget"]) {
+				assert.throws(() => tools.get("subagent").prepareArguments({ action }), (error) => error.message === "subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply.");
+			}
 		`;
 
 		execFileSync(

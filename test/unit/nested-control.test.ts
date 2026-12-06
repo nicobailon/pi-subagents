@@ -870,7 +870,7 @@ describe("nested control routing", () => {
 			const makePi = () => ({
 				on() {},
 				events: { emit() {}, on() { return () => {}; } },
-				registerTool() { registrations.push("subagent"); },
+				registerTool(tool: { name: string }) { if (tool.name === "subagent") registrations.push(tool.name); },
 				getSessionName() { return "child"; },
 			}) as any;
 			const firstPi = makePi();

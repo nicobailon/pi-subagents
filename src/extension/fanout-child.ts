@@ -14,7 +14,9 @@ import { readStatus } from "../shared/utils.ts";
 import { resolveSubagentIntercomTarget } from "../intercom/intercom-bridge.ts";
 import { resolveDisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { flattenSubagentToolOptions } from "./subagent-options.ts";
-import { buildGuide, callNotes, createGuidedSubagentTool } from "./guided-tool.ts";
+import { coreFronts, launchFacts } from "./core-tools.ts";
+import { registerFronts } from "./typed-tools.ts";
+import { isSubagentToolName } from "../shared/subagent-tool-names.ts";
 import { loadConfig, resolveAsyncByDefault } from "./config.ts";
 import { SUBAGENT_ASYNC_STARTED_EVENT, type AsyncStartedEvent, type SubagentState } from "../shared/types.ts";
 import { createChildExternalJobBridgeSweeper } from "../runs/shared/external-job-bridge.ts";
@@ -211,15 +213,12 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 	});
 
 	const disabledFeatures = resolveDisabledFeatureSurface(config);
-	const { tool } = createGuidedSubagentTool(pi, {
-		guide: async (ctx) => buildGuide(discoverAgents(ctx.cwd, "both", ctx.model?.provider).agents, { canLaunch: true, child: true, disabled: disabledFeatures }),
+	registerFronts(pi, coreFronts({ disabled: disabledFeatures }), {
 		flatten: (params) => flattenSubagentToolOptions(params, disabledFeatures),
 		authorityPolicy: config.authorityPolicy,
-		disabled: disabledFeatures,
 		run: (id, request, _nested, signal, onUpdate, ctx) => executor.executePublic(id, request, signal ?? new AbortController().signal, onUpdate, ctx),
-		notes: (request, result) => callNotes(request, result, { child: true }),
+		facts: (tool, request, result) => tool === "subagent" ? launchFacts(request, result, { child: true }) : [],
 	});
-	pi.registerTool(tool);
 	const bridgeSweeper = createChildExternalJobBridgeSweeper();
 	const unsubscribeBridgeStarted = pi.events.on(SUBAGENT_ASYNC_STARTED_EVENT, (payload: unknown) => {
 		const info = payload as AsyncStartedEvent;
@@ -227,7 +226,7 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 	});
 	let unsubscribeAsyncStarted: (() => void) | undefined;
 	pi.on("session_start", (_event, ctx) => {
-		if (!pi.getAllTools().some(tool => tool.name === "subagent")) return;
+		if (!pi.getAllTools().some(tool => isSubagentToolName(tool.name))) return;
 		// Downward asks belong to this coordinator, not its parent or persisted session file.
 		state.supervisorOwnerSessionId = ctx.sessionManager.getSessionId() || null;
 		unsubscribeAsyncStarted = pi.events.on(SUBAGENT_ASYNC_STARTED_EVENT, (payload: unknown) => {

@@ -22,6 +22,8 @@ import {
 } from "../../shared/types.ts";
 import { THINKING_LEVELS, type ModelInfo } from "../../shared/model-info.ts";
 import { getAgentDir } from "../../shared/utils.ts";
+import { SUBAGENT_TOOL_NAMES } from "../../shared/subagent-tool-names.ts";
+import { loadConfig } from "../../extension/config.ts";
 import { resolveRuntimeModulePath, RUNTIME_MODULE_EXTENSIONS } from "../../shared/runtime-module-path.ts";
 import type { PermissionRules } from "./permissions.ts";
 import { snapshotRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
@@ -286,6 +288,14 @@ export function resolvePermissionSystemExtension(): string | undefined {
 	return undefined;
 }
 
+/** The literal `subagent` in an agent's tools, excludeTools or capability ceiling stands for every tool a fanout child registers. */
+function expandSubagentTools(tools: readonly string[]): string[] {
+	if (!tools.includes("subagent")) return [...tools];
+	const scripts = !loadConfig().disabledFeatures?.includes("workflow-scripts");
+	const names = [...SUBAGENT_TOOL_NAMES].filter((name) => scripts || name !== "subagent_workflow");
+	return [...new Set(tools.flatMap((tool) => tool === "subagent" ? names : [tool]))];
+}
+
 export function resolvePiLaunchToolPlan(
 	input: ResolvePiLaunchToolPlanInput,
 ): PiLaunchToolPlan {
@@ -321,9 +331,9 @@ export function resolvePiLaunchToolPlan(
 					: requestedBuiltinTools
 				).filter((tool) => !allowedToolSet || allowedToolSet.has(tool));
 	const declaredBuiltinTools = ceilingFilteredBuiltinTools;
-	const excludeTools = [...new Set((input.excludeTools ?? []).map((tool) => tool.trim()).filter(Boolean))];
+	const excludeTools = expandSubagentTools([...new Set((input.excludeTools ?? []).map((tool) => tool.trim()).filter(Boolean))]);
 	const excludedToolSet = new Set(excludeTools);
-	const effectiveDeclaredBuiltinTools = declaredBuiltinTools.filter((tool) => !excludedToolSet.has(tool));
+	const effectiveDeclaredBuiltinTools = expandSubagentTools(declaredBuiltinTools.filter((tool) => !excludedToolSet.has(tool)));
 	const fanoutAuthorized = effectiveDeclaredBuiltinTools.includes("subagent") || (
 		input.allowNestedSubagents === true &&
 		!excludedToolSet.has("subagent") &&

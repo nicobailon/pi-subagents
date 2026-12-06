@@ -146,7 +146,7 @@ describe("registered subagent tools with options", () => {
 			const tools = {};
 			const makePi = (name) => new Proxy({
 				events: { on() { return () => {}; }, emit() {} },
-				registerTool(tool) { if (tool.name === "subagent") tools[name] = tool; },
+				registerTool(tool) { if (tool.name === (name === "fanout" ? "subagent_status" : "subagent")) tools[name] = tool; },
 				registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
 			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
 			registerSubagentExtension(makePi("parent"));
@@ -163,7 +163,7 @@ describe("registered subagent tools with options", () => {
 			assert.match(text(await call({ action: "status", options: { view: "fleet" } })), /No active subagent fleet/);
 			assert.match(text(await call({ action: "status", view: "fleet" })), /No active subagent fleet/);
 			await assert.rejects(call({ action: "status", runId: "missing-run", view: "transcript" }), /Transcript target: run missing-run/);
-			await assert.rejects(call({ action: "status", options: { view: "fleet" } }, tools.fanout), /Child-safe subagent fleet view is unavailable/);
+			await assert.rejects(call({ view: "fleet" }, tools.fanout), /Child-safe subagent fleet view is unavailable/);
 			await assert.rejects(call({ action: "status", id: "missing-run", options: { view: "transcript", lines: 5 } }), /Transcript target: run missing-run/);
 			await assert.rejects(call({ action: "steer", id: "missing-run", message: "focus", options: { mode: "plan" } }), /action='steer' mode must be/);
 			assert.match(text(await call({ action: "schedule.create", workflow: "./flow.js", options: { every: "1h", name: "nightly" } })), /Trigger: every 1h/);

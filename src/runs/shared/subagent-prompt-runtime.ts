@@ -25,8 +25,9 @@ import { inheritedNestedRouteOf } from "./nested-events.ts";
 import { createWaitExecute } from "../background/wait-tool.ts";
 import { drainOutstandingWork } from "../background/auto-drain.ts";
 import { MODEL_ONLY_TOOL } from "../../shared/extension-context.ts";
-import { buildGuide, createGuidedSubagentTool } from "../../extension/guided-tool.ts";
-import { flattenSubagentToolOptions } from "../../extension/subagent-options.ts";
+import { waitFront } from "../../extension/core-tools.ts";
+import { registerFronts } from "../../extension/typed-tools.ts";
+import type { SubagentParamsLike } from "../foreground/subagent-executor.ts";
 import {
 	childSupervisorMetadata,
 	evaluateChildToolDiagnostic,
@@ -713,16 +714,10 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 	const nestedRootRunId = inheritedNestedRouteOf(config)?.rootRunId;
 	if (!config.fanoutChild && typeof pi.registerTool === "function") {
 		const wait = createWaitExecute(pi, waitState, undefined, { nestedRootRunId });
-		pi.registerTool(createGuidedSubagentTool(pi, {
-			guide: async () => buildGuide([], { canLaunch: false }),
-			canLaunch: false,
-			flatten: (params) => flattenSubagentToolOptions(params),
-			run: async (id, request, _nested, signal, onUpdate, ctx) => {
-				if (request.action === "wait") return wait(id, { id: request.id, all: request.all, nonBlocking: request.nonBlocking, timeoutMs: request.timeoutMs, stopOnAttention: request.stopOnAttention }, signal, onUpdate, ctx);
-				if (request.action === "status") return { content: [{ type: "text", text: "This child launched no runs; it cannot launch any." }], details: { mode: "management", results: [] } };
-				return { content: [{ type: "text", text: `This child cannot launch or manage runs; it can only wait for its own background work with subagent({action:"wait"}).` }], isError: true, details: { mode: "management", results: [] } };
-			},
-		}).tool);
+		registerFronts(pi, [waitFront()], {
+			flatten: (params) => params as SubagentParamsLike,
+			run: (id, request, _nested, signal, onUpdate, ctx) => wait(id, { id: request.id, all: request.all, nonBlocking: request.nonBlocking, timeoutMs: request.timeoutMs, stopOnAttention: request.stopOnAttention }, signal, onUpdate, ctx),
+		});
 	}
 	const supervisorMetadata = childSupervisorMetadata(config);
 	let nativeSupervisorClientRegistered = false;

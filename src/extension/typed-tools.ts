@@ -32,6 +32,8 @@ export interface FrontDeps {
 	run: Run;
 	authorityPolicy?: AuthorityPolicyConfig;
 	renderResult?: ToolDefinition<TSchema, Details>["renderResult"];
+	/** Fact lines a successful reply ends with, such as how to continue a finished foreground run. */
+	facts?(tool: string, request: SubagentParamsLike, result: AgentToolResult<Details>, ctx: ExtensionContext): string[] | Promise<string[]>;
 }
 
 export const errorResult = (text: string): AgentToolResult<Details> => ({ content: [{ type: "text", text }], isError: true, details: { mode: "management", results: [] } });
@@ -68,7 +70,6 @@ function toolLabel(name: string): string {
 	return [words[0]!.charAt(0).toUpperCase() + words[0]!.slice(1), ...words.slice(1)].join(" ");
 }
 
-/** Registers the fronts; returns their names. */
 /** One request per id, one confirm for the whole list, and one reply line per id. */
 async function runList(
 	ids: readonly string[],
@@ -149,9 +150,11 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 						return errorResult(error instanceof Error ? error.message : String(error));
 					}
 				};
-				const result = ids
+				let result = ids
 					? await runList(ids, request, { nested, signal, ctx, authorityPolicy: deps.authorityPolicy }, runOne)
 					: await runOne(request);
+				const facts = result.isError ? [] : await deps.facts?.(front.name, request, result, ctx) ?? [];
+				if (facts.length) result = { ...result, content: [...result.content, ...facts.map((text) => ({ type: "text" as const, text }))] };
 				return finalizeToolResult(result);
 			},
 			...(deps.renderResult ? { renderResult: deps.renderResult } : {}),
