@@ -96,7 +96,8 @@ import {
 import { showUpgradeNotice } from "./upgrade-notice.ts";
 import { registerSubagentLaunchTool } from "./subagent-launch-tool.ts";
 import { registerRareTools } from "./rare-tools.ts";
-import type { FrontDeps } from "./typed-tools.ts";
+import { registerFronts, type FrontDeps } from "./typed-tools.ts";
+import { coreFronts } from "./core-tools.ts";
 import { isSubagentToolName } from "../shared/subagent-tool-names.ts";
 
 const SLOW_RELOAD_PHASE_MS = 250;
@@ -818,7 +819,10 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	});
 	pi.registerTool(tool);
 	taughtState = taught;
-	registerRareTools(pi, { flatten: flattenToolCall, run: runTool, authorityPolicy: config.authorityPolicy, renderResult: renderToolResult }, disabledFeatures);
+	const toolDeps: FrontDeps = { flatten: flattenToolCall, run: runTool, authorityPolicy: config.authorityPolicy, renderResult: renderToolResult };
+	const rareTools = { searchable: () => pi.getAllTools().some((candidate) => candidate.name === "tool_search") };
+	registerFronts(pi, coreFronts({ disabled: disabledFeatures, rareTools }).filter((front) => front.name !== "subagent"), toolDeps);
+	registerRareTools(pi, toolDeps, disabledFeatures);
 	// Declared with the same definition children use, so a fork's tool list equals this session's.
 	registerPinnedTool(pi, topLevelSupervisorTool());
 	registerSubagentLaunchTool(pi);
