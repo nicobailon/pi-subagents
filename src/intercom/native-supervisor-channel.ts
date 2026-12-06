@@ -8,6 +8,7 @@ import type { ChildSupervisorMetadata } from "../runs/shared/child-runtime-confi
 import type { ParentWake } from "../shared/parent-wake.ts";
 import { ASYNC_DIR, INTERCOM_DETACH_REQUEST_EVENT, POLL_INTERVAL_MS, TEMP_ROOT_DIR, type ControlEvent, type IntercomEventBus, type SubagentState } from "../shared/types.ts";
 import { readStatus } from "../shared/utils.ts";
+import { toolCall } from "../shared/tool-call.ts";
 import { inheritedSessionIds } from "../shared/session-succession.ts";
 import { ownsRunStartedBeforeReplacement } from "../runs/shared/run-ownership.ts";
 import { writeAtomicJson, writePrivateAtomicJson } from "../shared/atomic-json.ts";
@@ -573,7 +574,7 @@ function requestVisibleText(request: PendingSupervisorRequest): string {
 		if (request.interview !== undefined) lines.push(JSON.stringify(request.interview, null, "\t"));
 	}
 	if (request.expectsReply) lines.push("", `Reply with: ${supervisorReplyHint(request.id)}`);
-	lines.push("", `Live guidance: subagent({ action: "steer", id: ${JSON.stringify(request.runId)}, message: "...", options: { index: ${request.childIndex} } })${request.expectsReply ? " (Reply to the pending request first.)" : ""}`);
+	lines.push("", `Live guidance: ${toolCall("subagent_steer", { id: request.runId, message: "...", index: request.childIndex })}${request.expectsReply ? " (Reply to the pending request first.)" : ""}`);
 	return lines.join("\n").trimEnd();
 }
 
@@ -953,7 +954,7 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 				entries: [...event.entries, {
 					type: "custom_message",
 					customType: "subagent-supervisor-unanswered",
-					content: "Silent supervisor wake. Pending request IDs: " + requests.map(request => request.id).join(", ") + ". Check subagent({ action: \"status\" }) and reply within existing authority, or explicitly ask the user for approval. Do not auto-approve.",
+					content: "Silent supervisor wake. Pending request IDs: " + requests.map(request => request.id).join(", ") + `. Check ${toolCall("subagent_status")} and reply within existing authority, or explicitly ask the user for approval. Do not auto-approve.`,
 					display: true,
 					details: { requestIds: requests.map(request => request.id) },
 				}],
@@ -970,7 +971,7 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 			entries: [...event.entries, {
 				type: "custom_message",
 				customType: "subagent-supervisor-blocked",
-				content: "BLOCKED: unanswered supervisor request IDs: " + unflagged.map(request => request.id).join(", ") + ". Reminder budget exhausted; no reply or approval sent. Inspect subagent({ action: \"status\" }).",
+				content: "BLOCKED: unanswered supervisor request IDs: " + unflagged.map(request => request.id).join(", ") + `. Reminder budget exhausted; no reply or approval sent. Inspect ${toolCall("subagent_status")}.`,
 				display: true,
 				details: { blocked: true, requestIds: unflagged.map(request => request.id) },
 			}],

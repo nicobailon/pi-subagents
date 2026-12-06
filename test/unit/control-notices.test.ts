@@ -122,8 +122,8 @@ describe("subagent control notice delivery", () => {
 			handleSubagentControlNotice({ pi: recorder.pi, state: makeState(), visibleControlNotices, details: { source: "async", event } });
 		}
 		assert.deepEqual(recorder.sent.map((entry) => [(entry.message as { content: string }).content, entry.options]), [
-			['worker 1a2b3c4d has been running 30 min. Check it: subagent({action:"status", id:"1a2b3c4d"}); steer or stop it if it\'s stuck.', { triggerTurn: true }],
-			['worker 1a2b3c4d has been running 60 min. Check it: subagent({action:"status", id:"1a2b3c4d"}); steer or stop it if it\'s stuck.', { triggerTurn: true }],
+			['worker 1a2b3c4d has been running 30 min. Check it: subagent_status({id:"1a2b3c4d"}); steer or stop it if it\'s stuck.', { triggerTurn: true }],
+			['worker 1a2b3c4d has been running 60 min. Check it: subagent_status({id:"1a2b3c4d"}); steer or stop it if it\'s stuck.', { triggerTurn: true }],
 		]);
 	});
 });

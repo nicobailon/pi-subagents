@@ -2872,9 +2872,9 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			assert.equal(attentionEvent?.reason, "tool_open_threshold");
 			assert.equal(attentionEvent?.toolCallId, "bash-1");
 			const notice = formatControlNoticeMessage(attentionEvent!);
-			assert.match(notice, /"action":"command\.status"/);
-			assert.match(notice, /"action":"command\.yield"/);
-			assert.match(notice, /"action":"command\.cancel"/);
+			assert.match(notice, /subagent_child_command\(\{op:"status"/);
+			assert.match(notice, /subagent_child_command\(\{op:"yield"/);
+			assert.match(notice, /subagent_child_command\(\{op:"cancel"/);
 		} finally {
 			await commands.shutdown();
 			fs.rmSync(channelDir, { recursive: true, force: true });
