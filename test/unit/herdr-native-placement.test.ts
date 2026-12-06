@@ -305,6 +305,27 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		} finally { bridge?.close(); handlers.get("session_shutdown")?.(); fs.rmSync(agentFile, { force: true }); old.mode === undefined ? delete process.env[HERDR_PI_MODE_ENV] : process.env[HERDR_PI_MODE_ENV] = old.mode; old.run === undefined ? delete process.env[HERDR_PI_RUN_ENV] : process.env[HERDR_PI_RUN_ENV] = old.run; old.dir === undefined ? delete process.env[HERDR_PI_RUNTIME_DIR_ENV] : process.env[HERDR_PI_RUNTIME_DIR_ENV] = old.dir; fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
+	it("counts the machine's project packages for a placed child only when the machine's Pi trusts the project", { skip: process.platform === "win32" }, async () => {
+		const project = fs.mkdtempSync(path.join(os.tmpdir(), "pct-")); fs.mkdirSync(path.join(project, ".git")); fs.mkdirSync(path.join(project, ".pi", "agents"), { recursive: true });
+		fs.writeFileSync(path.join(project, ".pi", "agents", "lens-worker.md"), "---\nname: lens-worker\ndescription: lens\ntools: read\nsubagentOnlyExtensions: npm:pi-lens\n---\nLens\n"); fs.writeFileSync(path.join(project, ".pi", "settings.json"), JSON.stringify({ packages: ["npm:pi-lens"] }));
+		const old = { cwd: process.cwd(), mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV] };
+		// The bridge resolves the agent and the settings in the cwd the machine's Pi started in.
+		const configure = async (runId: string, trusted: boolean) => {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pct-run-")); process.env[HERDR_PI_MODE_ENV] = "1"; process.env[HERDR_PI_RUN_ENV] = runId; process.env[HERDR_PI_RUNTIME_DIR_ENV] = dir; const handlers = new Map<string, Function>(); let bridge: BridgeChannel | undefined;
+			const pi = { registerTool() {}, registerCommand() {}, on(name: string, handler: Function) { handlers.set(name, handler); }, getActiveTools: () => ["read"], setActiveTools() {} };
+			try {
+				registerHerdrPiBridge(pi as never); handlers.get("session_start")?.({}, { sessionManager: { getSessionId: () => "native", getSessionFile: () => "/remote/session" }, isIdle: () => true, hasPendingMessages: () => false, isProjectTrusted: () => trusted, ui: { notify() {} } });
+				bridge = new BridgeChannel(path.join(dir, "bridge.sock"), runId);
+				return await Promise.race([bridge.configure({ agent: "lens-worker", toolCeiling: ["read"] }), bridge.failure]).then((frame) => `configured ${String(frame.agent)}`, (error: Error) => error.message);
+			} finally { bridge?.close(); handlers.get("session_shutdown")?.(); fs.rmSync(dir, { recursive: true, force: true }); }
+		};
+		try {
+			process.chdir(project);
+			assert.equal(await configure("run_trusted01", true), "configured lens-worker");
+			assert.match(await configure("run_untrust01", false), /does not load as packages: npm:pi-lens\./u);
+		} finally { process.chdir(old.cwd); old.mode === undefined ? delete process.env[HERDR_PI_MODE_ENV] : process.env[HERDR_PI_MODE_ENV] = old.mode; old.run === undefined ? delete process.env[HERDR_PI_RUN_ENV] : process.env[HERDR_PI_RUN_ENV] = old.run; old.dir === undefined ? delete process.env[HERDR_PI_RUNTIME_DIR_ENV] : process.env[HERDR_PI_RUNTIME_DIR_ENV] = old.dir; fs.rmSync(project, { recursive: true, force: true }); }
+	});
+
 	it("preserves canonical contact_supervisor progress and structured-interview semantics", { skip: process.platform === "win32" }, async () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-supervisor-")); const old = { mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV] }; process.env[HERDR_PI_MODE_ENV] = "1"; process.env[HERDR_PI_RUN_ENV] = "run_supervisor1"; process.env[HERDR_PI_RUNTIME_DIR_ENV] = dir; const handlers = new Map<string, Function>(); let tool: any; let command: any; let socket: net.Socket | undefined;
 		// The active tool set lives on the Pi API; the event context does not carry it.
