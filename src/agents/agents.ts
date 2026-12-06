@@ -968,7 +968,11 @@ export function packageSourceIdentity(source: string): string | undefined {
 	return git ? `git:${git.host}/${git.repoPath}` : undefined;
 }
 
-/** The identities of the packages this machine's Pi loads: user settings plus the project's settings for `cwd`. */
+/**
+ * The identities of the packages whose extensions this machine's Pi loads in full: user settings plus the project's
+ * settings for `cwd`. An object entry with an `extensions` filter may load none or only some of them (`[]`, `!pattern`,
+ * `-path`), so it does not count, and a project entry replaces the user entry for the same package, as Pi does.
+ */
 export function configuredPackageIdentities(cwd: string): Set<string> {
 	const files = [path.join(getAgentDir(), "settings.json"), getProjectAgentSettingsPath(cwd)];
 	const identities = new Set<string>();
@@ -979,7 +983,9 @@ export function configuredPackageIdentities(cwd: string): Set<string> {
 		for (const entry of packages) {
 			const source = typeof entry === "string" ? entry : typeof entry === "object" && entry !== null && "source" in entry && typeof entry.source === "string" ? entry.source : undefined;
 			const identity = source ? packageSourceIdentity(source) : undefined;
-			if (identity) identities.add(identity);
+			if (!identity) continue;
+			if (typeof entry === "object" && entry !== null && "extensions" in entry) identities.delete(identity);
+			else identities.add(identity);
 		}
 	}
 	return identities;

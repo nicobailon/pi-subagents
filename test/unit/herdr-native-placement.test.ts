@@ -253,6 +253,39 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		try { assert.throws(() => resolveRemoteHerdrResources(remote, { agent: "modifier", toolCeiling: ["read"] }, ["read", "bash"]), rejected); assert.throws(() => resolveRemoteHerdrResources(remote, { agent: "modifier" }, ["read", "bash"]), rejected); } finally { fs.rmSync(remote, { recursive: true, force: true }); }
 	});
 
+	it("admits a placed agent's subagentOnlyExtensions only when the machine's settings load the package's extensions in full", () => {
+		const remote = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-packages-")); fs.mkdirSync(path.join(remote, ".git")); fs.mkdirSync(path.join(remote, ".pi", "agents"), { recursive: true });
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "lens-worker.md"), "---\nname: lens-worker\ndescription: lens\ntools: read\nsubagentOnlyExtensions: npm:pi-lens\n---\nLens\n");
+		const projectSettings = path.join(remote, ".pi", "settings.json"), userSettings = path.join(getAgentDir(), "settings.json"), savedUser = fs.existsSync(userSettings) ? fs.readFileSync(userSettings, "utf8") : undefined;
+		const resolveWith = (project: unknown, user: unknown = {}) => { fs.writeFileSync(projectSettings, JSON.stringify(project)); fs.mkdirSync(path.dirname(userSettings), { recursive: true }); fs.writeFileSync(userSettings, JSON.stringify(user)); return () => resolveRemoteHerdrResources(remote, { agent: "lens-worker" }, ["read"]); };
+		const missing = /Remote agent 'lens-worker' lists subagentOnlyExtensions this machine does not load as packages: npm:pi-lens\. Install them on the machine/u;
+		try {
+			assert.deepEqual(resolveWith({ packages: ["npm:pi-lens@1.2.3"] })().tools, ["read"]);
+			assert.deepEqual(resolveWith({ packages: [{ source: "npm:pi-lens" }] })().tools, ["read"]);
+			assert.deepEqual(resolveWith({}, { packages: ["npm:pi-lens"] })().tools, ["read"]);
+			assert.throws(resolveWith({ packages: [] }), missing);
+			// Pi loads none, or only some, of a package's extensions when its object entry filters them.
+			assert.throws(resolveWith({ packages: [{ source: "npm:pi-lens", extensions: [] }] }), missing);
+			assert.throws(resolveWith({ packages: [{ source: "npm:pi-lens", extensions: ["!extensions/lens.ts"] }] }), missing);
+			// A project entry replaces the user entry for the same package.
+			assert.throws(resolveWith({ packages: [{ source: "npm:pi-lens", extensions: [] }] }, { packages: ["npm:pi-lens"] }), missing);
+		} finally { fs.rmSync(remote, { recursive: true, force: true }); if (savedUser === undefined) fs.rmSync(userSettings, { force: true }); else fs.writeFileSync(userSettings, savedUser); }
+	});
+
+	it("gives the parent the machine's reason when a placed child's configuration is refused", { skip: process.platform === "win32" }, async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pcf-")); const old = { mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV] }; process.env[HERDR_PI_MODE_ENV] = "1"; process.env[HERDR_PI_RUN_ENV] = "run_cfgfail01"; process.env[HERDR_PI_RUNTIME_DIR_ENV] = dir; const handlers = new Map<string, Function>(); let bridge: BridgeChannel | undefined; const notices: string[] = [];
+		const agentFile = path.join(getAgentDir(), "agents", "lens-worker.md"); fs.mkdirSync(path.dirname(agentFile), { recursive: true }); fs.writeFileSync(agentFile, "---\nname: lens-worker\ndescription: lens\ntools: read\nsubagentOnlyExtensions: npm:pi-lens\n---\nLens\n");
+		const pi = { registerTool() {}, registerCommand() {}, on(name: string, handler: Function) { handlers.set(name, handler); }, getActiveTools: () => ["read"], setActiveTools() {} };
+		try {
+			registerHerdrPiBridge(pi as never); handlers.get("session_start")?.({}, { sessionManager: { getSessionId: () => "native", getSessionFile: () => "/remote/session" }, isIdle: () => true, hasPendingMessages: () => false, ui: { notify: (message: string) => notices.push(message) } });
+			bridge = new BridgeChannel(path.join(dir, "bridge.sock"), "run_cfgfail01");
+			const reason = /Remote agent 'lens-worker' lists subagentOnlyExtensions this machine does not load as packages: npm:pi-lens\. Install them on the machine \(pi install <source>\)/u;
+			await assert.rejects(Promise.race([bridge.configure({ agent: "lens-worker", toolCeiling: ["read"] }), bridge.failure]), reason);
+			await assert.rejects(bridge.failure, reason);
+			assert.equal(notices.length, 1); assert.match(notices[0]!, /does not load as packages: npm:pi-lens/u);
+		} finally { bridge?.close(); handlers.get("session_shutdown")?.(); fs.rmSync(agentFile, { force: true }); old.mode === undefined ? delete process.env[HERDR_PI_MODE_ENV] : process.env[HERDR_PI_MODE_ENV] = old.mode; old.run === undefined ? delete process.env[HERDR_PI_RUN_ENV] : process.env[HERDR_PI_RUN_ENV] = old.run; old.dir === undefined ? delete process.env[HERDR_PI_RUNTIME_DIR_ENV] : process.env[HERDR_PI_RUNTIME_DIR_ENV] = old.dir; fs.rmSync(dir, { recursive: true, force: true }); }
+	});
+
 	it("preserves canonical contact_supervisor progress and structured-interview semantics", { skip: process.platform === "win32" }, async () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-supervisor-")); const old = { mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV] }; process.env[HERDR_PI_MODE_ENV] = "1"; process.env[HERDR_PI_RUN_ENV] = "run_supervisor1"; process.env[HERDR_PI_RUNTIME_DIR_ENV] = dir; const handlers = new Map<string, Function>(); let tool: any; let command: any; let socket: net.Socket | undefined;
 		// The active tool set lives on the Pi API; the event context does not carry it.
