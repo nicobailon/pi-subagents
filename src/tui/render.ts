@@ -3958,6 +3958,23 @@ export function renderSubagentSummary(
 	);
 }
 
+/** Shows the user the facts a launch reply carries after its first text block: one row each folded, in full expanded. */
+export function withLaunchFacts(base: Component, result: Pick<AgentToolResult<Details>, "content">, expanded: boolean, theme: Theme): Component {
+	const facts = result.content.slice(1).flatMap((part) => part.type === "text" && part.text.trim() ? [part.text.trim()] : []);
+	if (facts.length === 0) return base;
+	const dim = (text: string) => theme.fg("dim", text);
+	if (expanded) {
+		const container = new Container();
+		container.addChild(base);
+		for (const fact of facts) container.addChild(new Text(fact.split("\n").map(dim).join("\n"), 0, 0));
+		return container;
+	}
+	return {
+		render: (width: number) => [...base.render(width), ...facts.map((fact) => dim(truncLine(`↳ ${fact.split("\n")[0]}`, width)))],
+		invalidate: () => base.invalidate(),
+	};
+}
+
 export function renderSubagentResult(
 	result: AgentToolResult<Details>,
 	options: { expanded: boolean },

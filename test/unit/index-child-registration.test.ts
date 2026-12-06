@@ -417,6 +417,27 @@ describe("subagent extension child mode", () => {
 		}
 	});
 
+	it("shows the user the facts a launch reply carries: one row each folded, in full expanded", () => {
+		const script = String.raw`
+			import registerSubagentExtension from "./index.ts";
+			const tools = new Map();
+			registerSubagentExtension(new Proxy({
+				events: { on() { return () => {}; }, emit() {} },
+				registerTool(tool) { tools.set(tool.name, tool); },
+				registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
+			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } }));
+			const theme = { fg(_name, text) { return text; }, bold(text) { return text; } };
+			const content = [{ type: "text", text: "Async: worker [r-1f3]" }, { type: "text", text: "Another run is working in this folder: r-9aa.\nGive this one its own worktree." }];
+			const render = (name, expanded) => tools.get(name).renderResult({ content, details: { mode: "management", results: [] } }, { expanded }, theme, { isError: false, state: {} }).render(120).map((line) => line.trimEnd());
+			const folded = render("subagent", false);
+			if (!folded.includes("↳ Another run is working in this folder: r-9aa.")) throw new Error("folded launch reply hides its fact: " + JSON.stringify(folded));
+			if (folded.some((line) => line.includes("Give this one"))) throw new Error("folded launch reply shows more than the fact's first line");
+			if (!render("subagent", true).join("\n").includes("Give this one its own worktree.")) throw new Error("expanded launch reply hides its fact");
+			if (render("subagent_status", false).some((line) => line.startsWith("↳"))) throw new Error("a management reply has no fact rows");
+		`;
+		execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env: parentToolEnv(), stdio: "pipe" });
+	});
+
 	it("uses configured main-window renderer density for slash results", () => {
 		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-slash-renderer-density-config-"));
 		try {

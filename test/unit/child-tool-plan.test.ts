@@ -244,6 +244,9 @@ describe("child tool plan declared tools", () => {
 		assert.equal(oneExcluded.effectiveToolAllowlist.includes("subagent_workflow"), false, "excludeTools drops one typed tool that tools gets through subagent");
 		assert.deepEqual(oneExcluded.effectiveToolAllowlist.filter((tool) => tool.startsWith("subagent")), nine.filter((tool) => tool !== "subagent_workflow"));
 		assert.equal(oneExcluded.fanoutAuthorized, true);
+		const waitOnly = resolvePiLaunchToolPlan({ tools: ["read", "subagent"], capabilityCeiling: { allowedTools: ["read", "subagent_wait"], sources: ["test"] } });
+		assert.deepEqual(waitOnly.effectiveToolAllowlist.filter((tool) => tool.startsWith("subagent")), ["subagent_wait"], "a ceiling that allows one typed tool keeps it for a child whose tools list subagent");
+		assert.equal(waitOnly.fanoutAuthorized, false);
 
 		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "child-tool-plan-agent-"));
 		const priorAgentDir = process.env.PI_CODING_AGENT_DIR;

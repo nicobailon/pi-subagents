@@ -20,7 +20,7 @@ import { getAgentDir } from "../shared/utils.ts";
 import { isStaleExtensionContextError, withCachedUiContext } from "../shared/extension-context.ts";
 import { currentCompletionOwnerId } from "../shared/completion-owner.ts";
 import { cleanupOldChainDirs } from "../shared/settings.ts";
-import { clearLegacyResultAnimationTimer, renderSubagentResult, renderSubagentSummary, setInlineWorkflowCoverage, subagentToolCallFields } from "../tui/render.ts";
+import { clearLegacyResultAnimationTimer, renderSubagentResult, renderSubagentSummary, setInlineWorkflowCoverage, subagentToolCallFields, withLaunchFacts } from "../tui/render.ts";
 import { getInspectorPlugins, registerInspectorEventListener } from "../inspectors/plugins.ts";
 import { SubagentFleetStatus, resolveFleetViewPlacement } from "../tui/fleet-status.ts";
 import { readMainThinkingLevel, setMainThinkingLevelSource } from "../tui/running-tone.ts";
@@ -766,9 +766,10 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	const renderToolResult: NonNullable<FrontDeps["renderResult"]> = (tool, result, options, theme, context) => {
 		clearLegacyResultAnimationTimer(context);
 		const renderedResult = { ...result, isError: context.isError };
-		return summaryInlineToolDisplay
-			? renderSubagentSummary(renderedResult, options, theme, tool)
-			: renderSubagentResult(renderedResult, options, theme, undefined, config.mainWindowRenderer, foregroundDetachShortcut);
+		if (summaryInlineToolDisplay) return renderSubagentSummary(renderedResult, options, theme, tool);
+		const rendered = renderSubagentResult(renderedResult, options, theme, undefined, config.mainWindowRenderer, foregroundDetachShortcut);
+		// Only a launch reply carries facts after its first text block.
+		return tool === "subagent" ? withLaunchFacts(rendered, result, options.expanded, theme) : rendered;
 	};
 	const renderToolCall: NonNullable<FrontDeps["renderCall"]> = (tool, args, theme) => {
 		const gap = " ".repeat(config.mainWindowRenderer?.horizontalSpacing ?? 1);
