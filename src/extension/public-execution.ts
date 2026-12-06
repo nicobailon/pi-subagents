@@ -1,6 +1,6 @@
 import { normalizeWorktreeBaseRef } from "../runs/shared/worktree.ts";
 import { REQUIRE_LAUNCHER_SCOPE_ERROR } from "../runs/shared/runner-launcher.ts";
-import { FILL_IN, toolCall } from "../shared/tool-call.ts";
+import { toolCall } from "../shared/tool-call.ts";
 
 export interface PublicSubagentExecutionParams {
 	action?: unknown;
