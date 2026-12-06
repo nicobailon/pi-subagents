@@ -20,7 +20,7 @@ import { getAgentDir } from "../shared/utils.ts";
 import { isStaleExtensionContextError, withCachedUiContext } from "../shared/extension-context.ts";
 import { currentCompletionOwnerId } from "../shared/completion-owner.ts";
 import { cleanupOldChainDirs } from "../shared/settings.ts";
-import { clearLegacyResultAnimationTimer, renderSubagentResult, renderSubagentSummary, setInlineWorkflowCoverage } from "../tui/render.ts";
+import { clearLegacyResultAnimationTimer, renderSubagentResult, renderSubagentSummary, setInlineWorkflowCoverage, subagentToolCallFields } from "../tui/render.ts";
 import { getInspectorPlugins, registerInspectorEventListener } from "../inspectors/plugins.ts";
 import { SubagentFleetStatus, resolveFleetViewPlacement } from "../tui/fleet-status.ts";
 import { readMainThinkingLevel, setMainThinkingLevelSource } from "../tui/running-tone.ts";
@@ -763,28 +763,20 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		? executeSubagentReady(id, request, new AbortController().signal, onUpdate, ctx)
 		: executeSubagentCollapsed(id, request, signal ?? new AbortController().signal, onUpdate, ctx);
 	const flattenToolCall = (params: Record<string, unknown>) => flattenSubagentToolOptions(params, disabledFeatures);
-	const renderToolResult: NonNullable<FrontDeps["renderResult"]> = (result, options, theme, context) => {
+	const renderToolResult: NonNullable<FrontDeps["renderResult"]> = (tool, result, options, theme, context) => {
 		clearLegacyResultAnimationTimer(context);
 		const renderedResult = { ...result, isError: context.isError };
 		return summaryInlineToolDisplay
-			? renderSubagentSummary(renderedResult, options, theme)
+			? renderSubagentSummary(renderedResult, options, theme, tool)
 			: renderSubagentResult(renderedResult, options, theme, undefined, config.mainWindowRenderer, foregroundDetachShortcut);
 	};
 	const renderToolCall: NonNullable<FrontDeps["renderCall"]> = (tool, args, theme) => {
 		const gap = " ".repeat(config.mainWindowRenderer?.horizontalSpacing ?? 1);
-		const title = theme.fg("toolTitle", theme.bold(tool));
+		const fields = subagentToolCallFields(tool, args);
+		const options = args.options && typeof args.options === "object" ? args.options as Record<string, unknown> : {};
 		const asyncLabel = args.async === true ? `${gap}${theme.fg("warning", "[async]")}` : "";
-		if (tool === "subagent_workflow") {
-			const options = args.options && typeof args.options === "object" ? args.options as Record<string, unknown> : {};
-			const source = typeof args.file === "string" ? args.file : typeof args.name === "string" ? args.name : args.script !== undefined ? "(script)" : "(reply block)";
-			const preflight = options.preflight !== undefined ? `${gap}${theme.fg("dim", formatWorkflowPreflightCall(options.preflight))}` : "";
-			return new Text(`${title}${gap}${theme.fg("accent", source)}${asyncLabel}${preflight}`, 0, 0);
-		}
-		if (tool === "subagent") {
-			const target = Array.isArray(args.tasks) ? `parallel ×${args.tasks.length}` : typeof args.agent === "string" ? args.agent : "?";
-			return new Text(`${title}${gap}${theme.fg("accent", target)}${asyncLabel}`, 0, 0);
-		}
-		return new Text(title, 0, 0);
+		const preflight = options.preflight !== undefined ? `${gap}${theme.fg("dim", formatWorkflowPreflightCall(options.preflight))}` : "";
+		return new Text(`${theme.fg("toolTitle", theme.bold(tool))}${fields.length ? `${gap}${theme.fg("accent", fields.join(" "))}` : ""}${asyncLabel}${preflight}`, 0, 0);
 	};
 	const toolDeps: FrontDeps = { flatten: flattenToolCall, run: runTool, authorityPolicy: config.authorityPolicy, renderResult: renderToolResult, renderCall: renderToolCall };
 	const rareTools = { searchable: () => pi.getAllTools().some((candidate) => candidate.name === "tool_search") };

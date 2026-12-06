@@ -70,7 +70,7 @@ describe("subagent extension child mode", () => {
 		);
 	});
 
-	it("renders the workflow source without reading the script, and the launch's agent or task count", () => {
+	it("gives each tool a call row with its key field: the workflow source without reading the script, a launch's agent or task count, a run id, a rare tool's op", () => {
 		const script = String.raw`
 			import registerSubagentExtension from "./index.ts";
 			const events = { on() { return () => {}; }, emit() {} };
@@ -90,8 +90,23 @@ describe("subagent extension child mode", () => {
 				row("subagent_workflow", { script: "return 1;" }),
 				row("subagent", { agent: "probe", task: "Inspect" }),
 				row("subagent", { tasks: [{ agent: "a", task: "x" }, { agent: "b", task: "y" }], async: true }),
+				row("subagent_steer", { id: "a1b2c3d4e5f60718", message: "focus" }),
+				row("subagent_status", { id: "a1b2c3d4e5f60718", view: "transcript" }),
+				row("subagent_status", {}),
+				row("subagent_stop", { ids: ["a1b2c3d4e5", "f0e1d2c3b4"], interrupt: true }),
+				row("subagent_wait", { all: true }),
+				row("subagent_reply", { replyTo: "q-12345678-9", message: "yes" }),
+				row("subagent_agents", { agent: "reviewer" }),
+				row("subagent_schedule", { op: "create", name: "nightly", every: "day" }),
+				row("subagent_mission", { op: "create", mission: { title: "Auth refresh" } }),
+				row("subagent_spawn_budget", { additional: 2 }),
+				row("subagent_dismiss", { ids: ["a1b2c3d4e5"] }),
 			];
-			const expected = ["subagent_workflow (reply block) [async]", "subagent_workflow ./ci/sweep.js", "subagent_workflow review", "subagent_workflow (script)", "subagent probe", "subagent parallel ×2 [async]"];
+			const expected = [
+				"subagent_workflow (reply block) [async]", "subagent_workflow ./ci/sweep.js", "subagent_workflow review", "subagent_workflow (script)", "subagent probe", "subagent parallel ×2 [async]",
+				"subagent_steer a1b2c3d4", "subagent_status a1b2c3d4 transcript", "subagent_status", "subagent_stop interrupt a1b2c3d4, f0e1d2c3", "subagent_wait all", "subagent_reply q-123456",
+				"subagent_agents reviewer", "subagent_schedule create nightly", "subagent_mission create Auth refresh", "subagent_spawn_budget +2", "subagent_dismiss a1b2c3d4",
+			];
 			if (JSON.stringify(rows) !== JSON.stringify(expected)) throw new Error("expected " + JSON.stringify(expected) + ", got " + JSON.stringify(rows));
 		`;
 		execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env: parentToolEnv(), stdio: "pipe" });
@@ -260,9 +275,10 @@ describe("subagent extension child mode", () => {
 				import registerSubagentExtension from "./index.ts";
 				const events = { on() { return () => {}; }, emit() {} };
 				let registeredTool;
+				const tools = new Map();
 				const fakePi = new Proxy({
 					events,
-					registerTool(tool) { if (tool.name === "subagent") registeredTool = tool; },
+					registerTool(tool) { tools.set(tool.name, tool); if (tool.name === "subagent") registeredTool = tool; },
 					registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
 				}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
 				registerSubagentExtension(fakePi);
@@ -321,7 +337,13 @@ describe("subagent extension child mode", () => {
 				if (failed.length !== 1 || failed[0] !== "✗ delegate · failed") throw new Error("unexpected failed summary: " + JSON.stringify(failed));
 				if (failedWithPaused.length !== 1 || failedWithPaused[0] !== "✗ parallel · failed") throw new Error("unexpected paused aggregate summary: " + JSON.stringify(failedWithPaused));
 				if (failedWithStopped.length !== 1 || failedWithStopped[0] !== "✗ parallel · failed") throw new Error("unexpected stopped aggregate summary: " + JSON.stringify(failedWithStopped));
-				if (contextError.length !== 1 || contextError[0] !== "✗ management · failed") throw new Error("unexpected context error summary: " + JSON.stringify(contextError));
+				if (contextError.length !== 1 || contextError[0] !== "✗ subagent · failed") throw new Error("unexpected context error summary: " + JSON.stringify(contextError));
+				const statusRow = (isError) => tools.get("subagent_status").renderResult({
+					content: [{ type: "text", text: "Runs:\nr-1 | running\nr-2 | complete" }],
+					details: { mode: "management", results: [] },
+				}, { expanded: false, isPartial: false }, theme, { isError, state: {} }).render(120);
+				if (JSON.stringify(statusRow(false)) !== JSON.stringify(["✓ subagent_status · completed"])) throw new Error("unexpected status summary: " + JSON.stringify(statusRow(false)));
+				if (JSON.stringify(statusRow(true)) !== JSON.stringify(["✗ subagent_status · failed"])) throw new Error("unexpected status error summary: " + JSON.stringify(statusRow(true)));
 			`;
 			const env = parentToolEnv();
 			env.PI_CODING_AGENT_DIR = agentDir;
@@ -352,6 +374,40 @@ describe("subagent extension child mode", () => {
 				const theme = { fg(_name, text) { return text; }, bold(text) { return text; } };
 				const call = registeredTool.renderCall({ agent: "worker", async: true }, theme).render(120).map((line) => line.trimEnd());
 				if (call.length !== 1 || call[0] !== "subagentworker[async]") throw new Error("unexpected call row: " + JSON.stringify(call));
+			`;
+			const env = parentToolEnv();
+			env.PI_CODING_AGENT_DIR = agentDir;
+			execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env, stdio: "pipe" });
+		} finally {
+			fs.rmSync(agentDir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps a management tool's folded reply within compactResultMaxLines and shows all of it expanded", () => {
+		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-folded-management-"));
+		try {
+			const configDir = path.join(agentDir, "extensions", "subagent");
+			fs.mkdirSync(configDir, { recursive: true });
+			fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ mainWindowRenderer: { compactResultMaxLines: 1 } }), "utf-8");
+
+			const script = String.raw`
+				import registerSubagentExtension from "./index.ts";
+				const events = { on() { return () => {}; }, emit() {} };
+				const tools = new Map();
+				const fakePi = new Proxy({
+					events,
+					registerTool(tool) { tools.set(tool.name, tool); },
+					registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
+				}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
+				registerSubagentExtension(fakePi);
+				const theme = { fg(_name, text) { return text; }, bold(text) { return text; } };
+				const text = ["Runs:", ...Array.from({ length: 12 }, (_, index) => "r-" + index + " | running")].join("\n");
+				for (const name of ["subagent_status", "subagent_schedule", "subagent_agents"]) {
+					const render = (expanded) => tools.get(name).renderResult({ content: [{ type: "text", text }], details: { mode: "management", results: [] } }, { expanded }, theme, { isError: false, state: {} }).render(120);
+					const folded = render(false);
+					if (folded.length !== 1) throw new Error(name + " folded to " + folded.length + " rows: " + JSON.stringify(folded));
+					if (!render(true).join("\n").includes("r-11 | running")) throw new Error(name + " expanded lost rows");
+				}
 			`;
 			const env = parentToolEnv();
 			env.PI_CODING_AGENT_DIR = agentDir;

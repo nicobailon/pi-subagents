@@ -35,7 +35,8 @@ export interface FrontDeps {
 	flatten(params: Record<string, unknown>): SubagentParamsLike;
 	run: Run;
 	authorityPolicy?: AuthorityPolicyConfig;
-	renderResult?: ToolDefinition<TSchema, Details>["renderResult"];
+	/** The result rendering of each tool, by tool name. */
+	renderResult?(tool: string, ...args: Parameters<NonNullable<ToolDefinition<TSchema, Details>["renderResult"]>>): Component;
 	/** The call row of each tool, by tool name. */
 	renderCall?(tool: string, args: Record<string, unknown>, theme: Parameters<NonNullable<ToolDefinition<TSchema, Details>["renderCall"]>>[1]): Component;
 	/** Fact lines a successful reply ends with, such as how to continue a finished foreground run. */
@@ -165,7 +166,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 				if (front.structured && !result.isError) result = { ...result, structuredContent: front.structured(result) as AgentToolResult<Details>["structuredContent"] };
 				return finalizeToolResult(result);
 			},
-			...(deps.renderResult ? { renderResult: deps.renderResult } : {}),
+			...(deps.renderResult ? { renderResult: (...args: Parameters<NonNullable<ToolDefinition<TSchema, Details>["renderResult"]>>) => deps.renderResult!(front.name, ...args) } : {}),
 			...(deps.renderCall ? { renderCall: (args: unknown, theme: Parameters<NonNullable<FrontDeps["renderCall"]>>[2]) => deps.renderCall!(front.name, args as Record<string, unknown>, theme) } : {}),
 		};
 		pi.registerTool(tool);
