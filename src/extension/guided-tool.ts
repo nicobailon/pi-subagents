@@ -140,7 +140,7 @@ export function buildGuide(agents: readonly GuideAgent[], options: { canLaunch: 
 const ACTION_TOPICS: Record<string, string> = {
 	status: 'status: no id lists all runs and child questions; id (a prefix works) shows one run; view:"fleet"|"transcript" with index, lines. Example: subagent({action:"status", id:"r-1f3"})',
 	steer: 'steer: id, message; a live run only (a finished run needs resume). Example: subagent({action:"steer", id:"r-1f3", message:"focus on ..."})',
-	resume: 'resume: id, message; continues a finished or paused run and returns a new id: use the latest. Example: subagent({action:"resume", id:"r-1f3", message:"..."})',
+	resume: 'resume: id, message; continues a finished or paused run and returns a new id: use the latest. A child placed in a pane on this machine resumes with its transcript; options.machine:"local" reopens it in a new pane. Example: subagent({action:"resume", id:"r-1f3", message:"..."})',
 	stop: 'stop: id, or a list of ids; ends the run, not resumable. interrupt: id or a list; pauses its current turn. Example: subagent({action:"stop", id:"r-1f3"}); several: id:["r-1f3","r-9a2"]',
 	interrupt: 'interrupt: id, or a list of ids; pauses the current turn, resumable. Example: subagent({action:"interrupt", id:"r-1f3"}); several: id:["r-1f3","r-9a2"]',
 	wait: 'wait: id, or all:true; nonBlocking:true (with id) returns now and wakes you later; timeoutMs; stopOnAttention:false keeps waiting through attention. Completion wakes you anyway: wait only when this same turn needs the result. Example: subagent({action:"wait", id:"r-1f3"})',
@@ -157,7 +157,7 @@ const ACTION_TOPICS: Record<string, string> = {
 	watchdog: 'watchdog.status, watchdog.check, watchdog.recommend-model; watchdog.configure: model ("recommended" or provider/id), thinking, scope "session"|"user"|"project", target. Example: subagent({action:"watchdog.configure", model:"recommended", scope:"session"}). How it works: topic "watchdog/when-it-runs".',
 	command: 'command.status / yield / cancel: id, index, toolCallId?. Example: subagent({action:"command.status", id:"r-1f3", index:0})',
 	refine: 'refine: agent; refine.show and refine.rollback: agent. Example: subagent({action:"refine", agent:"reviewer"})',
-	other: 'children.list: id. dismiss: id, or a list of ids. debug.run: id. doctor: no fields. grant-spawn-budget: additional (asks the user). Example: subagent({action:"doctor"})',
+	other: 'children.list: id. dismiss: id, or a list of ids; closes the pane a finished pane-placed child left open (the run stays resumable), or clears a recovered workflow. debug.run: id. doctor: no fields. grant-spawn-budget: additional (asks the user). Example: subagent({action:"doctor"})',
 };
 
 const TOPIC_ALIASES: Record<string, string> = {
