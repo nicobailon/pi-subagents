@@ -76,6 +76,8 @@ export interface RunnerSubagentStep {
 	namespaceOutputPath?: boolean;
 	outputMode?: "inline" | "file-only";
 	sessionFile?: string;
+	/** `sessionFile` is this child's own saved session, restored by a resume (not a fork the parent branched). */
+	restoresOwnSession?: boolean;
 	maxSubagentDepth?: number;
 	timeoutMs?: number;
 	/** Resolved configured hard per-tool-call timeout (ms); fast tools still have a default when undefined. */

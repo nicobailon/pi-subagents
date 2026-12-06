@@ -480,6 +480,8 @@ export function createFakeChildSessions(queueDir: () => string): FakeChildSessio
 						launch: {
 							cwd: launch.cwd,
 							storage: launch.storage,
+							machine: launch.machine,
+							restoresOwnSession: launch.restoresOwnSession,
 							model: launch.model,
 							tools: launch.tools,
 							builtinMcpTools: launch.builtinMcpTools,
