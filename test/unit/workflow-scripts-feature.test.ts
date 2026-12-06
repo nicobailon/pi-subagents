@@ -15,8 +15,8 @@ import { createEventBus, makeMinimalCtx } from "../support/helpers.ts";
 const SETTING = `disabledFeatures "workflow-scripts"`;
 const DISABLED: ExtensionConfig = { disabledFeatures: ["workflow-scripts"] };
 const surface = resolveDisabledFeatureSurface(DISABLED);
-const LEGACY_ERROR = "Legacy top-level chain and parallel inputs were removed; use a workflow script (workflow: true or a workflow script path).";
-const REPLACEMENT = " Instead of workflow scripts, use the top-level tasks or chain fields.";
+const LEGACY_ERROR = "Legacy top-level chain and parallel inputs were removed; use a workflow script (script, file, or the reply's ```js workflow block).";
+const REPLACEMENT = " Instead, use tasks, or chain for steps in order (on subagent: options.chain).";
 const SCRIPTS_DISABLED = `subagent workflow scripts are disabled by config ${SETTING}.${REPLACEMENT}`;
 
 function createExecutor(config: ExtensionConfig) {

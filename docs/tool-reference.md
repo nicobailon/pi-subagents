@@ -7,7 +7,7 @@ Rules that hold for every tool:
 - Each tool declares every field it takes, with a fixed description, so every model sees the same fields and the declarations never change during a session. Pi refuses a field a tool doesn't declare.
 - A reply is the result of the call, plus the facts listed under each tool. Replies carry no tips.
 - The tools act on runs this Pi session started. They don't send messages to another Pi session that is already open; use a messaging tool for that.
-- Codemode scripts can call every tool except `subagent_wait`. A launch from a script always runs in the background, and `async: false` is refused. `subagent_refine` and any call whose [`authorityPolicy`](configuration.md#authoritypolicy) decision is `"confirm"` are refused from scripts too, because they would wait for the user.
+- Codemode scripts can call every tool except `subagent_wait`. A launch from a script always runs in the background, and `async: false` is refused. Any call whose [`authorityPolicy`](configuration.md#authoritypolicy) decision is `"confirm"` is refused from scripts too, because it would wait for the user. So is `subagent_refine`, because it waits for a foreground reviewer child.
 - Which tools a child gets, and how `disabledFeatures` removes tools, is in [the subagent tools](configuration.md#the-subagent-tools).
 
 ## The nine tools
@@ -106,7 +106,7 @@ A codemode script gets `{ runIds: string[], background: boolean, text: string }`
 `subagent` refuses calls in 0.90's shape before anything runs:
 
 - With `action`: `subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have tools of their own: find them with tool_search, by what you want to do (for example "schedule").`
-- With `workflow` or `args`: `subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.`
+- With `workflow` or `args`: `subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.` When workflow scripts are turned off, `subagent_workflow` is not there, so the text ends `…pass tasks:[{agent, task}], or steps in order as options.chain.` instead.
 - Any other unknown field gets Pi's own validation error.
 
 ### `subagent_agents`
@@ -363,7 +363,7 @@ subagent_agent_edit({ op: "disable", agent: "reviewer" })
 
 ### `subagent_refine`
 
-Manages project-local refinement overlays for one agent. Field: `agent`. `refine` starts one, `show` shows it, `rollback` undoes it. Refused from codemode scripts, because it waits for the user. `/subagents-refine <agent>` does the same. See [agents.md](agents.md#refinement-overlays).
+Manages project-local refinement overlays for one agent. Field: `agent`. `refine` starts one, `show` shows it, `rollback` undoes it. Refused from codemode scripts, because it waits for a foreground reviewer child to finish. `/subagents-refine <agent>` does the same. See [agents.md](agents.md#refinement-overlays).
 
 ### `subagent_watchdog`
 

@@ -92,10 +92,6 @@ function capCompactMainWindowResult(component: Component, layout: MainWindowRend
 	return capped;
 }
 
-export function capFoldedMainWindowResult(component: Component, rendererConfig: MainWindowRendererConfig | undefined, theme: Theme): Component {
-	return capCompactMainWindowResult(component, resolveMainWindowRenderLayout(rendererConfig), theme, true);
-}
-
 const shortId = (value: unknown): string | undefined => typeof value === "string" ? value.slice(0, 8) : undefined;
 const shortIds = (value: unknown): string | undefined => Array.isArray(value) ? value.map(shortId).filter(Boolean).join(", ") : undefined;
 const text = (value: unknown): string | undefined => typeof value === "string" && value ? value : undefined;

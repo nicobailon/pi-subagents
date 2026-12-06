@@ -5715,7 +5715,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		};
 		try {
 			if (requestParams.preflight !== undefined && requestParams.workflowScript === undefined) {
-				throw new Error("preflight requires workflow: true or a workflow script path.");
+				throw new Error("preflight requires a workflow script (script, file, or the reply's ```js workflow block).");
 			}
 			workflowPreflight = normalizeWorkflowPreflight(requestParams.preflight);
 			if (workflowPreflight) requestParams = { ...requestParams, preflight: workflowPreflight };
@@ -8546,7 +8546,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		const workflow = publicParams.workflow;
 		const errorResult = (text: string): Promise<AgentToolResult<Details>> => Promise.resolve({ content: [{ type: "text", text }], isError: true, details: { mode: publicParams.action ? "management" : "workflow", results: [] } });
 		// Models tend to put script text in the workflow string; say how to pass it instead.
-		const scriptTextHint = ` subagent_workflow takes a named workflow as name and a script file path as file. To run script text, pass it as ${toolCall("subagent_workflow", { script: FILL_IN })}, or write it in one \`\`\`js workflow block in the same reply and call ${toolCall("subagent_workflow")}.`;
+		const scriptTextHint = publicParams.action === "schedule.create"
+			? ` subagent_schedule takes a script file path as file. To schedule script text, pass it as ${toolCall("subagent_schedule", { op: "create", script: FILL_IN })}, or write it in one \`\`\`js workflow block in the same reply and call ${toolCall("subagent_schedule", { op: "create" })}.`
+			: ` subagent_workflow takes a named workflow as name and a script file path as file. To run script text, pass it as ${toolCall("subagent_workflow", { script: FILL_IN })}, or write it in one \`\`\`js workflow block in the same reply and call ${toolCall("subagent_workflow")}.`;
 		let workflowLaunch: WorkflowLaunch | undefined;
 		const workflowResumeLaunch = workflowResumeLaunches.get(params);
 		if (publicParams.tasks !== undefined || publicParams.chain !== undefined) {

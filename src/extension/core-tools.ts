@@ -66,6 +66,7 @@ function launchResult(result: AgentToolResult<Details>): Record<string, unknown>
 }
 const RARE_TOOLS_HINT = ' Schedules, missions, worktrees, agent files and the rest have tools of their own: find them with tool_search, by what you want to do (for example "schedule").';
 const WORKFLOW_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.";
+const STRUCTURED_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}], or steps in order as options.chain.";
 
 export interface CoreToolOptions {
 	disabled?: DisabledFeatureSurface;
@@ -101,7 +102,7 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 				const unreachable = typeof action === "string" && options.rareTools && !options.rareTools.searchable() ? unreachableRareToolText(action.trim()) : undefined;
 				throw new Error(unreachable ?? `${ACTION_REFUSAL}${options.rareTools ? RARE_TOOLS_HINT : ""}`);
 			}
-			if (params.workflow !== undefined || params.args !== undefined) throw new Error(WORKFLOW_REFUSAL);
+			if (params.workflow !== undefined || params.args !== undefined) throw new Error(scripts ? WORKFLOW_REFUSAL : STRUCTURED_REFUSAL);
 		},
 		call: ({ tasks, agent, task, options: rawOptions, output, ...rest }) => {
 			if (tasks !== undefined && (agent !== undefined || task !== undefined)) throw new Error("subagent: pass agent and task, or tasks, not both.");

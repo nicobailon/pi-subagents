@@ -1763,6 +1763,11 @@ Answer only from the supplied synthetic text.
 		assert.match(missing.content[0]?.text ?? "", /Failed to read workflow script.*missing\.js/);
 		assert.doesNotMatch(missing.content[0]?.text ?? "", /validation failed|valid JavaScript/);
 
+		const scheduleMissing = await executor.executePublic("missing-schedule-file", { action: "schedule.create", every: "6h", workflow: "./missing.js" }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+		assert.equal(scheduleMissing.isError, true);
+		assert.match(scheduleMissing.content[0]?.text ?? "", /Failed to read workflow script.*missing\.js.* subagent_schedule takes a script file path as file\. To schedule script text, pass it as subagent_schedule\(\{op:"create", script\}\)/s);
+		assert.doesNotMatch(scheduleMissing.content[0]?.text ?? "", /subagent_workflow/);
+
 		const empty = await executor.executePublic("empty-file", { action: "validate", workflow: "./empty.js" }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
 		assert.equal(empty.isError, true);
 		assert.match(empty.content[0]?.text ?? "", /Workflow script file .*empty\.js.* is empty/);

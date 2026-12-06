@@ -111,7 +111,7 @@ describe("disabled feature groups", () => {
 			const param = group.params[0]!;
 			const result = await executor.executePublic("disabled-option", { agent: "worker", task: "scan", [param]: "x" }, new AbortController().signal, undefined, ctx());
 			assert.equal(result.isError, true);
-			const replacement = group.name === "workflow-scripts" ? " Instead of workflow scripts, use the top-level tasks or chain fields." : "";
+			const replacement = group.name === "workflow-scripts" ? " Instead, use tasks, or chain for steps in order (on subagent: options.chain)." : "";
 			assert.equal(resultText(result), `subagent option '${param}' is disabled by config ${group.setting}.${replacement}`);
 			assert.equal(result.details.mode, param === "workflow" ? "workflow" : "single");
 		});
@@ -191,9 +191,9 @@ describe("disabled feature discovery", () => {
 		assert.equal(resultText(enabled), guide);
 		const executor = createExecutor({ disabledFeatures: ["workflow-scripts"] });
 		const section = resultText(await executor.executePublic("guide", request, new AbortController().signal, undefined, ctx()));
-		assert.match(section, /^Some options and actions are disabled by config[^\n]*Instead of workflow scripts, use the top-level tasks or chain fields\.\n\n/);
+		assert.match(section, /^Some options and actions are disabled by config[^\n]*Instead, use tasks, or chain for steps in order \(on subagent: options\.chain\)\.\n\n/);
 		const topic = resultText(await executor.executePublic("guide", { action: "guide", topic: "workflows" }, new AbortController().signal, undefined, ctx()));
-		assert.match(topic, /^Disabled by config[^\n]*\n- disabledFeatures "workflow-scripts": options workflow, [^\n]*\. Instead of workflow scripts, use the top-level tasks or chain fields\.\n\n/);
+		assert.match(topic, /^Disabled by config[^\n]*\n- disabledFeatures "workflow-scripts": options workflow, [^\n]*\. Instead, use tasks, or chain for steps in order \(on subagent: options\.chain\)\.\n\n/);
 	});
 
 	it("keeps every guide section within the 8,000-char guide cap when every feature is disabled", async () => {

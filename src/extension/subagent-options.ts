@@ -5,10 +5,8 @@ import { Value } from "typebox/value";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import type { DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { closestMatch } from "../shared/edit-distance.ts";
-import { SUBAGENT_OPTION_KEYS, SubagentFlatParams, SubagentOptionParams, createSubagentParamsSchema } from "./schemas.ts";
+import { SubagentFlatParams, SubagentOptionParams, createSubagentParamsSchema } from "./schemas.ts";
 
-const optionKeys = new Set(SUBAGENT_OPTION_KEYS);
-const ALIAS_HINTS: Record<string, string> = { runId: "id (top-level)", maxRuntimeMs: "options.timeoutMs", isolation: "worktree (top-level)" };
 const optionsValidator = Compile(SubagentOptionParams);
 const FLAT_FIELDS: Record<string, TSchema> = SubagentFlatParams.properties;
 const LAUNCH_FIELDS = "agent, task, cwd, context, model, output, label, worktree";
@@ -49,18 +47,6 @@ export function flattenSubagentToolOptions(params: Record<string, unknown>, disa
 	if (options === undefined) return topLevel;
 	if (!options || typeof options !== "object" || Array.isArray(options)) throw new Error("subagent: options must be an object.");
 	const entries = Object.entries(options);
-	const enabledKeys = SUBAGENT_OPTION_KEYS.filter((key) => !disabled?.params.has(key));
-	const unknown = entries.map(([key]) => key).filter((key) => !optionKeys.has(key));
-	if (unknown.length > 0) {
-		const fields = Object.keys(createSubagentParamsSchema(disabled).properties);
-		const hints = unknown.map((key) => {
-			if (Object.hasOwn(ALIAS_HINTS, key)) return `unknown options key '${key}'; use ${ALIAS_HINTS[key]}.`;
-			if (fields.includes(key)) return `'${key}' is a top-level field, not an option.`;
-			const suggestion = closestMatch(key, enabledKeys);
-			return `unknown options key '${key}'.${suggestion ? ` Did you mean '${suggestion}'?` : ""}`;
-		});
-		throw new Error(`subagent: ${hints.join(" ")} Valid options: ${enabledKeys.sort().join(", ")}.`);
-	}
 	const disabledKey = entries.find(([key]) => disabled?.params.has(key))?.[0];
 	if (disabledKey) throw new Error(`subagent option 'options.${disabledKey}' is disabled by config ${disabled!.params.get(disabledKey)}.`);
 	// Some providers send nested scalars as strings.

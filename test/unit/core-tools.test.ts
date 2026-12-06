@@ -118,6 +118,8 @@ describe("each core tool", () => {
 		await tools.get("subagent")!("call", { tasks: [{ agent: "a", task: "x" }] }, undefined, undefined, {});
 		await tools.get("subagent")!("call", { task: "goal", options: { chain: [{ agent: "a" }, { agent: "b", task: "{previous}" }] } }, undefined, undefined, {});
 		assert.deepEqual(requests, [{ tasks: [{ agent: "a", task: "x" }] }, { task: "goal", chain: [{ agent: "a" }, { agent: "b", task: "{previous}" }] }]);
+		assert.throws(() => tools.get("subagent")!.prepare!({ workflow: "parallel", args: { tasks: [] } }), { message: "subagent: for several children at once pass tasks:[{agent, task}], or steps in order as options.chain." });
+		assert.throws(() => coreToolsWithRecorder().tools.get("subagent")!.prepare!({ args: {} }), { message: "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow." });
 	});
 });
 

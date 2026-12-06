@@ -333,7 +333,7 @@ export function resolvePiLaunchToolPlan(
 	const declaredBuiltinTools = ceilingFilteredBuiltinTools;
 	const excludeTools = expandSubagentTools([...new Set((input.excludeTools ?? []).map((tool) => tool.trim()).filter(Boolean))]);
 	const excludedToolSet = new Set(excludeTools);
-	const effectiveDeclaredBuiltinTools = expandSubagentTools(declaredBuiltinTools.filter((tool) => !excludedToolSet.has(tool)));
+	const effectiveDeclaredBuiltinTools = expandSubagentTools(declaredBuiltinTools).filter((tool) => !excludedToolSet.has(tool));
 	const fanoutAuthorized = effectiveDeclaredBuiltinTools.includes("subagent") || (
 		input.allowNestedSubagents === true &&
 		!excludedToolSet.has("subagent") &&

@@ -240,6 +240,10 @@ describe("child tool plan declared tools", () => {
 		assert.equal(excluded.fanoutAuthorized, false);
 		assert.deepEqual(excluded.excludeTools, nine, "excluding subagent excludes every subagent tool, subagent_wait too");
 		assert.equal(resolvePiLaunchToolPlan({ tools: ["read", "contact_supervisor"] }).fanoutAuthorized, false);
+		const oneExcluded = resolvePiLaunchToolPlan({ tools: ["read", "subagent"], excludeTools: ["subagent_workflow"] });
+		assert.equal(oneExcluded.effectiveToolAllowlist.includes("subagent_workflow"), false, "excludeTools drops one typed tool that tools gets through subagent");
+		assert.deepEqual(oneExcluded.effectiveToolAllowlist.filter((tool) => tool.startsWith("subagent")), nine.filter((tool) => tool !== "subagent_workflow"));
+		assert.equal(oneExcluded.fanoutAuthorized, true);
 
 		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "child-tool-plan-agent-"));
 		const priorAgentDir = process.env.PI_CODING_AGENT_DIR;
