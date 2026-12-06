@@ -436,6 +436,20 @@ Prefer an inline JSON object. JSON-encoded object strings are tolerated only dur
 
 A direct tool call passes `acceptance` inside `options`; a workflow `runs.run` item passes it as a plain field.
 
+### slash
+
+`subagent({ action: "slash", id, message: "/compact keep the failing test names" })` runs a Pi slash command in a running background child, as you type it in Pi. `message` is the command as typed; `options.index` picks one child of a multi-child run, and the single running child is used otherwise. It works for children in this Pi's runner and for children placed in a pane with `machine`, where the pane's bridge runs the command in that Pi.
+
+| Command | Effect |
+| --- | --- |
+| `/compact [instructions]` | Scheduled at once and run when the child's current turn ends: the child finishes its tool calls and reply, its context is compacted with the instructions, and it is told to continue its task in the same run. After the child's final turn it is compacted and the run ends normally. The outcome is recorded as a `subagent.parent_compaction` event. |
+| `/model <provider/id>` | Switches the child's model from its next request; refused when the child has no credentials for it. |
+| `/thinking <level>` | Sets the thinking level from the next request (`off` … `max`); the reply names the level the model applied. |
+| `/name <name>` | Sets the child's session name. |
+| `/session` | Returns the child's context usage, model, messages, tokens and cost. |
+
+The call waits up to 15 seconds for the child's answer. Other commands are refused with the supported list, and a finished run must be resumed first.
+
 ### One-command gates
 
 When one host-run command is the entire verification contract, use the `gate` shorthand instead of a full `acceptance` object:

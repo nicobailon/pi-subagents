@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { ChildSlashCommand, ChildSlashResult } from "./child-slash.ts";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
@@ -107,6 +108,17 @@ export class HerdrPiSession<C extends PlacementSockets = PlacementSockets> imple
 		try { fs.writeFileSync(file, JSON.stringify(request), { mode: 0o600, flag: "wx" }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; const existing = JSON.parse(fs.readFileSync(file, "utf8")) as { id?: unknown; reason?: unknown }; if (existing.id !== frame.requestId || existing.reason !== reason) throw new Error("Supervisor relay identity changed during replay."); } if (reason === "progress_update") this.bridge.supervisorDelivered(frame.requestId); }
 	async #operation(operation: string, text?: string, supervisorId?: string, supervisorError?: string): Promise<void> { const requestId = `${++this.#sequence}_${randomBytes(5).toString("hex")}`; let completion: Promise<void> = Promise.resolve(); if (operation === "prompt") completion = new Promise<void>((resolve, reject) => this.#operations.set(requestId, { resolve, reject, accepted: false, settled: false })); try { await Promise.race([this.bridge.prepare(requestId, operation, text, supervisorId, supervisorError), this.bridge.failure]); await this.host.prompt(this.connection, this.identity, `/pi-subagents-bridge ${requestId}`, operation === "abort" ? {} : { stopped: () => this.#aborted || this.#disposed }); await completion; } catch (error) { if (operation === "prompt" && this.bridge.failed) { await this.reconnect(); await completion; return; } const pending = this.#operations.get(requestId); if (pending) pending.settled = true; throw error; } finally { if (operation === "prompt") this.#operations.delete(requestId); } }
 	subscribe(listener: (event: ChildSessionEvent) => void) { this.#listeners.add(listener); return () => this.#listeners.delete(listener); }
+	/** A parent's slash command, run in the pane's Pi by its bridge; resolves with the bridge's slash-result frame. */
+	async slash(command: ChildSlashCommand): Promise<ChildSlashResult> {
+		const requestId = `${++this.#sequence}_${randomBytes(5).toString("hex")}`;
+		const result = this.bridge.wait("slash-result", requestId);
+		result.catch(() => {});
+		await Promise.race([this.bridge.prepare(requestId, "slash", JSON.stringify({ command: `/${command.name}${command.args ? ` ${command.args}` : ""}` })), this.bridge.failure]);
+		await this.host.prompt(this.connection, this.identity, `/pi-subagents-bridge ${requestId}`, { stopped: () => this.#aborted || this.#disposed });
+		const frame = await Promise.race([result, this.bridge.failure]);
+		if (frame.ok !== true) throw new Error(typeof frame.text === "string" ? frame.text : "The child's bridge refused the slash command.");
+		return { text: typeof frame.text === "string" ? frame.text : "Done.", ...(frame.stats !== undefined ? { stats: frame.stats } : {}) };
+	}
 	prompt(text: string) { return this.#operation("prompt", text); } steer(text: string) { return this.#operation("steer", text); } followUp(text: string) { return this.#operation("follow-up", text); } async abort() { this.#aborted = true; await this.#operation("abort"); }
 	async dispose() { if (this.#disposed) return; this.#disposed = true; if (this.#replyTimer) clearInterval(this.#replyTimer); this.bridge.close(); await this.bridgeForward.close(); await this.owner.cleanup(this.#aborted); }
 	get messages() { return this.#messages; } get sessionFile() { return undefined; } get sessionId() { return this.identity.nativeSessionId; } get modelId() { return this.model; }

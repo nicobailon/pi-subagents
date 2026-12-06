@@ -8,6 +8,7 @@
  * `createAgentSession` from a pi package module.
  */
 import * as fs from "node:fs";
+import { runLocalChildSlash, type ChildSlashCommand, type ChildSlashResult, type SlashCapableSession } from "./child-slash.ts";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
@@ -124,6 +125,8 @@ export interface ChildSession {
 	finishCommands?(): Promise<void>;
 	/** True while Pi still has steering or follow-up input that has not started a turn. */
 	hasQueuedMessages?(): boolean;
+	/** Run a Pi slash command in the child (child-slash.ts); `/compact` runs now, so callers pick a turn boundary. */
+	slash?(command: ChildSlashCommand): Promise<ChildSlashResult>;
 	readonly messages: readonly AgentMessage[];
 	readonly sessionFile: string | undefined;
 	readonly sessionId: string;
@@ -733,6 +736,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				followUp: async (text) => { assertAcceptsGuidance(); await session.followUp(text); },
 				abort: () => session.abort(),
 				hasQueuedMessages: () => session.agent?.hasQueuedMessages?.() === true,
+				slash: (command) => runLocalChildSlash(session as unknown as SlashCapableSession, command),
 				dispose: () => {
 					if (!pending) {
 						live.delete(child);

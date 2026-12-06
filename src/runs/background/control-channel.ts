@@ -113,6 +113,56 @@ function consumeCommandRequests(dir: string, fsImpl: ControlChannelFs): CommandR
 	return requests;
 }
 
+/** A parent's Pi slash command for a running child (`subagent({ action: "slash" })`, child-slash.ts). */
+export interface SlashRequest {
+	type: "slash";
+	id: string;
+	/** The command as typed, e.g. "/compact keep the API notes". */
+	command: string;
+	/** Child index in a multi-child run; the single running child otherwise. */
+	targetIndex?: number;
+	deadlineAt: number;
+}
+
+/** The runner's answer, written next to the request inbox for the parent to read. */
+export interface SlashReply {
+	ok: boolean;
+	text: string;
+	stats?: unknown;
+}
+
+function validSlashRequest(raw: unknown): raw is SlashRequest {
+	if (!raw || typeof raw !== "object") return false;
+	const value = raw as Partial<SlashRequest>;
+	return value.type === "slash" && typeof value.id === "string" && /^[a-f0-9-]{36}$/.test(value.id)
+		&& typeof value.command === "string" && value.command.length > 0 && value.command.length <= 8_192
+		&& (value.targetIndex === undefined || (Number.isSafeInteger(value.targetIndex) && value.targetIndex >= 0))
+		&& Number.isSafeInteger(value.deadlineAt) && value.deadlineAt! > 0;
+}
+
+function slashRequestsDir(dir: string): string { return path.join(controlInboxDir(dir), "slash-requests"); }
+export function slashReplyPath(dir: string, id: string): string { return path.join(controlInboxDir(dir), "slash-replies", `${id}.json`); }
+export function requestAsyncSlash(dir: string, request: SlashRequest): void {
+	if (!validSlashRequest(request)) throw new Error("Malformed slash command request.");
+	writeAtomicJson(path.join(slashRequestsDir(dir), `${request.id}.json`), request);
+}
+export function writeSlashReply(dir: string, id: string, reply: SlashReply): void {
+	writeAtomicJson(slashReplyPath(dir, id), reply);
+}
+function consumeSlashRequests(dir: string, fsImpl: ControlChannelFs): SlashRequest[] {
+	const requests: SlashRequest[] = [];
+	for (const name of fsImpl.readdirSync(slashRequestsDir(dir)).filter((entry) => entry.endsWith(".json")).sort()) {
+		const file = path.join(slashRequestsDir(dir), name);
+		let value: unknown;
+		try { value = JSON.parse(fsImpl.readFileSync(file, "utf8")); }
+		catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; }
+		try { fsImpl.rmSync(file); }
+		catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
+		if (validSlashRequest(value)) requests.push(value);
+	}
+	return requests;
+}
+
 const STEER_REQUESTS_DIR = "steer-requests";
 const STOP_REQUESTS_DIR = "stop-requests";
 const REVIVAL_BRIEFS_DIR = "revival-briefs";
@@ -553,6 +603,7 @@ export function watchAsyncControlInbox(
 		onStop?: (request: StopRequest) => void;
 		onSteer?: (request: SteerRequest) => void;
 		onCommand?: (request: CommandRequest) => void;
+		onSlash?: (request: SlashRequest) => void;
 		onError?: (error: unknown, phase: "install" | "scan" | "callback", request?: SteerRequest) => void;
 		pollIntervalMs?: number;
 		safetyPollIntervalMs?: number;
@@ -597,6 +648,7 @@ export function watchAsyncControlInbox(
 		...(opts.onStop ? [stopRequestsDir(asyncDir)] : []),
 		...(opts.onSteer ? [steerRequestsDir(asyncDir)] : []),
 		...(opts.onCommand ? [commandRequestsDir(asyncDir)] : []),
+		...(opts.onSlash ? [slashRequestsDir(asyncDir)] : []),
 	];
 	if (dirs.length === 0) return () => {};
 	try {
@@ -612,6 +664,9 @@ export function watchAsyncControlInbox(
 		try {
 			if (opts.onCommand) for (const request of consumeCommandRequests(asyncDir, fsImpl)) {
 				try { opts.onCommand(request); } catch (error) { report(error, "callback"); }
+			}
+			if (opts.onSlash) for (const request of consumeSlashRequests(asyncDir, fsImpl)) {
+				try { opts.onSlash(request); } catch (error) { report(error, "callback"); }
 			}
 			if (opts.onStop) for (const request of consumeStopRequestPayloads(asyncDir, fsImpl, reportScan)) {
 				try { opts.onStop(request); } catch (error) { report(error, "callback"); }
