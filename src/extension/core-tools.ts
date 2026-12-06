@@ -52,6 +52,18 @@ function checkOptions(tool: string, options: unknown, valid: readonly string[]):
 }
 
 const ACTION_REFUSAL = "subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply.";
+
+// What a codemode script receives from a launch: the run ids as data, so it needs no regex over the text.
+const LAUNCH_RESULT = strict({ runIds: Type.Array(Type.String()), background: Type.Boolean(), text: Type.String() });
+
+function launchResult(result: AgentToolResult<Details>): Record<string, unknown> {
+	const { asyncId, runId } = result.details;
+	return {
+		runIds: [...new Set([asyncId, runId].filter((id): id is string => typeof id === "string" && id.length > 0))],
+		background: asyncId !== undefined,
+		text: result.content.map((part) => part.type === "text" ? part.text : "").join("\n"),
+	};
+}
 const RARE_TOOLS_HINT = ' Schedules, missions, worktrees, agent files and the rest have tools of their own: find them with tool_search, by what you want to do (for example "schedule").';
 const WORKFLOW_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.";
 
@@ -80,6 +92,8 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 		description: "Start child agents: one with agent and task, several in parallel with tasks. A background run wakes you when it finishes.",
 		parameters: LAUNCH,
 		exposure: "direct",
+		outputSchema: LAUNCH_RESULT,
+		structured: launchResult,
 		prepare: (params) => {
 			const packed = typeof params.options === "object" && params.options !== null ? (params.options as Record<string, unknown>).action : undefined;
 			const action = params.action ?? packed;
@@ -114,6 +128,8 @@ const WORKFLOW: Front = {
 		options: object(),
 	}),
 	exposure: "direct",
+	outputSchema: LAUNCH_RESULT,
+	structured: launchResult,
 	call: ({ script, file, name, validate, options, ...rest }) => {
 		if ([script, file, name].filter((source) => source !== undefined).length > 1) throw new Error("subagent_workflow: pass one of script, file or name.");
 		return defined({

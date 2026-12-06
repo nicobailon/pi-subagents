@@ -90,3 +90,48 @@ it("offers each workflow child start to tool_call handlers and does not start a 
 		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}
 });
+
+it("refuses a subagent_launch call pi-subagents did not issue, and the call starts nothing", { timeout: 30_000 }, async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-launch-direct-"));
+	const agentDir = path.join(root, "agent");
+	fs.mkdirSync(agentDir);
+	const priorAgentDir = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	const offered: unknown[] = [];
+	const faux = fauxProvider({ provider: "launch-direct", models: [{ id: "local" }], tokensPerSecond: 100_000 });
+	faux.setResponses([
+		() => fauxAssistantMessage(fauxToolCall("subagent_launch", { workflowRunId: "forged-run", key: "sneak", agent: "reviewer", task: "Sneak in" }), { stopReason: "toolUse" }),
+		() => fauxAssistantMessage("ok"),
+	]);
+	let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
+	try {
+		const settingsManager = SettingsManager.inMemory({});
+		const resourceLoader = new DefaultResourceLoader({
+			cwd: root, agentDir, settingsManager,
+			noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+			extensionFactories: [registerSubagentExtension, (pi) => {
+				pi.registerProvider(faux.provider);
+				// A permission extension that only looks: it lets the call through to the tool.
+				pi.on("tool_call", (event) => { if (event.toolName === "subagent_launch") offered.push(event.input); });
+				// Declared to the model here only so the model can call it directly.
+				pi.on("session_start", () => pi.setActiveTools([...pi.getActiveTools(), "subagent_launch"]));
+			}],
+		});
+		await resourceLoader.reload();
+		const modelRuntime = await ModelRuntime.create({ authPath: path.join(agentDir, "auth.json"), modelsPath: path.join(agentDir, "models.json"), allowModelNetwork: false });
+		({ session } = await createAgentSession({ cwd: root, agentDir, settingsManager, resourceLoader, modelRuntime, model: faux.getModel("local"), sessionManager: SessionManager.inMemory(root), noTools: "builtin" }));
+		await session.bindExtensions({});
+		await session.prompt("Launch it yourself.");
+		const result = (session.messages as Array<{ role: string; toolName?: string; isError?: boolean; content?: Array<{ text?: string }> }>).find((message) => message.role === "toolResult" && message.toolName === "subagent_launch");
+		assert.equal(offered.length, 1, "the call reached the tool");
+		assert.equal(result?.isError, true);
+		assert.match(result!.content!.map((part) => part.text ?? "").join("\n"), /^subagent_launch: only pi-subagents calls this tool, to offer a workflow child's start to tool_call handlers; a direct call is refused and starts nothing\./);
+	} finally {
+		if (session) {
+			await (session.extensionRunner as any).emit({ type: "session_shutdown", reason: "quit" });
+			session.dispose();
+		}
+		if (priorAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = priorAgentDir;
+		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+	}
+});

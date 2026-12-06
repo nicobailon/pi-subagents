@@ -24,6 +24,9 @@ export interface Front {
 	call(params: Record<string, unknown>): Record<string, unknown>;
 	/** Why a codemode script may not make this call, beyond the refusals every front shares. */
 	scriptRefusal?(params: Record<string, unknown>): string | undefined;
+	/** Schema of the result scripts receive (`structuredContent`); not part of the model's declaration. */
+	outputSchema?: TSchema;
+	structured?(result: AgentToolResult<Details>): Record<string, unknown>;
 }
 
 type Run = (id: string, request: SubagentParamsLike, nested: boolean, signal: AbortSignal | undefined, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext) => Promise<AgentToolResult<Details>>;
@@ -120,6 +123,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 			exposure: front.exposure,
 			...(front.namespace ? { namespace: front.namespace } : {}),
 			...(front.annotations ? { annotations: front.annotations } : {}),
+			...(front.outputSchema ? { outputSchema: front.outputSchema } : {}),
 			...(prepare ? {
 				prepareArguments: (args: unknown) => {
 					if (typeof args === "object" && args !== null && !Array.isArray(args)) prepare(args as Record<string, unknown>);
@@ -158,6 +162,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 					: await runOne(request);
 				const facts = result.isError ? [] : await deps.facts?.(front.name, request, result, ctx) ?? [];
 				if (facts.length) result = { ...result, content: [...result.content, ...facts.map((text) => ({ type: "text" as const, text }))] };
+				if (front.structured && !result.isError) result = { ...result, structuredContent: front.structured(result) as AgentToolResult<Details>["structuredContent"] };
 				return finalizeToolResult(result);
 			},
 			...(deps.renderResult ? { renderResult: deps.renderResult } : {}),

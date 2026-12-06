@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall, type Message } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, toToolDeclaration, type Message } from "@earendil-works/pi-ai";
 import { createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import registerSubagentExtension from "../../src/extension/index.ts";
 import { CHILD_LAUNCH_FACT, coreFronts, launchFacts, waitFront, type CoreToolOptions } from "../../src/extension/core-tools.ts";
@@ -91,6 +91,23 @@ describe("each core tool", () => {
 		fromScript("subagent_workflow", "nested-3");
 		await tools.get("subagent_workflow")!("nested-3", { script: "return 1;" }, undefined, undefined, {});
 		assert.deepEqual(requests, [{ workflowScript: "return 1;", async: true }]);
+	});
+
+	it("give scripts a launch's run ids as structured content, which the model's declaration leaves out", async () => {
+		const registered = new Map<string, { execute: Execute; outputSchema?: unknown; parameters: unknown; description: string }>();
+		const pi = { on: () => {}, registerTool: (tool: { name: string; execute: Execute; outputSchema?: unknown; parameters: unknown; description: string }) => registered.set(tool.name, tool) };
+		registerFronts(pi as never, coreFronts(), {
+			flatten: (params) => flattenSubagentToolOptions(params),
+			run: async (_id, request) => ({ content: [{ type: "text", text: "Async: probe [run-1]" }], details: { mode: request.action ? "management" : "single", results: [], ...(request.action ? {} : { asyncId: "run-1", runId: "run-1" }) } }),
+		});
+		const launched = await registered.get("subagent")!.execute("call", { agent: "probe", task: "t" }, undefined, undefined, {}) as { structuredContent?: unknown };
+		assert.deepEqual(launched.structuredContent, { runIds: ["run-1"], background: true, text: "Async: probe [run-1]" });
+		const workflow = await registered.get("subagent_workflow")!.execute("call", { script: "return 1;" }, undefined, undefined, {}) as { structuredContent?: unknown };
+		assert.deepEqual(workflow.structuredContent, { runIds: ["run-1"], background: true, text: "Async: probe [run-1]" });
+		assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(registered.get("subagent")!.outputSchema)).properties), ["runIds", "background", "text"]);
+		const status = await registered.get("subagent_status")!.execute("call", {}, undefined, undefined, {}) as { structuredContent?: unknown };
+		assert.equal(status.structuredContent, undefined, "management tools return text only");
+		assert.equal("outputSchema" in toToolDeclaration(registered.get("subagent") as never), false, "the model is not sent the output schema");
 	});
 
 	it("without workflow scripts, launch several children as top-level tasks and a chain from options", async () => {
