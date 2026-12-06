@@ -769,26 +769,24 @@ The plan is claimed once before deletion and records progress in a durable recei
 
 ### Cold start
 
-<!-- COLD_START_TBD: the numbers below are from the prototype build of the nine tools (`32bb4e50`, 2026-12-05). Replace them with the final build's run. -->
-
 Does an agent that has never seen these tools find the right one on its own? Twelve fresh Pi sessions got a small repository with three bugs, each with a failing test. The sessions had no skills, no AGENTS.md, and no extensions besides pi-subagents and their model provider. Three prompts each ran twice on Claude Opus 5.5 (high thinking) and twice on Claude Sonnet 5: one asked why one failing test fails, one asked to fix one bug and have the fix reviewed, and one asked to fix all three bugs with subagents.
 
 | | Result |
 |---|---|
 | Sessions that launched the right agents and got the right result | 12 of 12 |
-| First launch with no lookup before it | 10 of 12 (two Opus sessions first listed the agents with `subagent_agents`, while reading the bug list) |
-| Failed calls to the subagent tools | 0 of 30 |
+| First launch with no lookup before it | 12 of 12 |
+| Failed calls to the subagent tools | 0 of 18 |
 | Why-does-this-test-fail prompt: `scout` launched on the first turn, right cause found | 4 of 4 |
 | Fix-and-review prompt: a `worker`, then a review once the worker had finished | 4 of 4 |
 | Three-bug prompt: one `subagent` call with three `tasks`, tests passing afterwards | 4 of 4 |
-| Three-bug prompt on Opus: tokens the parent sent before the first child / whole run | about 9,800 to 10,500 / about 35,000 to 37,400 |
+| Three-bug prompt on Opus: tokens the parent sent before the first child / whole run | about 11,500 / about 27,500 to 28,200 |
 
 A second test checked the management tools. Six prompts each ran once on the same two models: redirect a running child, continue a finished one, stop one, wait for two parallel children, answer a child's question, and list the agents and describe one.
 
 | | Result |
 |---|---|
 | Right tool with accepted fields on the first try | 12 of 12 |
-| Requested outcome happened | 12 of 12 |
+| Requested outcome happened | 12 of 12 (asked to stop a child, one Sonnet session paused it instead; the child ended and did not finish its task) |
 | Failed or refused calls to the subagent tools | 0 |
 
-The samples are small: one or two runs per prompt and model, two models, small fixtures, and no project instructions or custom agents. They don't measure larger or coupled work, other models, or sessions with many agents. Token counts include cached tokens. Measured with Pi 1.8.0.
+The samples are small: one or two runs per prompt and model, two models, small fixtures, and no project instructions or custom agents. They don't measure larger or coupled work, other models, or sessions with many agents. Token counts include cached tokens. Measured with Pi 1.7.0 on build `b4c617ed`; since then a few more fields made the tools about 50 tokens larger.
