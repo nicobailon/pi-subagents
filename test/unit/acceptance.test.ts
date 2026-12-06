@@ -184,7 +184,8 @@ describe("acceptance gates", () => {
 		assert.match(prompt, /array fields contain strings/);
 		assert.match(prompt, /empty-string entr(?:y|ies).*\[\s*""\s*\]/i);
 		assert.match(prompt, /criteriaSatisfied\[\]\.status.*satisfied, not-satisfied, not-applicable/);
-		assert.match(prompt, /commandsRun\[\]\.result.*passed, failed, not-run/);
+		assert.match(prompt, /`commandsRun\[\]` entry needs a non-empty `command`, a `result` and a non-empty `summary`/);
+		assert.match(prompt, /`result` must be exactly one of: passed, failed, not-run/);
 		assert.match(prompt, /manualNotes.*optional strings.*empty string.*does not satisfy.*manual-notes/);
 		assert.match(prompt, /"reviewFindings": \[\n    "blocker:/);
 	});
