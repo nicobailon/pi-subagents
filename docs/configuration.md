@@ -464,20 +464,22 @@ An explicit `subagent` call value wins over this default. Choose a value at leas
 { "control": { "needsAttentionAfterMs": 120000, "activeNoticeAfterMs": 600000 } }
 ```
 
-Sets when the parent session is told that a child looks stuck or is taking a long time. These notices are only signals: they never stop, pause, or time out a run. Every field is optional.
+Sets when a child is marked as looking stuck (`needs_attention`) or as long-running (`active_long_running`). A mark shows in run status, the async widget, FleetView, and a foreground run's live progress. Marks are only signals: they never stop, pause, or time out a run. Every field is optional.
 
 | Field | Default | What it does |
 |---|---|---|
-| `enabled` | `true` | `false` turns off this tracking and every notice for the run, including the 30-minute check-in described under [`timeoutMs`](#timeoutms). |
-| `needsAttentionAfterMs` | `60000` | A child that has started its first turn, has no tool open, and shows no activity for this long is marked `needs_attention`. The default grows with the child's thinking level (see below). |
-| `activeNoticeAfterMs` | `240000` | Once a child has run this long, the parent gets one `active_long_running` notice for it. A single tool call open this long also gets one `needs_attention` notice per call; `contact_supervisor`, `intercom`, and `subagent` calls are exempt, because they may be waiting on purpose. |
-| `activeNoticeAfterTurns` | off | Also send the `active_long_running` notice once the child has taken this many assistant turns. |
-| `activeNoticeAfterTokens` | off | Also send the `active_long_running` notice once the child has used this many tokens in total. |
+| `enabled` | `true` | `false` turns off these marks and every notice for the run, including the 30-minute check-in described under [`timeoutMs`](#timeoutms). |
+| `needsAttentionAfterMs` | `60000` | A child that has finished its first model response, has no tool open, and shows no activity for this long is marked `needs_attention`. The default grows with the child's thinking level (see below). |
+| `activeNoticeAfterMs` | `240000` | Once a child has run this long, it is marked `active_long_running`. A single tool call open this long marks the child `needs_attention`, once per call; `contact_supervisor`, `intercom`, and `subagent` calls are exempt, because they may be waiting on purpose. |
+| `activeNoticeAfterTurns` | off | Also mark the child `active_long_running` once it has finished this many model responses. |
+| `activeNoticeAfterTokens` | off | Also mark the child `active_long_running` once it has used this many tokens in total. |
 | `failedToolAttemptsBeforeAttention` | `3` | Mark the child `needs_attention` after this many failed file-changing tool calls in a row, such as `edit`, `write`, or a bash command that writes files. A successful file-changing call, or more than five minutes between failures, starts the count again. |
-| `notifyOn` | both events | Which events notify the parent: `active_long_running`, `needs_attention`. `[]` sends none. |
-| `notifyChannels` | `event`, `async`, `intercom` | Where notices go. `event` shows them in the parent session. `intercom` also sends `needs_attention` notices to the supervisor when the [intercom bridge](#intercombridge) is active. `async` records the event in a background run's event log without a notice. `[]` sends nothing. |
+| `notifyOn` | both | Which marks are passed on to `notifyChannels`: `active_long_running`, `needs_attention`. A mark left out still shows in status but sends nothing; without `active_long_running`, the 30-minute check-in is not sent either. `[]` sends none. |
+| `notifyChannels` | `event`, `async`, `intercom` | Where passed-on marks go. `event` posts the parent notices described below. `intercom` also sends `needs_attention` marks to the supervisor when the [intercom bridge](#intercombridge) is active. `async` does nothing on its own: with only `async`, a background run still writes the event to its `events.jsonl`, but no notice is sent. `[]` sends nothing. |
 
-The `active_long_running` notice is sent at most once per child, by whichever of the time, turn, or token thresholds is reached first.
+A child is marked `active_long_running` at most once, by whichever of the time, turn, or token thresholds is reached first.
+
+Only a background run, including a child of a background workflow, posts notices in the parent session, and only for two things: a `needs_attention` mark and the 30-minute check-in. Each notice wakes the parent. An `active_long_running` mark posts nothing. A foreground run posts no notices: its marks show in its live progress and status.
 
 When `needsAttentionAfterMs` is not set anywhere, the 60-second default is multiplied by the child's thinking level: ×2 at `medium`, ×5 at `high`, and ×10 at `xhigh` or `max`, so an `xhigh` child gets 10 minutes. Other levels keep 60 seconds. Setting `needsAttentionAfterMs`, in this file or on a call, turns this scaling off: the value you set applies at every thinking level.
 
