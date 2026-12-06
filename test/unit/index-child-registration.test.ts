@@ -272,7 +272,7 @@ describe("subagent extension child mode", () => {
 			assert.equal(section.lines.length, 3);
 
 			const configuration = await row({ action: "guide", topic: "configuration/mainwindowrenderer" });
-			assert.deepEqual(configuration.lines.slice(0, 2), ["↳ mainWindowRenderer", "   Controls only the main chat subagent call/result renderer."]);
+			assert.deepEqual(configuration.lines.slice(0, 2), ["↳ mainWindowRenderer", "   Controls only the main chat call/result renderer of the subagent tools."]);
 
 			const action = await row({ action: "guide", topic: "schedule" });
 			assert.equal(action.lines[0], "↳ schedule");
