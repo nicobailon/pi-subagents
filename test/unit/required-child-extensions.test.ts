@@ -74,6 +74,11 @@ describe("required child extension host policy", () => {
 		assert.throws(() => resolvePiLaunchToolPlan({ requiredExtensions: [{ id: "required", path: "/tmp/required.mjs" }], capabilityCeiling: { version: 1, denyExtensions: true, sources: ["host-test"] } }), /denies extensions.*requires: required/);
 	});
 
+	it("carries the child's session name to the launch as its tab title", () => {
+		assert.equal(buildInProcessChildLaunch({ ...baseInput("named"), sessionName: "  delegate: fix login retry " }).session.tabTitle, "delegate: fix login retry");
+		assert.equal("tabTitle" in buildInProcessChildLaunch(baseInput("unnamed")).session, false);
+	});
+
 	it("rejects malformed serialized snapshots at the shared launch boundary", () => {
 		assert.throws(() => buildInProcessChildLaunch({ ...baseInput("serialized"), requiredExtensions: [{ id: "unsafe id", path: "/tmp/provider.mjs" }] }), /safe id/);
 		assert.throws(() => buildInProcessChildLaunch({ ...baseInput("serialized"), requiredExtensions: [{ id: "provider", path: "relative.mjs" }] }), /absolute/);
