@@ -1475,7 +1475,7 @@ interface CompactWorkflowLaneCounts {
 	stopped: number;
 }
 
-function compactWorkflowLaneState(items: readonly WorkflowChecklistItem[]): WorkflowChecklistState {
+function compactWorkflowLaneState(items: readonly { state: WorkflowChecklistState }[]): WorkflowChecklistState {
 	let state: WorkflowChecklistState | undefined;
 	for (const item of items) {
 		if (state === undefined || workflowChecklistItemPriority(item.state) < workflowChecklistItemPriority(state)) state = item.state;
@@ -2423,8 +2423,11 @@ function foregroundStyleWidgetStepLines(
 	expanded: boolean,
 	width: number,
 	frame?: number,
-	/** `fullTask`: the widget has exactly one running child, so an expanded row may spend lines on its whole task. */
-	options?: { rowLabel?: string; rowIndent?: string; detailIndent?: string; rowMarker?: string; includeCurrentPath?: boolean; fullTask?: boolean },
+	/**
+	 * `fullTask`: the widget has exactly one running child, so an expanded row may spend lines on its whole task.
+	 * `laneSummary: false`: the caller's row already names the lane, its role and state, so keep only the lane details.
+	 */
+	options?: { rowLabel?: string; rowIndent?: string; detailIndent?: string; rowMarker?: string; includeCurrentPath?: boolean; fullTask?: boolean; laneSummary?: boolean },
 ): string[] {
 	const rowIndent = options?.rowIndent ?? "  ";
 	const detailIndent = options?.detailIndent ?? "    ";
@@ -2442,10 +2445,10 @@ function foregroundStyleWidgetStepLines(
 	const rowMarker = options?.rowMarker ? `${options.rowMarker} ` : "";
 	const lines = [`${rowIndent}${rowMarker}${widgetStepGlyph(step.status, theme, widgetStepRunningSeed(step, index - 1), frame, thinking)} ${themeBold(theme, rowLabel)}${contextModeBadge(theme, step.context)} ${theme.fg("dim", "·")} ${status}${modelDisplay}${stats ? ` ${theme.fg("dim", "·")} ${stats}` : ""}`];
 	const lane = projectAsyncLane(job, step);
-	if (lane) {
+	if (lane && options?.laneSummary === false) {
 		const laneDetails = formatLaneProjectionDetails(lane, theme);
 		if (laneDetails) lines.push(`${detailIndent}${laneDetails}`);
-	}
+	} else if (lane) lines.push(...formatLaneProjectionLines(lane, theme, detailIndent));
 	// Multi-job cards prefix every line with a 4-column tree continuation after this returns.
 	const fullTask = expanded && options?.fullTask && step.status === "running" ? expandedTaskLines(step.description, step.label, width - detailIndent.length - 4) : undefined;
 	const task = fullTask ? undefined : collapseDetails ? stepTaskSummary(step, displayName) : compactTaskText(step.description, step.label);
@@ -2564,7 +2567,7 @@ function foregroundStyleWidgetDetails(job: AsyncJobState, theme: Theme, expanded
 /** `reservedLines` are lines the caller renders after these, such as materialized workflow children. */
 function buildSingleWidgetLines(job: AsyncJobState, theme: Theme, width: number, expanded: boolean, frame?: number, projection = buildWorkflowWidgetProjection(job), reservedLines = 0, fullTask = false): string[] {
 	if (expanded && job.mode === "workflow" && (projection.checklist?.total || projection.children?.length)) {
-		return widgetWorkflowCardLines(job, theme, width, true, frame, projection, widgetLineBudget(true) - reservedLines).map((line) => truncLine(line, width));
+		return widgetWorkflowCardLines(job, theme, width, frame, projection).map((line) => truncLine(line, width));
 	}
 	if ((!expanded || projection.inlineFleetCovered) && job.mode === "workflow") return [compactWorkflowHeaderLine(job, theme, width), ...compactWorkflowWidgetBodyLines(job, theme, frame, projection, widgetLineBudget(expanded) - 1 - reservedLines)].map((line) => truncLine(line, width));
 	const stats = widgetStats(job, theme, projection, !expanded);
@@ -3063,51 +3066,68 @@ function widgetLaneState(state: string | undefined): WorkflowChecklistState {
 	}
 }
 
-interface WorkflowLaneRun {
-	row: CompactWorkflowLaneRow;
-	items: WorkflowChecklistItem[];
+interface WorkflowLaneStage {
+	key: string;
+	state: WorkflowChecklistState;
+	/** The run that owns `step`: the stage's child run when that run is in the widget, else the workflow. */
+	job: AsyncJobState;
+	step?: AsyncJobStep;
 	child?: AsyncJobState;
 }
 
+interface WorkflowLaneRun {
+	row: CompactWorkflowLaneRow;
+	items: WorkflowChecklistItem[];
+	stages: WorkflowLaneStage[];
+}
+
+function widgetChildDurationMs(child: AsyncJobState, now: number): number | undefined {
+	return child.startedAt === undefined ? undefined : Math.max(0, (child.status === "running" ? now : child.updatedAt ?? now) - child.startedAt);
+}
+
+function widgetChildLaneStage(child: AsyncJobState, key: string): WorkflowLaneStage {
+	return { key, state: widgetLaneState(child.status), job: child, step: buildWorkflowWidgetProjection(child).steps[0], child };
+}
+
 function widgetWorkflowLaneRuns(job: AsyncJobState, projection: WorkflowWidgetProjection): WorkflowLaneRun[] {
-	const groups = workflowLaneGroups(job, projection.checklist);
 	const pending = [...(projection.children ?? [])];
-	const runs: WorkflowLaneRun[] = groups.map((group) => {
+	const runs: WorkflowLaneRun[] = workflowLaneGroups(job, projection.checklist).map((group) => {
 		const row = compactWorkflowLaneRow(group.key, group.items, group.lane ?? group.items.find((item) => item.preflight)?.preflight, group.lane ? compactWorkflowFallbackState(job) : "queued");
-		const index = pending.findIndex((child) => child.workflowKey === row.key
+		const children = pending.filter((child) => child.workflowKey === row.key
 			|| child.asyncId === row.key
 			|| (row.label !== undefined && child.description === row.label)
 			|| group.items.some((item) => item.key === child.workflowKey));
-		const child = index >= 0 ? pending.splice(index, 1)[0] : undefined;
-		const state = child ? widgetLaneState(child.status) : row.state;
+		for (const child of children) pending.splice(pending.indexOf(child), 1);
+		// Every stage of the lane stays under its one row, read from its own child run when it has one;
+		// the lane takes the most urgent stage state, so a running stage keeps the lane running.
+		const stages: WorkflowLaneStage[] = group.items.map((item) => {
+			const child = children.find((candidate) => candidate.workflowKey === item.key || candidate.asyncId === item.key);
+			return child
+				? widgetChildLaneStage(child, item.key)
+				: { key: item.key, state: item.state, job, step: projection.steps.find((step) => (step.workflowKey ?? step.runId) === item.key) };
+		});
+		for (const child of children) if (!stages.some((stage) => stage.child === child)) stages.push(widgetChildLaneStage(child, child.workflowKey ?? row.key));
+		const durations = children.map((child) => widgetChildDurationMs(child, projection.now)).filter((value): value is number => value !== undefined);
 		return {
-			row: {
-				...row,
-				state,
-				...(child?.startedAt !== undefined
-					? { durationMs: Math.max(0, (child.status === "running" ? projection.now : child.updatedAt ?? projection.now) - child.startedAt) }
-					: {}),
-			},
+			row: { ...row, ...(stages.length ? { state: compactWorkflowLaneState(stages) } : {}), ...(durations.length ? { durationMs: Math.max(...durations) } : {}) },
 			items: group.items,
-			child,
+			stages,
 		};
 	});
 	for (const child of pending) {
 		const key = child.workflowKey ?? child.asyncId.slice(0, 8);
-		const state = widgetLaneState(child.status);
+		const durationMs = widgetChildDurationMs(child, projection.now);
 		runs.push({
 			row: {
 				key,
-				state,
+				state: widgetLaneState(child.status),
 				...(child.agents?.[0] !== undefined ? { agent: child.agents[0] } : {}),
 				...(child.description !== undefined ? { label: compactTaskText(child.description) ?? child.description } : {}),
 				...(child.toolCount !== undefined ? { toolUses: child.toolCount } : {}),
-				...(child.startedAt !== undefined
-					? { durationMs: Math.max(0, (child.status === "running" ? projection.now : child.updatedAt ?? projection.now) - child.startedAt) }
-					: {}),
+				...(durationMs !== undefined ? { durationMs } : {}),
 			},
 			items: [],
-			child,
+			stages: [widgetChildLaneStage(child, key)],
 		});
 	}
 	return runs;
@@ -3116,7 +3136,7 @@ function widgetWorkflowLaneRuns(job: AsyncJobState, projection: WorkflowWidgetPr
 /** One expanded lane: key, live state, what it is for, how long it took. */
 function widgetWorkflowLaneRow(run: WorkflowLaneRun, theme: Theme, frame: number | undefined, marker: string, width: number): string {
 	const row = run.row;
-	const child = run.child;
+	const child = run.stages.find((stage) => stage.child)?.child;
 	const name = row.agent ?? (child && child.mode !== "parallel" && child.mode !== "chain" ? widgetJobName(child) : undefined) ?? child?.agents?.join(", ") ?? row.label ?? row.key;
 	const context = contextModeBadge(theme, run.items[0]?.context);
 	const stats = [
@@ -3128,15 +3148,21 @@ function widgetWorkflowLaneRow(run: WorkflowLaneRun, theme: Theme, frame: number
 	return truncLine(`  ${marker} ${theme.bold(row.key)} ${workflowChecklistGlyph({ state: row.state, durationMs: row.durationMs, toolCount: row.toolUses, thinking: row.thinking }, theme, frame)} ${themeBold(theme, name)}${context}${state ? ` ${theme.fg("dim", `· ${state}`)}` : ""}${stats ? ` ${theme.fg("dim", `· ${stats}`)}` : ""}${intent ? ` ${theme.fg("dim", `· ${intent}`)}` : ""}`, width);
 }
 
-/** Expanded-only evidence for a lane: its task, why it failed, and what its live child is doing. */
-function widgetLaneEvidenceLines(job: AsyncJobState, run: WorkflowLaneRun, theme: Theme, width: number, frame: number | undefined, fullTask: boolean): string[] {
-	const step = run.child
-		? buildWorkflowWidgetProjection(run.child).steps[0]
-		: job.steps?.find((candidate) => candidate.workflowKey === run.row.key || candidate.runId === run.row.key);
+/** Expanded nested runs of `job` that none of `steps` owns: the step rows already show their own. */
+function widgetUnattachedNestedLines(job: AsyncJobState, steps: readonly AsyncJobStep[], theme: Theme, width: number, indent: string): string[] {
+	const attached = new Set(steps.flatMap((step) => step.children?.map((child) => child.id) ?? []));
+	const unattached = job.nestedChildren?.filter((child) => !attached.has(child.id));
+	return formatNestedWidgetLines(unattached, theme, width, true, job.updatedAt, 12).map((line) => `${indent}${line}`);
+}
+
+/** Expanded-only evidence for each unfinished stage of a lane: what it spent, its task, why it failed, what it is doing now. */
+function widgetLaneEvidenceLines(run: WorkflowLaneRun, theme: Theme, width: number, frame: number | undefined, fullTask: boolean): string[] {
 	const lines: string[] = [];
-	if (step) {
+	for (const stage of run.stages) {
+		if (stage.state === "complete") continue;
+		const { step, child } = stage;
 		// The lane row already shows how long it took; this line carries what it spent.
-		const stats = statJoin(theme, [
+		const stats = step ? statJoin(theme, [
 			...(step.turnCount !== undefined ? [`${step.turnCount} turns`] : []),
 			...(step.toolCount !== undefined ? [formatToolUseStat(step.toolCount)] : []),
 			...(step.tokens
@@ -3144,94 +3170,63 @@ function widgetLaneEvidenceLines(job: AsyncJobState, run: WorkflowLaneRun, theme
 					? formatContextUsage(step.tokens, step.contextLimit) ?? formatTokenUsage(step.tokens, "token")
 					: step.tokens.total ? formatTokenUsage(step.tokens, "token") : undefined].filter((value): value is string => Boolean(value))
 				: []),
-		]);
-		if (stats) lines.push(`    ${stats}`);
-		const lane = projectAsyncLane(job, step);
-		const laneDetails = lane ? formatLaneProjectionDetails(lane, theme) : undefined;
-		if (laneDetails) lines.push(`    ${laneDetails}`);
-		const task = compactTaskText(step.description, step.label);
-		if (fullTask && step.status === "running") {
-			for (const line of expandedTaskLines(step.description, step.label, Math.max(20, width - 10)) ?? []) lines.push(`    ${theme.fg("dim", line)}`);
-		} else if (task) {
-			lines.push(`    ${theme.fg("dim", `task: ${task}`)}`);
-		}
-	}
-	const errors = [...new Set(run.items.map((item) => item.error?.trim()).filter((error): error is string => Boolean(error)))];
-	for (const error of errors) lines.push(`    ${theme.fg("error", `error: ${oneLine(error)}`)}`);
-	const child = run.child;
-	if (child && child.status === "running") {
-		const projection = buildWorkflowWidgetProjection(child);
-		const childStep = projection.steps[0];
-		// The stats line above already counts turns and tools: the activity line is the current tool.
-		const activity = (childStep ? formatCurrentToolLine(childStep, width - 8, true, projection.now) : undefined) ?? buildLiveStatusLine(child, projection.now);
-		if (activity) lines.push(`    ${theme.fg("dim", `⎿  ${activity}`)}`);
-		for (const tool of childStep?.recentTools?.slice(-2) ?? []) {
-			const argsPreview = renderToolArgsPreview(tool.args, Math.max(40, width - 28), true);
-			lines.push(`    ${theme.fg("dim", `${tool.tool}${argsPreview ? `: ${argsPreview}` : ""}`)}`);
-		}
-		for (const line of compactRecentOutputLines(childStep?.recentOutput).slice(-2)) lines.push(`    ${theme.fg("dim", line)}`);
-		// A materialized child that runs several agents keeps its per-agent rows here.
-		for (const line of widgetParallelAgentDetails(child, theme, true, width, frame, fullTask)) lines.push(`    ${line.trimStart()}`);
-	}
-	const outputStep = step ?? (run.child ? buildWorkflowWidgetProjection(run.child).steps[0] : undefined);
-	if (outputStep) {
-		const output = widgetOutputPath(run.child ?? job, outputStep);
-		if (output) lines.push(`    ${theme.fg("dim", `output: ${shortenPath(output)}`)}`);
+		]) : "";
+		// A lane with several stages names the stage each block belongs to; a lane with one stage is its own row.
+		if (run.stages.length > 1) {
+			const facts = [step?.agent, stage.state === "running" ? "active" : stage.state].filter((value): value is string => Boolean(value)).join(" · ");
+			lines.push(`    ${workflowChecklistGlyph({ state: stage.state }, theme, frame)} ${themeBold(theme, stage.key)} ${theme.fg("dim", `· ${facts}`)}${stats ? ` ${theme.fg("dim", "·")} ${stats}` : ""}`);
+		} else if (stats) lines.push(`    ${stats}`);
+		const agentRows = child?.mode === "parallel" || child?.mode === "chain";
+		// A child that runs several agents keeps its per-agent rows; one step keeps the step evidence the old card showed.
+		if (agentRows) for (const line of widgetParallelAgentDetails(child, theme, true, width, frame, fullTask)) lines.push(`    ${line.trimStart()}`);
+		else if (step) lines.push(...foregroundStyleWidgetStepLines(stage.job, theme, step, "Step", 1, 1, true, width, frame, { detailIndent: "    ", fullTask, laneSummary: false }).slice(1));
+		const shownError = !agentRows ? step?.error?.trim() || step?.execution?.error?.trim() : undefined;
+		const itemError = run.items.find((item) => item.key === stage.key)?.error?.trim();
+		if (itemError && !shownError) lines.push(`    ${theme.fg("error", `error: ${oneLine(itemError)}`)}`);
+		if (child) lines.push(...widgetUnattachedNestedLines(child, child.steps ?? [], theme, width, "    "));
 	}
 	return lines;
 }
 
-/** The one workflow card: header, one stats line, then one row per lane. */
-function widgetWorkflowCardLines(job: AsyncJobState, theme: Theme, width: number, expanded: boolean, frame: number | undefined, projection: WorkflowWidgetProjection, lineBudget?: number): string[] {
+/** The one expanded workflow card: header, one stats line, then one row per lane. */
+function widgetWorkflowCardLines(job: AsyncJobState, theme: Theme, width: number, frame: number | undefined, projection: WorkflowWidgetProjection): string[] {
 	const runs = widgetWorkflowLaneRuns(job, projection);
 	const rows = runs.map((run) => run.row);
 	const lines = [compactWorkflowHeaderLine(job, theme, width), `  ${compactWorkflowStats(job, rows, theme, projection)}`];
 	if (projection.inlineFleetCovered) return [...lines, `  ${theme.fg("dim", "Workflow children shown in Fleet roster")}`];
 
-	const bottleneck = expanded ? undefined : compactWorkflowBottleneck(rows, job);
-	const hint = !expanded && (job.status === "running" || rows.some((row) => row.state === "running"));
-	const stage = expanded && projection.stageProgress
+	const stage = projection.stageProgress
 		? [`  ${theme.fg("dim", `Stage ${projection.stageProgress.current !== undefined ? projection.stageProgress.current + 1 : "-"}/${projection.stageProgress.total}`)}`]
 		: [];
-	const fixed = expanded ? [...workflowPreflightLines(job), ...stage] : [];
-	// Host nodes keep their provider/verdict detail; the lane row only carries their state.
-	const hostLines = expanded ? hostStepWidgetLines(job, theme, "  ") : [];
-	const reserved = fixed.length + hostLines.length + (bottleneck ? 1 : 0) + (hint ? 1 : 0);
-	const cap = lineBudget === undefined
-		? Math.max(1, (expanded ? widgetLineBudget(true) : collapsedWidgetLineBudget(currentTerminalRows())) - lines.length - reserved)
-		: Math.max(1, lineBudget - lines.length - reserved);
-
-	const ordered = expanded ? [...runs].sort((left, right) => workflowChecklistItemPriority(left.row.state) - workflowChecklistItemPriority(right.row.state)) : runs;
-	const fullTask = expanded && ordered.filter((run) => run.row.state === "running").length === 1;
-	const entries = ordered.map((run, index) => {
-		const marker = index === ordered.length - 1 ? "└─" : "├─";
-		const entryLines = [
-			expanded ? widgetWorkflowLaneRow(run, theme, frame, marker, width) : compactWorkflowLaneLine(run.row, theme, "  ", frame),
+	const ordered = [...runs].sort((left, right) => workflowChecklistItemPriority(left.row.state) - workflowChecklistItemPriority(right.row.state));
+	const fullTask = ordered.filter((run) => run.row.state === "running").length === 1;
+	const entries = ordered.map((run, index) => ({
+		state: run.row.state,
+		lines: [
+			widgetWorkflowLaneRow(run, theme, frame, index === ordered.length - 1 ? "└─" : "├─", width),
 			// Finished lanes are history: their row is enough, evidence is for what is still moving or blocked.
-			...(expanded && run.row.state !== "complete" ? widgetLaneEvidenceLines(job, run, theme, width, frame, fullTask) : []),
-		];
-		return { state: run.row.state, lines: entryLines, dropped: false };
-	});
-	// Finished lanes are history: keep the newest few the expanded card always kept, fold the rest.
+			...(run.row.state !== "complete" ? widgetLaneEvidenceLines(run, theme, width, frame, fullTask) : []),
+		],
+		dropped: false,
+	}));
+	// Keep the newest few finished lanes the expanded card always kept, fold the rest.
 	const finished = entries.filter((entry) => entry.state === "complete");
-	const keepDone = expanded ? EXPANDED_WIDGET_DONE_ITEMS : Math.max(0, cap - entries.filter((entry) => entry.state !== "complete").length);
-	for (const entry of finished.slice(0, Math.max(0, finished.length - keepDone))) entry.dropped = true;
+	for (const entry of finished.slice(0, Math.max(0, finished.length - EXPANDED_WIDGET_DONE_ITEMS))) entry.dropped = true;
 	const foldCount = entries.filter((entry) => entry.dropped).length;
-	let laneLines: string[] = [];
-	if (foldCount > 0) laneLines.push(`  ${theme.fg("dim", `… ${entries.filter((entry) => entry.dropped).length} earlier done`)}`);
-	for (const entry of entries) {
-		if (entry.dropped) continue;
-		laneLines.push(...entry.lines);
-	}
-	if (laneLines.length === 0 && rows.length === 0) laneLines = [`  ${theme.fg("dim", "◦ waiting for workflow lanes")}`];
+	const laneLines = foldCount > 0 ? [`  ${theme.fg("dim", `… ${foldCount} earlier done`)}`] : [];
+	for (const entry of entries) if (!entry.dropped) laneLines.push(...entry.lines);
+	if (rows.length === 0) laneLines.push(`  ${theme.fg("dim", "◦ waiting for workflow lanes")}`);
+	// A step with a child run in the widget shows that child's step, so nested runs recorded on the workflow's step render here.
+	const workflowSteps = projection.steps.filter((step) => !projection.materializedKeys?.has(step.workflowKey ?? "") && !projection.materializedKeys?.has(step.runId ?? ""));
 
 	return [
 		...lines,
-		...fixed,
+		...workflowPreflightLines(job),
+		...stage,
 		...laneLines,
-		...hostLines,
-		...(bottleneck ? [`  ${theme.fg(bottleneck.tone, `bottleneck · ${bottleneck.text}`)}`] : []),
-		...(hint ? [`  ${theme.fg("accent", workflowDetailHintText())}`] : []),
+		// Host nodes keep their provider/verdict detail; the lane row only carries their state.
+		...hostStepWidgetLines(job, theme, "  "),
+		...widgetUnattachedNestedLines(job, workflowSteps, theme, width, "  "),
 	];
 }
 
@@ -3394,7 +3389,7 @@ function buildWidgetLinesWithProjection(jobs: AsyncJobState[], theme: Theme, wid
 	const appendJob = (job: AsyncJobState): void => {
 		const projection = projectionFor(job);
 		if (expanded && job.mode === "workflow" && (projection.checklist?.total || projection.children?.length)) {
-			items.push(widgetWorkflowCardLines(job, theme, width, true, frame, projection, widgetLineBudget(true)));
+			items.push(widgetWorkflowCardLines(job, theme, width, frame, projection));
 			return;
 		}
 		const compactWorkflow = (!expanded || projection.inlineFleetCovered) && job.mode === "workflow";

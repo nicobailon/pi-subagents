@@ -343,14 +343,11 @@ describe("subagent async widget rendering", () => {
 			chips: ["fresh"],
 		});
 		const text = buildWidgetLines([job], theme, 180).join("\n");
-		assert.match(text, /Review #1610 — Inspect the current status surface \(reviewer\) \[fresh\] · running/);
+		assert.match(text, /Review #1610 — Inspect the current status surface · role:reviewer · running/);
 		assert.match(text, /phase:fresh-review · gate:review required · next:review output · out:review\.md · ref:review · \[fresh\]/);
 		assert.match(text, /Fix candidate/);
-		assert.match(text, /Fix candidate \(writer\) · pending/);
+		assert.match(text, /Fix candidate · role:writer · pending/);
 		assert.match(text, /phase:implementation · next:await launch · out:fix\.md/);
-		// The step row carries the agent and state; the lane projection must not repeat them.
-		assert.doesNotMatch(text, /· role:reviewer · running/);
-		assert.doesNotMatch(text, /· role:writer · pending/);
 		assert.doesNotMatch(text, /lane:/);
 	});
 
@@ -1411,6 +1408,101 @@ describe("subagent async widget rendering", () => {
 		assert.match(text, /⎿ {2}edit: src\/app\.ts/, text);
 		assert.match(text, /error: review rejected the diff/, "the failed lane keeps its diagnostic");
 		assert.doesNotMatch(text, /output:.*child-fix.*output-0\.log[\s\S]*child-fix/, "one output line for the lane");
+	});
+
+	it("keeps a lane with several stages on one row, with the state of its unfinished stage", () => {
+		const parent = {
+			asyncId: "wf-multi", asyncDir: "/tmp/wf-multi", mode: "workflow", status: "running", description: "multi-stage", startedAt: 1_000, updatedAt: 200_000,
+			preflight: { version: 1, coverage: "full", lanes: [{ key: "alpha", mode: "mutation", decision: "alpha" }, { key: "beta", mode: "mutation", decision: "beta" }] },
+			steps: [
+				{ index: 0, workflowKey: "alpha.writer", agent: "worker", label: "alpha writer", status: "complete", runId: "run-aw", durationMs: 10_000 },
+				{ index: 1, workflowKey: "alpha.challenge", agent: "reviewer", label: "alpha challenge", status: "running", runId: "run-ac" },
+				{ index: 2, workflowKey: "beta.writer", agent: "worker", label: "beta writer", status: "running", runId: "run-bw" },
+			],
+		};
+		const child = (asyncId: string, workflowKey: string, status: string, agent: string) => ({
+			asyncId, asyncDir: `/tmp/${asyncId}`, parentWorkflowRunId: "wf-multi", workflowKey, mode: "single", agents: [agent], status, startedAt: 100_000, updatedAt: 150_000,
+			steps: [{ index: 0, agent, label: workflowKey, status: status === "complete" ? "complete" : "running", turnCount: 3, toolCount: 4 }],
+		});
+		const text = buildWidgetLines([parent, child("run-aw", "alpha.writer", "complete", "worker"), child("run-ac", "alpha.challenge", "running", "reviewer"), child("run-bw", "beta.writer", "running", "worker")], theme, 160, true).join("\n");
+
+		for (const key of ["alpha", "beta"]) {
+			assert.equal((text.match(new RegExp(`^\\s*[├└]─ ${key} `, "gm")) ?? []).length, 1, `one row for ${key}:\n${text}`);
+		}
+		assert.doesNotMatch(text, /[├└]─ alpha\.\w+ /, `a stage of lane alpha must not get its own row:\n${text}`);
+		assert.match(text, new RegExp(`[├└]─ alpha ${runningGlyphPattern} worker, reviewer · active`), `lane alpha is still running:\n${text}`);
+		assert.match(text, /alpha\.challenge · reviewer · active/, `the running stage is named under its lane:\n${text}`);
+	});
+
+	it("keeps the current tool and recent output of a running lane that has no child run of its own", () => {
+		const workflow = {
+			asyncId: "wf-act", asyncDir: "/tmp/wf-act", mode: "workflow", status: "running", description: "activity", startedAt: 1_000, updatedAt: 100_000,
+			steps: [
+				{ index: 0, workflowKey: "impl", agent: "worker", label: "impl", status: "running", turnCount: 5, toolCount: 9, currentTool: "bash", currentToolArgs: "npm run build", currentToolStartedAt: 97_000, recentOutput: ["compiling 42 files"] },
+				{ index: 1, workflowKey: "rev", agent: "reviewer", label: "rev", status: "complete", durationMs: 1_000 },
+			],
+		};
+		const text = buildWidgetLines([workflow], theme, 160, true).join("\n");
+		assert.equal((text.match(/^\s*[├└]─ impl /gm) ?? []).length, 1, text);
+		assert.match(text, /⎿ {2}bash: npm run build/, `the current tool stays visible:\n${text}`);
+		assert.match(text, /compiling 42 files/, `the recent output stays visible:\n${text}`);
+	});
+
+	it("keeps nested subagent rows under the lane, with or without a child run", () => {
+		const nested = (id: string, parent: string, agent: string) => [{ id, parentRunId: parent, parentStepIndex: 0, depth: 1, path: [{ runId: parent, stepIndex: 0 }], state: "running", agent, lastUpdate: 90_000 }];
+		const inStep = {
+			asyncId: "wf-n2", asyncDir: "/tmp/wf-n2", mode: "workflow", status: "running", description: "nested in step", startedAt: 1_000, updatedAt: 100_000,
+			steps: [
+				{ index: 0, workflowKey: "impl", agent: "worker", label: "impl", description: "implement it", status: "running", children: nested("nested-a", "wf-n2", "step-scout") },
+				{ index: 1, workflowKey: "rev", agent: "reviewer", label: "rev", status: "pending" },
+			],
+			nestedChildren: nested("nested-w", "wf-n2", "workflow-scout"),
+		};
+		const stepText = buildWidgetLines([inStep], theme, 160, true).join("\n");
+		assert.match(stepText, /↳ .*step-scout · running/, `nested run of a workflow step:\n${stepText}`);
+		assert.match(stepText, /↳ .*workflow-scout · running/, `nested run of the workflow itself:\n${stepText}`);
+
+		const parent = {
+			asyncId: "wf-m2", asyncDir: "/tmp/wf-m2", mode: "workflow", status: "running", description: "nested under child", startedAt: 1_000, updatedAt: 100_000,
+			steps: [{ index: 0, workflowKey: "impl", agent: "worker", label: "impl", status: "running", runId: "run-impl2" }],
+		};
+		const child = {
+			asyncId: "run-impl2", asyncDir: "/tmp/run-impl2", parentWorkflowRunId: "wf-m2", workflowKey: "impl", mode: "single", agents: ["worker"], status: "running", startedAt: 10_000, updatedAt: 100_000,
+			steps: [{ index: 0, agent: "worker", label: "impl", description: "implement it", status: "running", turnCount: 2, toolCount: 3, children: nested("nested-b", "run-impl2", "child-step-scout") }],
+			nestedChildren: nested("nested-c", "run-impl2", "child-run-scout"),
+		};
+		const childText = buildWidgetLines([parent, child], theme, 160, true).join("\n");
+		assert.match(childText, /↳ .*child-step-scout · running/, `nested run of the lane's child step:\n${childText}`);
+		assert.match(childText, /↳ .*child-run-scout · running/, `nested run of the lane's child run:\n${childText}`);
+	});
+
+	it("prints a lane's task once and refers to the lane, not the workflow, when its child is live", () => {
+		const parent = {
+			asyncId: "92082ae8-wf", asyncDir: "/tmp/wf1", mode: "workflow", status: "running", description: "five lanes", startedAt: 1_000, updatedAt: 600_000,
+			steps: [
+				{ index: 0, workflowKey: "task-1", agent: "researcher", label: "lane a", description: "lane a work", status: "complete", durationMs: 60_000 },
+				{ index: 1, workflowKey: "task-2", agent: "worker", label: "lane b", description: "lane b work", status: "running", runId: "child-b" },
+			],
+		};
+		const child = {
+			asyncId: "child-b", asyncDir: "/tmp/child-b", parentWorkflowRunId: "92082ae8-wf", workflowKey: "task-2", mode: "single", agents: ["worker"], status: "running", startedAt: 300_000, updatedAt: 600_000, turnCount: 30, toolCount: 40,
+			steps: [{ index: 0, agent: "worker", label: "lane b", description: "lane b work", status: "running", currentTool: "bash", currentToolArgs: "npm test", currentToolStartedAt: 595_000, turnCount: 30, toolCount: 40 }],
+		};
+		const text = buildWidgetLines([parent, child], theme, 160, true).join("\n");
+		assert.equal((text.match(/task: lane b/g) ?? []).length, 1, `one task line for the lane:\n${text}`);
+		assert.match(text, /ref:task-2/, text);
+		assert.doesNotMatch(text, /ref:92082ae8/, text);
+	});
+
+	it("keeps the lane line under a single agent's step row, folded and expanded", () => {
+		const single = {
+			asyncId: "single-1", asyncDir: "/tmp/single-1", mode: "single", agents: ["worker"], status: "running", startedAt: 1_000, updatedAt: 60_000,
+			steps: [{ index: 0, agent: "worker", label: "Fix it", description: "Fix the bug in render", status: "running", turnCount: 4, toolCount: 7, currentTool: "bash", currentToolArgs: "npm test", currentToolStartedAt: 58_000 }],
+		};
+		for (const expanded of [false, true]) {
+			const text = buildWidgetLines([single], theme, 160, expanded).join("\n");
+			assert.match(text, /Fix it — Fix the bug in render · role:worker · running/, `${expanded ? "expanded" : "folded"}:\n${text}`);
+		}
 	});
 
 	it("folds the oldest done lanes so the active and newest lanes stay visible (#3118)", () => {
