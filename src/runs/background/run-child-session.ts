@@ -742,9 +742,12 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 					}
 					return queued;
 				});
-				if (interrupted || timedOut || stopped) abortChild();
-				messageBaseline = created.messages.length;
-				await created.prompt(input.prompt);
+				if (interrupted || timedOut || stopped) {
+					abortChild();
+				} else {
+					messageBaseline = created.messages.length;
+					await created.prompt(input.prompt);
+				}
 				// A structured child that finished normally without calling structured_output gets one more turn (#2997).
 				if (input.launch.session.runtime.structuredOutput
 					&& !structuredOutputToolInvoked
