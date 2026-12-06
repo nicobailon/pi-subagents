@@ -298,7 +298,9 @@ When more than one is set, Herdr wins, then Herdr Core, then Rex: a Herdr pane o
 
 The parent drives the child through the same bridge as a Herdr-placed Pi: prompt, steer, follow-up, abort, `contact_supervisor`, and results. The child Pi loads pi-subagents from its own extensions, so it must be installed at the same version. `cwd` is a directory on this machine; a relative path joins the launch directory. In Herdr, the tab opens in the `pi-subagents-…` workspace pi-subagents made for that directory if there is one, else in the one workspace with a pane in that directory, else in a new no-focus `pi-subagents-…` workspace. In Rex, pi-subagents finds `rex` in `$REX_BIN_DIR`, then on `PATH`, then in the Rex server app; in Herdr, it runs `herdr` from `$HERDR_BIN` or `PATH`; in Herdr Core, it runs `hc` from `PATH`. Rex and Herdr Core start the child with the same Pi command pi-subagents spawns elsewhere, which `PI_SUBAGENT_PI_BINARY` overrides.
 
-In Herdr and Rex, a finished child keeps its tab open, with the idle Pi, until you close it; an aborted or stopped child's tab is closed. A Herdr Core child has no tab, so its Pi is ended when the run is disposed, finished or not; its finished terminal record stays readable with `hc get`/`hc read` until Herdr Core removes it. Limits, the same in all three: native Pi only (Claude Code, Codex, Cursor, and generic `external-cli` agents are rejected), fresh context only, and the same restrictions as a Herdr-placed Pi (no local extension paths, process environment, nested delegation, permission rules, tool budgets, `outputSchema`, or Fast).
+A finished child's pane stays open so you can read it. `subagent({ action: "dismiss", id })` closes it once its work is accepted; the run and its transcript are kept. Because a child on this machine saves its transcript to the run's session file, `subagent({ action: "resume", id, message, options: { machine: "local" } })` continues it later in a new pane with its full context (without `machine`, the resumed child runs in the background). A pane still open when you resume is closed first, so two Pis never write one transcript. Children placed on another machine cannot be resumed.
+
+In Herdr and Rex, a finished child keeps its tab open, with the idle Pi, until you close it; an aborted or stopped child's tab is closed. A Herdr Core child has no tab, so its Pi is ended when the run is disposed, finished or not; its finished terminal record stays readable with `hc get`/`hc read` until Herdr Core removes it. Limits, the same in all three: native Pi only (Claude Code, Codex, Cursor, and generic `external-cli` agents are rejected), fresh context only at launch (no fork; a resume, above, continues the child from its own saved session), and the same restrictions as a Herdr-placed Pi (no local extension paths, process environment, nested delegation, permission rules, tool budgets, `outputSchema`, or Fast).
 
 A `local` child edits this machine's disk, so in all three it gets the same local cwd check, Git evidence and output-file handling as a child without `machine`.
 
@@ -323,6 +325,26 @@ Only user settings may name a Rex host: a `rex` entry in a project's `.pi/settin
 Programs in a Rex tab run under the Rex app's macOS privacy permissions. If Pi on that Mac reads files in Desktop, Documents, or Downloads (for example a package path in its settings), allow Rex there first: open a Rex tab on that Mac, run `ls ~/Documents`, and accept the prompt. Until then Pi waits on the prompt and the launch times out.
 
 To watch the tab, open the `subagents` session in Rex on that Mac. To watch it from this Mac, add that Mac's Rex server to your hosts here once (`rex hosts add workmac <endpoint>`; after `rex server tailscale on` there, `rex whoami` on that Mac shows its Tailscale address). Tab lifecycle and limits are the same as for `machine: "local"`.
+
+## Running a Pi child on another Herdr Core machine
+
+When this Pi runs in a Herdr Core terminal, `machine` can name another machine your core lists in `hc machine ls` (its name or its id). Give its repo root as for a Herdr saved machine or a Rex host:
+
+```json
+{
+  "subagents": {
+    "machines": {
+      "w1": { "cwd": "~/dev/app" }
+    }
+  }
+}
+```
+
+`machine: "w1"` then runs a native Pi child as a headless Herdr Core terminal on that machine, at an address like `w1/t7`, parented to this Pi's terminal, so the Herdr app shows it in its agent tree. pi-subagents asks this Pi's own core to start it (`terminal.run` with `on: "w1"`), so that machine needs neither Rex nor Herdr. The machine must be `connected` and reached directly: one reached through another machine (`via`) or a temporary one is refused. The bridge socket comes back through an SSH forward to the machine's `target` from `hc machine ls`, so SSH must work without a prompt (`ssh <target>` once to accept the host key).
+
+A name means the same machine whatever `hc` does at that moment. A name with a `rex` entry in your user settings stays a Rex host. A name the Herdr catalog lists (`herdr machine list`) stays that Herdr saved machine and never asks `hc`, even when `hc machine ls` lists the same name; Herdr not being installed counts as no saved machines, and any other Herdr failure fails the launch. Only a name neither of those knows is looked up with `hc machine ls`. When that lookup fails, the launch fails and says the lookup failed; it never picks another machine. In a Herdr pane the Herdr catalog decides, as for `local`.
+
+`cwd` works as for a Rex host: a relative step `cwd` joins the root, and an absolute or `~` path is used as given. The other machine needs Pi on its login shell's `PATH` and pi-subagents installed at the same version. Nothing local is copied: the child uses that machine's own credentials, agents and settings, and starts with the Herdr Core server's environment there. The child edits that machine's disk, so its changed files come from that machine's Git state. Lifecycle and limits are the same as for a Herdr Core `machine: "local"` child.
 
 ## Sandboxing background children with a launcher
 

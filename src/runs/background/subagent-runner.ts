@@ -1134,6 +1134,7 @@ export async function runSingleStepInner(
 			sessionDir,
 			model: candidate,
 			sessionName: childSessionName,
+			retryOfOwnSession: attemptIndex > 0,
 			structuredOutput: effectiveStructuredOutput,
 			childWatchdog,
 			watchdogStatus: (event) => watchdogSink?.(event),

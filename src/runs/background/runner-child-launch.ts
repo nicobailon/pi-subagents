@@ -26,6 +26,8 @@ export function buildRunnerChildLaunch(step: RunnerSubagentStep, ctx: RunnerChil
 	sessionEnabled: boolean;
 	sessionDir?: string;
 	sessionName?: string;
+	/** A retry that resumes the child's session from the failed attempt. */
+	retryOfOwnSession?: boolean;
 	structuredOutput?: BuildInProcessChildLaunchInput["structuredOutput"];
 	childWatchdog?: BuildInProcessChildLaunchInput["childWatchdog"];
 	watchdogStatus: NonNullable<BuildInProcessChildLaunchInput["watchdogStatus"]>;
@@ -45,6 +47,7 @@ export function buildRunnerChildLaunch(step: RunnerSubagentStep, ctx: RunnerChil
 		sessionEnabled: attempt.sessionEnabled,
 		sessionDir: attempt.sessionDir,
 		sessionFile: step.sessionFile,
+		...(step.restoresOwnSession || attempt.retryOfOwnSession ? { restoresOwnSession: true } : {}),
 		model: attempt.model,
 		inheritProjectContext: step.inheritProjectContext,
 		inheritGlobalContext: step.inheritGlobalContext,

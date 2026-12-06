@@ -22,8 +22,8 @@ const bridgeManifestPid = Compile(Type.Object({ pid: Type.Integer() }));
 
 /** Rex runtime directories go under /tmp: the bridge socket path inside a macOS TMPDIR exceeds the unix socket path limit. */
 function rexAccess(): PlacementMachineAccess { return localMachineAccess({ env: { ...rexCommandEnv(), TMPDIR: "/tmp" } }); }
-/** The same /tmp rule on the remote, whatever TMPDIR its SSH session has. */
-function rexSshAccess(machine: RexSshMachineReference, access: PlacementMachineAccess = sshMachineAccess(machine)): PlacementMachineAccess { return { ...access, shellCommand: (script, args) => access.shellCommand(`TMPDIR=/tmp; export TMPDIR; ${script}`, args) }; }
+/** The same /tmp rule on the remote, whatever TMPDIR its SSH session has. Herdr Core remote machines use it too. */
+export function rexSshAccess(machine: Pick<RexSshMachineReference, "target">, access: PlacementMachineAccess = sshMachineAccess(machine)): PlacementMachineAccess { return { ...access, shellCommand: (script, args) => access.shellCommand(`TMPDIR=/tmp; export TMPDIR; ${script}`, args) }; }
 
 interface RexEndpoint { access: PlacementMachineAccess; bin: string; session: string; server?: string }
 export interface RexConnection extends RexEndpoint, PlacementSockets {}
@@ -61,7 +61,7 @@ async function resolveRemoteRexBinary(access: PlacementMachineAccess, machine: R
 }
 
 /** The pane's cwd as the remote Pi will report it: `~` expanded and symlinks resolved. Rex does not expand `~` itself. */
-async function resolveRemoteCwd(access: PlacementMachineAccess, machine: RexSshMachineReference): Promise<string> {
+export async function resolveRemoteCwd(access: PlacementMachineAccess, machine: Pick<RexSshMachineReference, "id" | "cwd">): Promise<string> {
 	const script = `case "$1" in "~") d=$HOME;; "~/"*) d=$HOME/\${1#"~/"};; *) d=$1;; esac; cd -P -- "$d" 2>/dev/null && pwd -P`;
 	const resolved = await access.runAsync(access.shellCommand(script, [machine.cwd]), { timeout: REX_CALL_TIMEOUT_MS, maxBuffer: 64 * 1024 });
 	if (resolved.error) throw new Error(`Could not check ${machine.cwd} on ${machine.id}: ${resolved.error.message}`, { cause: resolved.error });
@@ -71,7 +71,7 @@ async function resolveRemoteCwd(access: PlacementMachineAccess, machine: RexSshM
 }
 
 /** The remote Pi as a Rex tab's login environment finds it. */
-async function resolveRemotePi(access: PlacementMachineAccess, machine: RexSshMachineReference): Promise<string> {
+export async function resolveRemotePi(access: PlacementMachineAccess, machine: Pick<RexSshMachineReference, "id">): Promise<string> {
 	const found = await access.runAsync(access.shellCommand(`exec "\${SHELL:-/bin/sh}" -lc 'command -v pi'`), { timeout: REX_CALL_TIMEOUT_MS, maxBuffer: 64 * 1024 });
 	if (found.error) throw new Error(`Could not look for Pi on ${machine.id}: ${found.error.message}`, { cause: found.error });
 	const pi = found.stdout.trim().split("\n").at(-1)?.trim() ?? "";
@@ -249,6 +249,15 @@ export const rexPaneHost = {
 	reconcile: reconcileRexPlacedRun,
 	closeOwnedPane: closeOwnedRexPane,
 } satisfies PlacementPaneHost<RexConnection, RexPaneCandidate>;
+
+/**
+ * The Rex host for a pane a placed run recorded, connecting the way its owner did: a Rex machine on this host carries its
+ * session in the machine reference, and a Rex SSH machine reconnects only to the session recorded at launch (the record's
+ * `identity.session`). A record without one fails closed in connectRex; nothing picks a session by label after launch.
+ */
+export function recordedRexPaneHost(session: string | null | undefined, options: { sshAccess?: PlacementMachineAccess } = {}): PlacementPaneHost<RexConnection, RexPaneCandidate> {
+	return { ...rexPaneHost, connect: (target: PlacementMachineReference) => { const rex = asRexMachine(target); return isRexLocalMachine(rex) ? connectRex(rex) : connectRex(rex, { access: rexSshAccess(rex, options.sshAccess), ...(session ? { session } : {}) }); } };
+}
 
 export class RexPlacedRunOwner extends PlacedRunOwner<RexConnection, RexMachineReference> {
 	private constructor(machine: RexMachineReference, runId: string, runtimeDir: string, connection: RexConnection, access: PlacementMachineAccess, host: PlacementPaneHost<RexConnection, RexPaneCandidate>) { super(machine, runId, runtimeDir, connection, host, access); }
