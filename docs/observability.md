@@ -353,6 +353,6 @@ Intercom delivery events:
 - `subagent:control-intercom`
 - `subagent:result-intercom`
 
-`src/extension/index.ts` registers the notification handler that consumes `subagent:async-complete`. Control/attention events are surfaced as visible parent notices and persisted for async runs. Native supervisor requests are delivered only to the exact parent session that spawned the child.
+`src/extension/index.ts` registers the notification handler that consumes `subagent:async-complete`. A background run's `needs_attention` events and its 30-minute check-in are posted as parent notices; other control events show only in status views (see [`control`](configuration.md#control)). Control events are persisted for async runs. Native supervisor requests are delivered only to the exact parent session that spawned the child.
 
 `pi.events` is in-process only. It does not reach separate Pi processes or child subagents; use the file lifecycle artifacts or `pi-intercom` for cross-process coordination.
