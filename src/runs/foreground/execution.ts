@@ -1497,9 +1497,12 @@ async function runSingleAttempt(
 						abortChild();
 					},
 				});
+				if (startup.signal.aborted) {
+					settle(undefined);
+					return;
+				}
 				messageBaseline = created.messages.length;
-				// A runtime replacement can stop a child that detached while it was still being created.
-				if (!hostStopReason) await created.prompt(`Task: ${task}`);
+				await created.prompt(`Task: ${task}`);
 				// A structured child that finished normally without calling structured_output gets one more turn (#2997).
 				if (options.structuredOutput
 					&& !structuredOutputToolInvoked

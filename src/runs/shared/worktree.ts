@@ -1067,6 +1067,19 @@ function removeSyntheticPath(worktree: WorktreeInfo, syntheticPath: string): voi
 		return;
 	}
 
+	// lstat only inspects the final component; a symlinked parent would redirect the delete outside the worktree.
+	let parent = worktree.path;
+	for (const segment of relative.split(path.sep).slice(0, -1)) {
+		parent = path.join(parent, segment);
+		try {
+			if (!fs.lstatSync(parent).isDirectory()) return;
+		} catch (error) {
+			const code = error && typeof error === "object" && "code" in error ? (error as { code?: unknown }).code : undefined;
+			if (code === "ENOENT" || code === "ENOTDIR") return;
+			throw error;
+		}
+	}
+
 	let stat: fs.Stats;
 	try {
 		stat = fs.lstatSync(resolved);

@@ -188,6 +188,22 @@ async function openRexWindow(connection: RexConnection, label: string, cwd: stri
 	} catch (error) { return closeUntrackedRexWindow(connection, label, error instanceof Error ? error : new Error(String(error))); }
 }
 
+/** Longest name part of a Rex tab title; longer session names are cut with an ellipsis. */
+export const REX_TAB_TITLE_NAME_MAX_CHARS = 40;
+
+/**
+ * A placed child's Rex tab title: its session name on one line, then the run-id suffix
+ * (`fix login retry · 89abcdef`), or `subagent-<suffix>` without a name. The suffix keeps
+ * titles unique within the session, which the cleanup of a failed `window new` relies on.
+ */
+export function rexTabTitle(title: string | undefined, runId: string): string {
+	const suffix = runId.slice(-8), line = (title ?? "").replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
+	if (!line) return `subagent-${suffix}`;
+	const chars = Array.from(line);
+	const name = chars.length <= REX_TAB_TITLE_NAME_MAX_CHARS ? line : `${chars.slice(0, REX_TAB_TITLE_NAME_MAX_CHARS - 1).join("").trimEnd()}…`;
+	return `${name} · ${suffix}`;
+}
+
 /**
  * Rex pane host: rex CLI calls on this machine, always with an explicit session. A local child opens as a background
  * window in the parent's session; a Rex SSH child in the remote `subagents` session, with every rex call run over SSH.
@@ -208,7 +224,7 @@ export const rexPaneHost = {
 			pi = getPiSpawnCommand(request.args);
 			if (!path.isAbsolute(pi.command)) throw new Error("Rex placement needs an absolute Pi executable; set PI_SUBAGENT_PI_BINARY to the Pi binary path.");
 		} else pi = { command: await resolveRemotePi(connection.access, rex), args: request.args };
-		const window = await openRexWindow(connection, `subagent-${runId.slice(-8)}`, rex.cwd, ["/usr/bin/env", ...environment.map(([name, value]) => `${name}=${value}`), pi.command, ...pi.args]);
+		const window = await openRexWindow(connection, rexTabTitle(request.title, runId), rex.cwd, ["/usr/bin/env", ...environment.map(([name, value]) => `${name}=${value}`), pi.command, ...pi.args]);
 		const owned = { workspaceId: connection.session, tabId: window.window_id, paneId: window.block_ids[0] };
 		await onPane(owned);
 		return { owned, terminalId: owned.paneId };
