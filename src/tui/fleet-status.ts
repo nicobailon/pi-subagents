@@ -3,7 +3,7 @@ import { type EditorComponent, isKeyRelease, Key, matchesKey, truncateToWidth, v
 import { snapshotExternalRuns } from "../api/external-runs.ts";
 import { formatModelThinking } from "../shared/formatters.ts";
 import type { AsyncJobState, AsyncJobStep, FleetViewPlacement, HerdrProjectPaneSnapshot, HostStepState, HostStepVerdict, NestedRunSummary, NestedStepSummary, SubagentState } from "../shared/types.ts";
-import { projectAsyncWorkflowRows, type AsyncStatusWorkflowRow } from "../runs/shared/async-status-projection.ts";
+import { projectAsyncWorkflowRows, workflowChildOwners, workflowOwnerRunId, type AsyncStatusWorkflowRow } from "../runs/shared/async-status-projection.ts";
 import { contextModeLabel } from "../runs/shared/context-mode.ts";
 import { formatWorkflowJsonPreview } from "../workflows/scripted-workflow.ts";
 import { hostStepReportName, hostStepVerdictLabel } from "../runs/shared/host-step-status.ts";
@@ -333,9 +333,9 @@ function asyncJobIdentityCandidates(job: AsyncJobState): string[] {
 	return [...new Set([job.workflowKey, job.asyncId].filter((value): value is string => typeof value === "string" && value.length > 0))];
 }
 
-function linkedWorkflowParentKey(parentWorkflowRunId: string | undefined, activeWorkflowKeys: ReadonlySet<string>): string | undefined {
-	if (!parentWorkflowRunId) return undefined;
-	const parentKey = `async:${parentWorkflowRunId}`;
+function linkedWorkflowParentKey(ownerRunId: string | undefined, activeWorkflowKeys: ReadonlySet<string>): string | undefined {
+	if (!ownerRunId) return undefined;
+	const parentKey = `async:${ownerRunId}`;
 	return activeWorkflowKeys.has(parentKey) ? parentKey : undefined;
 }
 
@@ -379,17 +379,18 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 	const activeWorkflowKeys = new Set([...state.asyncJobs.values()]
 		.filter((job) => job.mode === "workflow" && isActiveState(job.status))
 		.map((job) => `async:${job.asyncId}`));
+	const childOwners = workflowChildOwners(state.asyncJobs.values());
 	const materializedChildrenByWorkflow = new Map<string, Set<string>>();
 	for (const job of state.asyncJobs.values()) {
 		if (!isActiveState(job.status) || !job.parentWorkflowRunId) continue;
-		const parentKey = linkedWorkflowParentKey(job.parentWorkflowRunId, activeWorkflowKeys);
+		const parentKey = linkedWorkflowParentKey(workflowOwnerRunId(job.asyncId, job.parentWorkflowRunId, childOwners), activeWorkflowKeys);
 		if (!parentKey) continue;
 		const childIds = materializedChildrenByWorkflow.get(parentKey) ?? new Set<string>();
 		for (const identity of asyncJobIdentityCandidates(job)) childIds.add(identity);
 		materializedChildrenByWorkflow.set(parentKey, childIds);
 	}
 	for (const control of state.foregroundControls.values()) {
-		const linkedParentKey = linkedWorkflowParentKey(control.parentWorkflowRunId, activeWorkflowKeys);
+		const linkedParentKey = linkedWorkflowParentKey(workflowOwnerRunId(control.runId, control.parentWorkflowRunId, childOwners), activeWorkflowKeys);
 		if (control.activeChildren) {
 			const nestedChildren = control.nestedChildren ?? [];
 			const nestedChildrenByParentStep = new Map<number, NestedRunSummary[]>();
@@ -436,7 +437,7 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 	for (const job of state.asyncJobs.values()) {
 		if (!isActiveState(job.status)) continue;
 		const startedAt = job.startedAt ?? job.updatedAt ?? now;
-		const linkedParentKey = linkedWorkflowParentKey(job.parentWorkflowRunId, activeWorkflowKeys);
+		const linkedParentKey = linkedWorkflowParentKey(workflowOwnerRunId(job.asyncId, job.parentWorkflowRunId, childOwners), activeWorkflowKeys);
 		if (job.mode === "workflow") {
 			const latestEmit = job.workflow?.emits?.length ? formatWorkflowJsonPreview(job.workflow.emits.at(-1), 120) : undefined;
 			const workflowSteps = workflowStepsWithoutMaterializedChildren(job.steps, materializedChildrenByWorkflow.get(`async:${job.asyncId}`));
@@ -615,12 +616,14 @@ export class SubagentFleetStatus {
 		this.entries = collectFleetStatusEntries(this.state);
 		this.workflowSnapshots.clear();
 		if (this.active && !this.inspectorOpen && !this.state.fleetInspectorOpen && this.onWorkflowCoverageChange) {
+			const childOwners = workflowChildOwners(this.state.asyncJobs.values());
 			const childrenByParent = new Map<string, AsyncJobState[]>();
 			for (const child of this.state.asyncJobs.values()) {
-				if (!child.parentWorkflowRunId) continue;
-				const children = childrenByParent.get(child.parentWorkflowRunId) ?? [];
+				const ownerRunId = workflowOwnerRunId(child.asyncId, child.parentWorkflowRunId, childOwners);
+				if (!ownerRunId) continue;
+				const children = childrenByParent.get(ownerRunId) ?? [];
 				children.push(child);
-				childrenByParent.set(child.parentWorkflowRunId, children);
+				childrenByParent.set(ownerRunId, children);
 			}
 			const attachedByParent = new Map<string, FleetStatusEntry[]>();
 			for (const entry of this.entries) {
