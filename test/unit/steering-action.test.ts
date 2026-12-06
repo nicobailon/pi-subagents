@@ -76,6 +76,69 @@ it("does not acknowledge queued steering when the child transport rejects it", a
 	await run;
 });
 
+for (const kill of ["timeout", "stop"] as const) {
+	it(`does not report a steer that Pi drains after the ${kill} abort as delivered`, async () => {
+		let register!: (handler: StepSteerHandler) => void;
+		const registered = new Promise<StepSteerHandler>((resolve) => { register = resolve; });
+		let markToolRunning!: () => void;
+		const toolRunning = new Promise<void>((resolve) => { markToolRunning = resolve; });
+		let abortTool!: () => void;
+		const toolAborted = new Promise<void>((resolve) => { abortTool = resolve; });
+		let killRun: (() => void) | undefined;
+		let listener: ((event: any) => void) | undefined;
+		let steeredText: string | undefined;
+		const outcomes: unknown[] = [];
+		const session: ChildSession = {
+			subscribe(callback) { listener = callback; return () => {}; },
+			async prompt() {
+				listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "bash", arguments: { command: "sleep 300" } }], stopReason: "toolUse", model: "mock/model" } });
+				listener?.({ type: "tool_execution_start", toolCallId: "call-1", toolName: "bash", args: { command: "sleep 300" } });
+				markToolRunning();
+				await toolAborted;
+				// Pi's order after an abort: the tool result, then the queued steer as a user message, then an aborted assistant.
+				listener?.({ type: "tool_execution_end", toolCallId: "call-1", toolName: "bash", isError: true });
+				listener?.({ type: "message_end", message: { role: "toolResult", toolCallId: "call-1", toolName: "bash", content: [{ type: "text", text: "Command aborted" }], isError: true } });
+				listener?.({ type: "message_end", message: { role: "user", content: [{ type: "text", text: steeredText }] } });
+				listener?.({ type: "message_end", message: { role: "assistant", content: [], stopReason: "aborted", errorMessage: "This operation was aborted", model: "mock/model" } });
+				listener?.({ type: "agent_end", messages: [], willRetry: false });
+			},
+			async steer(text) { steeredText = text; },
+			async followUp() {},
+			async abort() { abortTool(); },
+			async dispose() {},
+			messages: [], sessionId: `steer-after-${kill}`, modelId: "mock/model",
+		};
+		const factory: ChildSessionFactory = { async create() { return session; }, async dispose() {} };
+		const run = runChildSession({
+			factory,
+			launch: { session: {
+				cwd: process.cwd(), storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: false,
+				hooks: [], noSkills: true, noContextFiles: true,
+				runtime: { fanoutChild: false, fast: false, depth: 1 },
+			} } as InProcessChildLaunch,
+			prompt: "Run exactly this and nothing else: sleep 300",
+			appendChildEvent() {}, writeOutputLine() {},
+			registerTimeout(handler) { if (handler && kill === "timeout") killRun = handler; },
+			registerStop(handler) { if (handler && kill === "stop") killRun = handler; },
+			registerSteer(handler) { if (handler) register(handler); },
+			onSteerOutcome(_request, outcome) { outcomes.push(outcome); },
+		});
+		const steer = await registered;
+		await toolRunning;
+		const queued = await steer({ type: "steer", id: "deadline-checkpoint-1", ts: Date.now(), message: "Checkpoint: stop and reply with a handoff.", source: "deadline-checkpoint" });
+		assert.equal(queued.state, "queued");
+		assert.ok(steeredText);
+		killRun!();
+		const result = await run;
+		assert.equal(result.exitCode, 1);
+		assert.deepEqual(outcomes, [{
+			state: "failed",
+			failureKind: "unconsumed",
+			message: `child ${kill === "timeout" ? "timed out" : "was stopped"} before acting on steering`,
+		}]);
+	});
+}
+
 let statusWriteMtimeMs = Date.now();
 const budgetDirectories: string[] = [];
 
