@@ -9,10 +9,11 @@ import { inlineWorkflowRenderKey, renderWidget, setInlineWorkflowCoverage } from
 
 const theme = { fg: (_name: string, text: string) => text, bg: (_name: string, text: string) => text, bold: (text: string) => text };
 type Mounted = { render(width: number): string[]; dispose?(): void };
-function harness(maxAgentRows = 6, inspector: () => Promise<void> = async () => {}) {
-	const job: AsyncJobState = { asyncId: "workflow", asyncDir: "/tmp/workflow", mode: "workflow", status: "running", startedAt: 1_000,
+function harness(maxAgentRows = 6, inspector: () => Promise<void> = async () => {}, initial?: AsyncJobState[]) {
+	const job: AsyncJobState = initial?.[0] ?? { asyncId: "workflow", asyncDir: "/tmp/workflow", mode: "workflow", status: "running", startedAt: 1_000,
 		steps: [{ workflowKey: "lane-a", agent: "unique-worker", status: "running" }] };
-	const state = { asyncJobs: new Map([[job.asyncId, job]]), foregroundControls: new Map() } as unknown as SubagentState;
+	const jobs = initial ?? [job];
+	const state = { asyncJobs: new Map(jobs.map((entry) => [entry.asyncId, entry])), foregroundControls: new Map() } as unknown as SubagentState;
 	const mounted = new Map<string, Mounted>();
 	let requests = 0;
 	let coverageCalls = 0;
@@ -28,7 +29,7 @@ function harness(maxAgentRows = 6, inspector: () => Promise<void> = async () => 
 		setInlineWorkflowCoverage(ui, coverage);
 	} });
 	fleet.setContext(ctx);
-	renderWidget(ctx, [job]);
+	renderWidget(ctx, jobs);
 	return { job, state, ctx, fleet, mounted, get requests() { return requests; }, get coverageCalls() { return coverageCalls; }, setExpanded(value: boolean) { expanded = value; },
 		resetRequests() { requests = 0; },
 		asyncText: () => mounted.get(WIDGET_KEY)!.render(240).join("\n"),
@@ -349,5 +350,23 @@ it("restores detail for suspension, inspector transitions, UI replacement, and h
 			h.fleet.setContext({ hasUI: false } as ExtensionContext);
 			assert.match(other.asyncText(), /unique-worker/);
 		} finally { other.close(); }
+	} finally { h.close(); }
+});
+
+it("covers a child that a reload moved under the run it lists", () => {
+	// A reload stopped "workflow", continued it as "workflow-after", and the running child keeps the stopped id.
+	const child: AsyncJobState = { asyncId: "child-review", asyncDir: "/tmp/child-review", mode: "single", status: "running", startedAt: 500,
+		parentWorkflowRunId: "workflow", agents: ["unique-worker"], steps: [{ agent: "unique-worker", status: "running" }] };
+	const workflow: AsyncJobState = { asyncId: "workflow-after", asyncDir: "/tmp/workflow-after", mode: "workflow", status: "running", startedAt: 1_000,
+		workflow: { reusedFrom: "workflow" },
+		workflowChildren: { version: 1, parentToolCallId: "call-1", workflowRunId: "workflow-after", inventoryComplete: false, workflowState: "running",
+			children: [{ childId: "lane-a", runId: "child-review", agent: "unique-worker" }] },
+		steps: [{ workflowKey: "lane-a", agent: "unique-worker", runId: "child-review", status: "running" }] };
+	const h = harness(6, async () => {}, [workflow, child]);
+	try {
+		h.activate();
+		assert.match(h.roster(), /├─\s+unique-worker · running/, h.roster());
+		assert.doesNotMatch(h.asyncText(), /unique-worker/, h.asyncText());
+		assert.match(h.asyncText(), /Workflow children shown in Fleet roster/);
 	} finally { h.close(); }
 });
