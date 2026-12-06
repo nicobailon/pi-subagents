@@ -1213,6 +1213,28 @@ setTimeout(() => process.exit(90), 15000).unref();
 		for (const row of attention) assert.doesNotMatch(row.noticeText, /"action":"command\.(status|yield|cancel)"/);
 	});
 
+	it("clears needs_attention once the long-open command that raised it has closed", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		mockPi.onCall({ steps: [
+			{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-slow", toolName: "bash", args: { command: "make" } }] },
+			{ delay: 3000, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-slow", toolName: "bash" }, events.toolResult("bash", "done")] },
+			{ delay: 3000, jsonl: [events.assistantMessage("Done")] },
+		] });
+		const id = `async-attention-clears-${Date.now().toString(36)}`;
+		executeAsyncSingle(id, {
+			agent: "worker", task: "Build then test", agentConfig: makeAgent("worker"),
+			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+			shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 500, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+		});
+		await waitForAsyncState(id, (status) => status.steps?.[0]?.activityState === "needs_attention");
+		// The command closed and the child is still working: the notice no longer describes the run.
+		const cleared = await waitForAsyncState(id, (status) => status.state === "running" && status.steps?.[0]?.activityState === undefined);
+		assert.equal(cleared.activityState, undefined);
+		const result = await readAsyncPayload(id);
+		assert.equal(result.success, true);
+	});
+
 	it("checks in on a background run with no deadline instead of stopping it, and not on a run with a deadline", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		for (const timeoutMs of [undefined, 60_000]) {
 			mockPi.onCall({ steps: [

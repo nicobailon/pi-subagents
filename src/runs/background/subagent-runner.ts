@@ -2746,6 +2746,9 @@ export async function runSubagent(
 		.filter((active) => !active.attentionEmitted && shouldEmitOpenToolAttention({ config: controlConfig, currentTool: active.tool, currentToolStartedAt: active.startedAt, now }))
 		.sort((left, right) => left.startedAt - right.startedAt)[0];
 	const supervisorAttentionSteps = new Map<number, ActivityState | undefined>();
+	// What raised a step's needs_attention, so the state clears once that condition no longer holds.
+	// Only the long-open tool notice is tracked: its condition is exact (that call has closed).
+	const stepAttentionCauses = new Map<number, { toolKey: string }>();
 	const mutatingFailureWindowMs = 5 * 60_000;
 	const appendControlEvent = (rawEvent: ReturnType<typeof buildControlEvent>) => {
 		if (!controlConfig.enabled) return;
@@ -2793,12 +2796,18 @@ export async function runSubagent(
 		currentActivityState = nextRunState;
 		setOptionalProperty(statusPayload, "activityState", nextRunState);
 	};
+	const attentionCauseCleared = (flatIndex: number): boolean => {
+		const cause = stepAttentionCauses.get(flatIndex);
+		if (!cause) return false;
+		return !activeToolCalls[flatIndex]?.has(cause.toolKey);
+	};
 	const maybeEmitOpenToolAttention = (flatIndex: number, now: number): boolean => {
 		const step = statusPayload.steps[flatIndex];
 		if (!step || step.status !== "running") return false;
 		const target = openToolAttentionTarget(flatIndex, now);
 		if (!target) return false;
 		target.attentionEmitted = true;
+		stepAttentionCauses.set(flatIndex, { toolKey: target.key });
 		// Keep this attention when a concurrent supervisor request ends and restores its saved state.
 		if (supervisorAttentionSteps.has(flatIndex)) supervisorAttentionSteps.set(flatIndex, "needs_attention");
 		const previous = step.activityState;
@@ -3230,6 +3239,7 @@ export async function runSubagent(
 				if (controlConfig.enabled && shouldEscalateMutatingFailures(state, controlConfig.failedToolAttemptsBeforeAttention) && step.activityState !== "needs_attention") {
 					const previous = step.activityState;
 					step.activityState = "needs_attention";
+					stepAttentionCauses.delete(flatIndex);
 					statusPayload.activityState = "needs_attention";
 					appendControlEvent(buildControlEvent(omitUndefinedProperties({
 						type: "needs_attention",
@@ -3346,6 +3356,7 @@ export async function runSubagent(
 				const previous = step.activityState;
 				step.activityState = "needs_attention";
 				if (previous !== "needs_attention") {
+					stepAttentionCauses.delete(index);
 					appendControlEvent(buildControlEvent(omitUndefinedProperties({
 						from: previous,
 						to: "needs_attention",
@@ -3357,6 +3368,11 @@ export async function runSubagent(
 					})));
 					changed = true;
 				}
+			} else if (step.activityState === "needs_attention" && !supervisorAttentionSteps.has(index) && attentionCauseCleared(index)) {
+				// The long-open tool call that raised attention has closed.
+				delete step.activityState;
+				stepAttentionCauses.delete(index);
+				changed = true;
 			} else if (maybeEmitOpenToolAttention(index, now)) {
 				changed = true;
 			} else if (maybeEmitActiveLongRunning(index, now)) {
