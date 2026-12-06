@@ -250,6 +250,15 @@ export const rexPaneHost = {
 	closeOwnedPane: closeOwnedRexPane,
 } satisfies PlacementPaneHost<RexConnection, RexPaneCandidate>;
 
+/**
+ * The Rex host for a pane a placed run recorded, connecting the way its owner did: a Rex machine on this host carries its
+ * session in the machine reference, and a Rex SSH machine reconnects only to the session recorded at launch (the record's
+ * `identity.session`). A record without one fails closed in connectRex; nothing picks a session by label after launch.
+ */
+export function recordedRexPaneHost(session: string | null | undefined, options: { sshAccess?: PlacementMachineAccess } = {}): PlacementPaneHost<RexConnection, RexPaneCandidate> {
+	return { ...rexPaneHost, connect: (target: PlacementMachineReference) => { const rex = asRexMachine(target); return isRexLocalMachine(rex) ? connectRex(rex) : connectRex(rex, { access: rexSshAccess(rex, options.sshAccess), ...(session ? { session } : {}) }); } };
+}
+
 export class RexPlacedRunOwner extends PlacedRunOwner<RexConnection, RexMachineReference> {
 	private constructor(machine: RexMachineReference, runId: string, runtimeDir: string, connection: RexConnection, access: PlacementMachineAccess, host: PlacementPaneHost<RexConnection, RexPaneCandidate>) { super(machine, runId, runtimeDir, connection, host, access); }
 	/** A Rex SSH owner's machine carries the resolved remote cwd, and its host reconnects only to the session recorded here. */

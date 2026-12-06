@@ -400,6 +400,8 @@ export function resolveMachinePlacement(input: ResolveHerdrMachinePlacementInput
 
 /** A placed Pi keeps its transcript on the pane's machine, so it can't start from a local one. */
 export const PLACED_RESTORE_UNSUPPORTED = "Pane-native remote Pi does not support fork, resume, or revival; use fresh context.";
+/** A pane on this machine reopens only its own saved session (a resume), never a fork's branched transcript. */
+export const PLACED_FORK_UNSUPPORTED = "A placed Pi child does not support forked context; use fresh context.";
 
 export function formatHerdrMachineRunnerUnsupported(input: {
 	machine?: string;

@@ -118,6 +118,24 @@ export function inspectSessionLease(sessionFile: string, rootDir = SESSION_LEASE
 		: { state: "unreadable", canonicalSessionFile, canonicalSessionId: canonicalSessionIdValue };
 }
 
+/**
+ * Why acquireSessionLease would refuse this session file now, without taking the lease: the same message it throws.
+ * Undefined when no lease is held, when its owner is demonstrably gone (acquire reclaims it), or when the file does not exist.
+ */
+export function sessionLeaseConflict(sessionFile: string, options: SessionLeaseOptions = {}): string | undefined {
+	if (!fs.existsSync(sessionFile)) return undefined;
+	const canonicalSessionFile = canonicalSessionFilePath(sessionFile);
+	const leaseDir = sessionLeaseDir(canonicalSessionFile, options.rootDir ?? SESSION_LEASES_DIR);
+	if (!fs.existsSync(leaseDir)) return undefined;
+	const owner = readLeaseOwner(leaseDir);
+	if (owner && demonstrablyStale(owner, {
+		hostname: options.hostname ?? os.hostname(),
+		isProcessAlive: options.isProcessAlive ?? processIsAlive,
+		getProcessStartIdentity: options.getProcessStartIdentity ?? getProcessStartIdentity,
+	})) return undefined;
+	return conflictMessage(canonicalSessionFile, owner);
+}
+
 function parseOwner(value: unknown): SessionLeaseOwner | undefined {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
 	const owner = value as Partial<SessionLeaseOwner>;
