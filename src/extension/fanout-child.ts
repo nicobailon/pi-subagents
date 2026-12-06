@@ -215,6 +215,7 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		guide: async (ctx) => buildGuide(discoverAgents(ctx.cwd, "both", ctx.model?.provider).agents, { canLaunch: true, child: true, disabled: disabledFeatures }),
 		flatten: (params) => flattenSubagentToolOptions(params, disabledFeatures),
 		authorityPolicy: config.authorityPolicy,
+		disabled: disabledFeatures,
 		run: (id, request, _nested, signal, onUpdate, ctx) => executor.executePublic(id, request, signal ?? new AbortController().signal, onUpdate, ctx),
 		notes: (request, result) => callNotes(request, result, { child: true }),
 	});

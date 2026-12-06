@@ -37,7 +37,7 @@ import { childThinkingLevel, type ThinkingLevel } from "../shared/model-info.ts"
 import { buildWorkflowChatProgressRows, type WorkflowChatProgressRow } from "../workflows/chat-progress.ts";
 import { formatWorkflowPreflight, formatWorkflowPreflightPlanSummary, formatWorkflowPreflightWarningSummary, formatWorkflowPreflightWarnings } from "../workflows/workflow-preflight.ts";
 import { encodeAsyncStatusSnapshotWidget } from "../runs/background/async-status-snapshot.ts";
-import { projectAsyncWorkflowRows, type AsyncStatusWorkflowRow } from "../runs/shared/async-status-projection.ts";
+import { projectAsyncWorkflowRows, workflowChildOwners, workflowOwnerRunId, type AsyncStatusWorkflowRow } from "../runs/shared/async-status-projection.ts";
 import { hostStepReportName, hostStepVerdictLabel } from "../runs/shared/host-step-status.ts";
 import { workflowGraphStageNodes } from "../runs/shared/workflow-graph.ts";
 import { formatWorkflowChecklistBottleneck, formatWorkflowChecklistPhase, formatWorkflowChecklistSummary, projectWorkflowChecklist, type WorkflowChecklistItem, type WorkflowChecklistProjection, type WorkflowChecklistState, type WorkflowChecklistStep } from "../workflows/workflow-checklist.ts";
@@ -3008,12 +3008,13 @@ export function setInlineWorkflowCoverage(ui: ExtensionContext["ui"], coverage: 
 }
 
 /** Attach only to loaded workflow parents; orphan jobs remain top-level. */
-function widgetJobTree(jobs: AsyncJobState[], now: number): { roots: AsyncJobState[]; projectionFor: WorkflowWidgetProjectionLookup } {
+function widgetJobTree(jobs: AsyncJobState[], now: number, owners: ReadonlyMap<string, string>): { roots: AsyncJobState[]; projectionFor: WorkflowWidgetProjectionLookup } {
 	const parents = new Map(jobs.filter((job) => job.mode === "workflow").map((job) => [job.asyncId, job]));
 	const childrenByParent = new Map<string, AsyncJobState[]>();
 	const roots: AsyncJobState[] = [];
 	for (const job of jobs) {
-		const parent = job.parentWorkflowRunId ? parents.get(job.parentWorkflowRunId) : undefined;
+		const ownerRunId = workflowOwnerRunId(job.asyncId, job.parentWorkflowRunId, owners);
+		const parent = ownerRunId ? parents.get(ownerRunId) : undefined;
 		// Root-only adaptive summaries cannot advertise live work under a non-running parent.
 		const keepLiveRoot = isProgressiveActiveJob(job) && parent?.status !== "running";
 		if (parent && parent.asyncId !== job.asyncId && !keepLiveRoot) {
@@ -3299,14 +3300,16 @@ function buildWidgetComponent(jobs: AsyncJobState[], ui: ExtensionContext["ui"],
 			trackSubagentsRound(ui, jobs, now);
 			const expanded = ui.getToolsExpanded?.() ?? false;
 			const coverage = inlineWorkflowCoverage.get(ui);
+			const owners = workflowChildOwners(jobs);
 			const covered = new Set<string>();
 			if (coverage?.size) {
 				const childrenByParent = new Map<string, AsyncJobState[]>();
 				for (const child of jobs) {
-					if (!child.parentWorkflowRunId) continue;
-					const children = childrenByParent.get(child.parentWorkflowRunId) ?? [];
+					const ownerRunId = workflowOwnerRunId(child.asyncId, child.parentWorkflowRunId, owners);
+					if (!ownerRunId) continue;
+					const children = childrenByParent.get(ownerRunId) ?? [];
 					children.push(child);
-					childrenByParent.set(child.parentWorkflowRunId, children);
+					childrenByParent.set(ownerRunId, children);
 				}
 				for (const job of jobs) {
 					const snapshot = coverage.get(job.asyncId);
@@ -3321,7 +3324,7 @@ function buildWidgetComponent(jobs: AsyncJobState[], ui: ExtensionContext["ui"],
 			if (cachedCoverage !== coverageKey) resetWidgetLayoutSession();
 			cachedCoverage = coverageKey;
 			const width = Math.max(0, renderWidth - 2);
-			const { roots, projectionFor } = widgetJobTree(jobs, now);
+			const { roots, projectionFor } = widgetJobTree(jobs, now, owners);
 			for (const job of roots) projectionFor(job).inlineFleetCovered = covered.has(job.asyncId);
 			const buildLines = (): string[] => expanded
 				? buildWidgetLinesWithProjection(roots, theme, width, true, frame, projectionFor)
@@ -3466,7 +3469,7 @@ function buildWidgetLinesWithProjection(jobs: AsyncJobState[], theme: Theme, wid
 }
 
 export function buildWidgetLines(jobs: AsyncJobState[], theme: Theme, width = getTermWidth(), expanded = false, frame?: number): string[] {
-	const { roots, projectionFor } = widgetJobTree(jobs, Date.now());
+	const { roots, projectionFor } = widgetJobTree(jobs, Date.now(), workflowChildOwners(jobs));
 	return buildWidgetLinesWithProjection(roots, theme, width, expanded, frame, projectionFor);
 }
 
