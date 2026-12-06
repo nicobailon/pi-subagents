@@ -22,6 +22,7 @@ interface BridgeContext {
 	isIdle(): boolean;
 	hasPendingMessages(): boolean;
 	abort(): void;
+	isProjectTrusted?(): boolean;
 	sessionManager?: { getSessionId?(): string; getSessionFile?(): string | undefined };
 	model?: { provider?: string; id?: string };
 	ui?: { notify(message: string, type?: "info" | "warning" | "error"): void };
@@ -65,19 +66,19 @@ function boundedMessage(message: AgentMessage): AgentMessage {
 }
 
 /** The parent does not transfer subagentOnlyExtensions to a placed child, so the machine must already load each one as a configured package. */
-export function assertMachineLoadsSubagentOnlyExtensions(agentName: string, sources: readonly string[], cwd: string, configured: () => Set<string> = () => configuredPackageIdentities(cwd)): void {
+export function assertMachineLoadsSubagentOnlyExtensions(agentName: string, sources: readonly string[], configured: () => Set<string>): void {
 	if (!sources.length) return;
 	const loaded = configured();
 	const missing = sources.filter((source) => { const identity = packageSourceIdentity(source); return identity === undefined || !loaded.has(identity); });
 	if (missing.length) throw new Error(`Remote agent '${agentName}' lists subagentOnlyExtensions this machine does not load as packages: ${missing.join(", ")}. Install them on the machine (pi install <source>), or remove machine placement.`);
 }
 
-export function resolveRemoteHerdrResources(cwd: string, resources: { agent: string; skills?: string[]; toolCeiling?: string[]; reads?: string[] | false }, remoteDefaultTools: string[] = []): { agent: string; skills: string[]; tools: string[]; systemPrompt: string; inheritProjectContext: boolean; inheritGlobalContext: boolean; inheritSkills: boolean } {
+export function resolveRemoteHerdrResources(cwd: string, resources: { agent: string; skills?: string[]; toolCeiling?: string[]; reads?: string[] | false }, remoteDefaultTools: string[] = [], projectTrusted = false): { agent: string; skills: string[]; tools: string[]; systemPrompt: string; inheritProjectContext: boolean; inheritGlobalContext: boolean; inheritSkills: boolean } {
 	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(resources.agent) || resources.skills?.some((name) => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name)) || resources.toolCeiling?.some((name) => !/^[A-Za-z0-9_-]{1,64}$/u.test(name)) || (resources.reads !== undefined && resources.reads !== false && (!Array.isArray(resources.reads) || resources.reads.some((name) => typeof name !== "string")))) throw new Error("Remote logical resource names are invalid.");
 	const discovered = discoverAgents(cwd, "both").agents.filter((agent) => agent.name === resources.agent || agent.aliases?.includes(resources.agent));
 	if (discovered.length !== 1) throw new Error(`Remote agent '${resources.agent}' was not found unambiguously in ${cwd}.`);
 	const agent = discovered[0]!; const names = resources.skills ?? agent.skills ?? [];
-	assertMachineLoadsSubagentOnlyExtensions(agent.name, agent.subagentOnlyExtensions ?? [], cwd);
+	assertMachineLoadsSubagentOnlyExtensions(agent.name, agent.subagentOnlyExtensions ?? [], () => configuredPackageIdentities(cwd, projectTrusted));
 	const skills = resolveSkills(names, cwd); if (skills.missing.length) throw new Error(`Remote Pi skills not found: ${skills.missing.join(", ")}. Configure them on the saved machine.`);
 	const skillPrompt = buildSkillInjection(skills.resolved);
 	const reads = resources.reads === undefined ? agent.defaultReads ?? false : resources.reads; const readPaths = Array.isArray(reads) ? resolveExistingReadPaths(reads, cwd) : [];
@@ -205,7 +206,7 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 						if (typeof resources.agent !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(resources.agent) || invalidSkills || invalidReads) throw new Error("Remote logical resource names are invalid.");
 						const acceptancePrompt = resources.acceptancePrompt;
 						if (acceptancePrompt !== undefined && (typeof acceptancePrompt !== "string" || Buffer.byteLength(acceptancePrompt) > HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES)) throw new Error("Bridge acceptance instructions are invalid or too large.");
-						const resolved = resolveRemoteHerdrResources(process.cwd(), { agent: resources.agent, ...(resources.skills ? { skills: resources.skills as string[] } : {}), ...(resources.toolCeiling ? { toolCeiling: resources.toolCeiling as string[] } : {}), ...(resources.reads !== undefined ? { reads: resources.reads as string[] | false } : {}) }, context ? pi.getActiveTools() : []); resolvedContextPolicy = resolved;
+						const resolved = resolveRemoteHerdrResources(process.cwd(), { agent: resources.agent, ...(resources.skills ? { skills: resources.skills as string[] } : {}), ...(resources.toolCeiling ? { toolCeiling: resources.toolCeiling as string[] } : {}), ...(resources.reads !== undefined ? { reads: resources.reads as string[] | false } : {}) }, context ? pi.getActiveTools() : [], context?.isProjectTrusted?.() ?? false); resolvedContextPolicy = resolved;
 						// Appended after the remote agent's own prompt, as a local child's system prompt carries it.
 						resolvedSystemPrompt = acceptancePrompt ? `${resolved.systemPrompt}\n${acceptancePrompt}` : resolved.systemPrompt;
 						// A local child gets watchdog_diff from the prompt runtime, which a placed child never loads.

@@ -108,10 +108,10 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 
 	it("refuses a placed agent whose subagentOnlyExtensions the machine does not load as packages", () => {
 		const configured = () => new Set(["npm:pi-lens", "git:github.com/org/tools"]);
-		assert.doesNotThrow(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["npm:pi-lens@1.2.3", "git:github.com/org/tools@v2", "https://github.com/org/tools"], "/remote", configured));
-		assert.throws(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["npm:pi-lens", "npm:pi-web-access"], "/remote", configured), /does not load as packages: npm:pi-web-access\. Install them on the machine/u);
-		assert.throws(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["./local.ts"], "/remote", configured), /\.\/local\.ts/u);
-		assert.doesNotThrow(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", [], "/remote", () => { throw new Error("not read"); }));
+		assert.doesNotThrow(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["npm:pi-lens@1.2.3", "git:github.com/org/tools@v2", "https://github.com/org/tools"], configured));
+		assert.throws(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["npm:pi-lens", "npm:pi-web-access"], configured), /does not load as packages: npm:pi-web-access\. Install them on the machine/u);
+		assert.throws(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["./local.ts"], configured), /\.\/local\.ts/u);
+		assert.doesNotThrow(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", [], () => { throw new Error("not read"); }));
 	});
 
 	it("keeps native launch data-only and rejects local resources, callbacks, fork files, and nested delegation", () => {
@@ -257,18 +257,37 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		const remote = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-packages-")); fs.mkdirSync(path.join(remote, ".git")); fs.mkdirSync(path.join(remote, ".pi", "agents"), { recursive: true });
 		fs.writeFileSync(path.join(remote, ".pi", "agents", "lens-worker.md"), "---\nname: lens-worker\ndescription: lens\ntools: read\nsubagentOnlyExtensions: npm:pi-lens\n---\nLens\n");
 		const projectSettings = path.join(remote, ".pi", "settings.json"), userSettings = path.join(getAgentDir(), "settings.json"), savedUser = fs.existsSync(userSettings) ? fs.readFileSync(userSettings, "utf8") : undefined;
-		const resolveWith = (project: unknown, user: unknown = {}) => { fs.writeFileSync(projectSettings, JSON.stringify(project)); fs.mkdirSync(path.dirname(userSettings), { recursive: true }); fs.writeFileSync(userSettings, JSON.stringify(user)); return () => resolveRemoteHerdrResources(remote, { agent: "lens-worker" }, ["read"]); };
 		const missing = /Remote agent 'lens-worker' lists subagentOnlyExtensions this machine does not load as packages: npm:pi-lens\. Install them on the machine/u;
+		const lens = (extra: Record<string, unknown> = {}) => ({ source: "npm:pi-lens", ...extra });
+		// [case, project packages, user packages, outcome]; the project is trusted and Pi starts in the fixture root unless the case says otherwise.
+		const cases: [string, unknown[] | undefined, unknown[] | undefined, "admitted" | "refused", { trusted?: boolean; cwd?: string }?][] = [
+			["project string with a version", ["npm:pi-lens@1.2.3"], undefined, "admitted"],
+			["project object without filters", [lens()], undefined, "admitted"],
+			["user string only", undefined, ["npm:pi-lens"], "admitted"],
+			["project autoload:false over a user string", [lens({ autoload: false })], ["npm:pi-lens"], "admitted"],
+			["project autoload:false with extensions [] over a user string", [lens({ autoload: false, extensions: [] })], ["npm:pi-lens"], "admitted"],
+			["project string over a user extensions []", ["npm:pi-lens"], [lens({ extensions: [] })], "admitted"],
+			["no entry", [], undefined, "refused"],
+			["extensions []", [lens({ extensions: [] })], undefined, "refused"],
+			["extensions with an exclusion", [lens({ extensions: ["!extensions/lens.ts"] })], undefined, "refused"],
+			["project extensions [] over a user string", [lens({ extensions: [] })], ["npm:pi-lens"], "refused"],
+			["project autoload:false delta excluding a file over a user string", [lens({ autoload: false, extensions: ["-extensions/lens.ts"] })], ["npm:pi-lens"], "refused"],
+			["user autoload:false", undefined, [lens({ autoload: false })], "refused"],
+			["user autoload:false with only skills", undefined, [lens({ autoload: false, skills: ["review"] })], "refused"],
+			["project autoload:false with no user entry", [lens({ autoload: false })], undefined, "refused"],
+			["project autoload:false over a user extensions []", [lens({ autoload: false })], [lens({ extensions: [] })], "refused"],
+			["user extensions [] listed before a user string", undefined, [lens({ extensions: [] }), "npm:pi-lens"], "refused"],
+			["project string in an untrusted project", ["npm:pi-lens"], undefined, "refused", { trusted: false }],
+			["project string in a parent directory's settings", ["npm:pi-lens"], undefined, "refused", { cwd: "sub" }],
+		];
+		fs.mkdirSync(path.join(remote, "sub"));
 		try {
-			assert.deepEqual(resolveWith({ packages: ["npm:pi-lens@1.2.3"] })().tools, ["read"]);
-			assert.deepEqual(resolveWith({ packages: [{ source: "npm:pi-lens" }] })().tools, ["read"]);
-			assert.deepEqual(resolveWith({}, { packages: ["npm:pi-lens"] })().tools, ["read"]);
-			assert.throws(resolveWith({ packages: [] }), missing);
-			// Pi loads none, or only some, of a package's extensions when its object entry filters them.
-			assert.throws(resolveWith({ packages: [{ source: "npm:pi-lens", extensions: [] }] }), missing);
-			assert.throws(resolveWith({ packages: [{ source: "npm:pi-lens", extensions: ["!extensions/lens.ts"] }] }), missing);
-			// A project entry replaces the user entry for the same package.
-			assert.throws(resolveWith({ packages: [{ source: "npm:pi-lens", extensions: [] }] }, { packages: ["npm:pi-lens"] }), missing);
+			const outcomes = cases.map(([name, project, user, , options]) => {
+				fs.rmSync(projectSettings, { force: true }); if (project) fs.writeFileSync(projectSettings, JSON.stringify({ packages: project }));
+				fs.mkdirSync(path.dirname(userSettings), { recursive: true }); fs.writeFileSync(userSettings, JSON.stringify(user ? { packages: user } : {}));
+				try { resolveRemoteHerdrResources(options?.cwd ? path.join(remote, options.cwd) : remote, { agent: "lens-worker" }, ["read"], options?.trusted ?? true); return [name, "admitted"]; } catch (error) { assert.match(String(error), missing); return [name, "refused"]; }
+			});
+			assert.deepEqual(outcomes, cases.map(([name, , , outcome]) => [name, outcome]));
 		} finally { fs.rmSync(remote, { recursive: true, force: true }); if (savedUser === undefined) fs.rmSync(userSettings, { force: true }); else fs.writeFileSync(userSettings, savedUser); }
 	});
 
