@@ -33,6 +33,9 @@ rl.on("line", (line) => {
   if (message.method === "initialize") {
     if (mode === "fail") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "controlled startup failure" } }) + "\\n");
     else setTimeout(() => { record("initialized"); reply(message.id, { protocolVersion: message.params.protocolVersion, serverInfo: { name: "readiness-fixture", version: "1" }, capabilities: { tools: {} } }); }, Number(delay));
+  } else if (message.method === "server/discover") {
+    // pi-mcp 1.8+ probes server/discover after a rejected initialize; answer it so the failure surfaces at once.
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "method not found" } }) + "\\n");
   } else if (message.method === "tools/list") reply(message.id, { tools });
   else if (message.method === "tools/call") reply(message.id, { content: [{ type: "text", text: "CALLED_" + message.params.name }] });
 });
