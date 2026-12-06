@@ -95,6 +95,7 @@ import {
 } from "./control-notices.ts";
 import { showUpgradeNotice } from "./upgrade-notice.ts";
 import { registerSubagentLaunchTool } from "./subagent-launch-tool.ts";
+import { isSubagentToolName } from "../shared/subagent-tool-names.ts";
 
 const SLOW_RELOAD_PHASE_MS = 250;
 // Long enough for Pi to finish starting; loading the executor blocks the event loop for tens of ms.
@@ -915,7 +916,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	];
 
 	pi.on("tool_result", (event, ctx) => {
-		if (event.toolName !== "subagent") return;
+		if (!isSubagentToolName(event.toolName)) return;
 		if (!ctx.hasUI) return;
 		state.lastUiContext = ctx;
 		const activeJobCount = state.asyncJobs.size;

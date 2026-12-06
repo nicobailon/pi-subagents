@@ -929,6 +929,26 @@ describe("subagent prompt runtime", () => {
 		);
 	});
 
+	it("strips calls and results of every subagent tool from a child's context outside inherited fork history", () => {
+		const user = { role: "user", content: "Task" };
+		const statusResult = { role: "toolResult", toolName: "subagent_status", content: "Run r-1 is running" };
+		const waitResult = { role: "toolResult", toolName: "subagent_wait", content: "Run r-1 is done" };
+		const readResult = { role: "toolResult", toolName: "read", content: "file contents" };
+		const mixedAssistant = {
+			role: "assistant",
+			content: [
+				{ type: "toolCall", name: "subagent_workflow", input: { file: "./ci/sweep.js" } },
+				{ type: "toolCall", name: "read", input: { path: "README.md" } },
+			],
+		};
+		const pureStatusCall = { role: "assistant", content: [{ type: "toolCall", name: "subagent_status", input: { id: "r-1" } }] };
+
+		assert.deepEqual(
+			stripParentOnlySubagentMessages([user, statusResult, waitResult, readResult, mixedAssistant, pureStatusCall]),
+			[user, readResult, { role: "assistant", content: [{ type: "toolCall", name: "read", input: { path: "README.md" } }] }],
+		);
+	});
+
 	it("sanitizes non-portable tool ids in forked child context", () => {
 		const assistant = {
 			role: "assistant",

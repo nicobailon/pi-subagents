@@ -167,6 +167,13 @@ export function formatWatchdogTurnDelta(input: WatchdogTurnDeltaInput): string {
 	return sections.join("\n\n---\n\n");
 }
 
+/** The typed tools whose calls count like the `subagent` actions above; listing agents, debug and child views, and validating a workflow do not. */
+function isOrchestrationActivityTool(name: unknown, args: Record<string, unknown>): boolean {
+	if (name === "subagent_status") return args.view !== "children" && args.view !== "debug";
+	if (name === "subagent_workflow") return args.validate !== true;
+	return typeof name === "string" && ["subagent_resume", "subagent_steer", "subagent_stop", "subagent_wait", "subagent_reply"].includes(name);
+}
+
 /** Only completed, exactly paired native orchestration calls are activity evidence. */
 export function formatWatchdogOrchestrationActivity(event: unknown): string {
 	const turn = event as { type?: string; message?: { content?: unknown }; toolResults?: unknown[] } | undefined;
@@ -176,8 +183,9 @@ export function formatWatchdogOrchestrationActivity(event: unknown): string {
 		if (call?.type !== "toolCall" || typeof call.id !== "string") continue;
 		if (!call.arguments || typeof call.arguments !== "object") continue;
 		const args = liftArgsFields(call.arguments);
-		const eligible = call.name === "subagent" && ((typeof args.action === "string" && ["status", "resume", "interrupt", "steer", "stop", "wait", "reply"].includes(args.action))
-			|| (args.action === undefined && (typeof args.agent === "string" || args.workflow !== undefined)));
+		const eligible = (call.name === "subagent" && ((typeof args.action === "string" && ["status", "resume", "interrupt", "steer", "stop", "wait", "reply"].includes(args.action))
+			|| (args.action === undefined && (typeof args.agent === "string" || args.workflow !== undefined))))
+			|| isOrchestrationActivityTool(call.name, args);
 		if (!eligible) continue;
 		const result = turn.toolResults.find((value) => {
 			const result = value as { role?: string; toolCallId?: string; toolName?: string };

@@ -15,6 +15,7 @@ import type { ResolvedToolBudget, SubagentState } from "../../shared/types.ts";
 import { INTERCOM_SESSION_IDENTITY_EVENT } from "../../shared/types.ts";
 import { resolveCurrentSessionId } from "../../shared/session-identity.ts";
 import { getAgentDir } from "../../shared/utils.ts";
+import { isSubagentToolName } from "../../shared/subagent-tool-names.ts";
 import { registerChildWatchdog } from "../../watchdog/register-child.ts";
 import type { ChildWatchdogConfig } from "../../watchdog/child-status.ts";
 import { requestWatchdogPermission, type WatchdogPermissionRequest, type WatchdogPermissionResult } from "../../watchdog/permission-arbiter.ts";
@@ -299,12 +300,12 @@ function isParentOnlySubagentMessage(message: unknown): boolean {
 
 function isSubagentToolResultMessage(message: unknown): boolean {
 	const m = message as { role?: string; toolName?: string };
-	return m?.role === "toolResult" && m.toolName === "subagent";
+	return m?.role === "toolResult" && isSubagentToolName(m.toolName);
 }
 
 function isSubagentToolCallBlock(block: unknown): boolean {
 	const b = block as { type?: string; name?: string };
-	return b?.type === "toolCall" && b.name === "subagent";
+	return b?.type === "toolCall" && isSubagentToolName(b.name);
 }
 
 const PORTABLE_TOOL_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;

@@ -453,4 +453,15 @@ describe("a child's context handler", () => {
 		assert.deepEqual(contextHandler({})(messages), [messages[0], messages[4], wait, waited]);
 		assert.deepEqual(contextHandler({ fanoutChild: true })(messages), [messages[0], messages[4], wait, waited]);
 	});
+
+	it("treats every subagent tool like subagent: strips the parent's calls and results, keeps the child's own wait", () => {
+		const parentCall = (timestamp: number, name: string) => ({ role: "assistant", content: [{ type: "toolCall", id: `call_${timestamp}`, name, arguments: {} }], timestamp });
+		const parentResult = (timestamp: number, toolName: string) => ({ role: "toolResult", toolCallId: `call_${timestamp}`, toolName, content: [], isError: false, timestamp });
+		const wait = { role: "assistant", content: [{ type: "toolCall", id: "call_wait", name: "subagent_wait", arguments: { id: "r-1" } }], timestamp: FORKED_AT + 3 };
+		const waited = { role: "toolResult", toolCallId: "call_wait", toolName: "subagent_wait", content: [{ type: "text", text: "Run r-1 is done" }], isError: false, timestamp: FORKED_AT + 4 };
+		const messages = [user(10), parentCall(30, "subagent_status"), parentResult(40, "subagent_status"), parentCall(50, "subagent_workflow"), parentResult(60, "subagent_workflow"), user(FORKED_AT + 1), wait, waited];
+
+		assert.deepEqual(contextHandler({})(messages), [messages[0], messages[5], wait, waited]);
+		assert.deepEqual(contextHandler({ fanoutChild: true })(messages), [messages[0], messages[5], wait, waited]);
+	});
 });

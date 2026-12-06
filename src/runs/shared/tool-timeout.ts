@@ -1,3 +1,5 @@
+import { SUBAGENT_TOOL_NAMES } from "../../shared/subagent-tool-names.ts";
+
 export const TOOL_TIMEOUT_ENV = "PI_SUBAGENT_TOOL_TIMEOUT_MS";
 
 /** Maximum delay a Node.js timer accepts without overflow. */
@@ -15,7 +17,7 @@ export const DEFAULT_FAST_TOOL_TIMEOUT_TOOLS = new Set([
 	"structured_output",
 ]);
 
-export const TOOL_TIMEOUT_EXEMPT_TOOLS = new Set(["contact_supervisor", "intercom", "subagent"]);
+export const TOOL_TIMEOUT_EXEMPT_TOOLS = new Set(["contact_supervisor", "intercom", ...SUBAGENT_TOOL_NAMES]);
 
 export function isToolTimeoutExempt(toolName: string | undefined): boolean {
 	return toolName !== undefined && TOOL_TIMEOUT_EXEMPT_TOOLS.has(toolName);
