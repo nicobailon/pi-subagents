@@ -771,6 +771,36 @@ process.stdout.write(JSON.stringify({ syntheticPaths: [".base-commit"] }));
 	}
 	});
 
+	it("does not delete outside the worktree when a synthetic path's parent became a symlink", { skip: hookScriptSkip }, async () => {
+		const repoDir = createRepo("pi-worktree-synthetic-symlink-parent-");
+		const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-worktree-synthetic-outside-"));
+		const hookPath = createHookScript(repoDir, "nested-synthetic-hook.mjs", `
+import * as fs from "node:fs";
+const payload = JSON.parse(fs.readFileSync(0, "utf-8"));
+fs.mkdirSync(payload.worktreePath + "/cache/x", { recursive: true });
+process.stdout.write(JSON.stringify({ syntheticPaths: ["cache/x"] }));
+`);
+		let setup: WorktreeSetup | undefined;
+		try {
+			setup = await createWorktrees(repoDir, "synthetic-symlink-parent", 1, {
+				provider: "native",
+				setupHook: { hookPath: path.relative(repoDir, hookPath) },
+			});
+			const worktree = setup.worktrees[0]!;
+			const victim = path.join(outsideDir, "x", "precious.txt");
+			fs.mkdirSync(path.dirname(victim), { recursive: true });
+			fs.writeFileSync(victim, "keep\n", "utf-8");
+			fs.rmSync(path.join(worktree.path, "cache"), { recursive: true, force: true });
+			fs.symlinkSync(outsideDir, path.join(worktree.path, "cache"), "dir");
+			diffWorktrees(setup, ["worker"], path.join(repoDir, "artifacts", "synthetic-symlink-parent"));
+			assert.equal(fs.readFileSync(victim, "utf-8"), "keep\n");
+		} finally {
+			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
+			fs.rmSync(outsideDir, { recursive: true, force: true });
+			cleanupRepo(repoDir);
+		}
+	});
+
 	it("rejects unsafe and unresolved base refs before allocation", async () => {
 		const repoDir = createRepo("pi-worktree-invalid-base-ref-");
 		try {
