@@ -73,7 +73,7 @@ describe("async widget layout", () => {
 			const folded = widget.lines();
 			assert.equal(folded.length, 1, `${layout}: ${folded.join("\n")}`);
 			// The fold line appends the running round's elapsed time, starting at 0s for a fresh mount.
-			assert.match(folded[0]!, /^ \S subagents \(4\/4 running 0s\)$/);
+			assert.match(folded[0]!, /^ \S subagents \(4 agents running 0s\)$/);
 			widget.click();
 			assert.deepEqual(widget.lines(), unfolded, `${layout}: a second click restores the layout`);
 
@@ -82,6 +82,85 @@ describe("async widget layout", () => {
 			configured.click();
 			assert.deepEqual(configured.lines(), unfolded, `${layout}: a click unfolds a configured widget`);
 		}
+	});
+
+	describe("the folded line reports what the unfolded header reports", () => {
+		const single = (asyncId: string, status: AsyncJobState["status"] = "running"): AsyncJobState => ({ ...jobs[0]!, asyncId, asyncDir: `/tmp/${asyncId}`, status });
+		const workflow = (asyncId: string, status: AsyncJobState["status"]): AsyncJobState => ({
+			asyncId, asyncDir: `/tmp/${asyncId}`, status, mode: "workflow", agents: ["planner"],
+			steps: [{ index: 0, agent: "planner", status: "running" }],
+		} as AsyncJobState);
+		const folded = (shown: AsyncJobState[]) => {
+			const widget = mountWidget("rows", false, shown);
+			const header = widget.lines()[0]!;
+			widget.click();
+			return { header, fold: widget.lines()[0]! };
+		};
+
+		it("counts a workflow's active tasks, not the workflow run", () => {
+			// The tree folds child runs under their parent workflow, and the header counts the
+			// children as the running agents. The folded line must agree instead of counting
+			// "1 workflow run" or the parent row plus its children.
+			const child = { ...single("run-child"), parentWorkflowRunId: "run-workflow" };
+			const shown = [workflow("run-workflow", "running"), child, ...Array.from({ length: 5 }, (_, index) => single(`run-single-${index}`))];
+			const { header, fold } = folded(shown);
+			assert.match(header, /^ \S Async agents · 6 agents running$/);
+			assert.match(fold, /^ \S subagents \(6 agents running \d+s\)$/);
+		});
+
+		it("counts a workflow's running child tasks as agents", () => {
+			const children = ["task-1", "task-2"].map((task) => ({ ...single(`run-${task}`), workflowKey: task, parentWorkflowRunId: "run-workflow" }));
+			const { header, fold } = folded([workflow("run-workflow", "running"), ...children]);
+			assert.match(header, /^ \S Async agents · 2 agents running$/);
+			assert.match(fold, /^ \S subagents \(2 agents running \d+s\)$/);
+		});
+
+		it("counts a promoted child of a finished workflow as its own row", () => {
+			const child = { ...single("run-child"), parentWorkflowRunId: "run-workflow" };
+			const { header, fold } = folded([workflow("run-workflow", "complete"), child, single("run-a"), single("run-b")]);
+			assert.match(header, /^ \S Async agents · 3 agents running$/);
+			assert.match(fold, /^ \S subagents \(3 agents running \d+s\)$/);
+		});
+
+		it("keeps attention counts visible while other runs are active", () => {
+			const { header, fold } = folded([single("run-a"), single("run-b", "failed"), single("run-c", "queued")]);
+			assert.match(header, /^ \S Async agents · 1 agent running, 1 queued, 1 failed$/);
+			assert.match(fold, /^ \S subagents \(1 agent running \d+s, 1 queued, 1 failed\)$/);
+		});
+
+		it("reports a failure inside a running workflow and the run that owns it", () => {
+			// The workflow's only child failed, so no agent is active: the card still has to say the
+			// workflow is running and that the child failed.
+			const child = { ...single("run-child", "failed"), parentWorkflowRunId: "run-workflow" };
+			const { header, fold } = folded([workflow("run-workflow", "running"), child]);
+			assert.match(header, /^ \S Async agents · 1 running, 1 failed$/);
+			assert.match(fold, /^ \S subagents \(1 running \d+s, 1 failed\)$/);
+		});
+
+		it("counts a workflow that failed with its child as one failure", () => {
+			// A failed child fails its workflow, and the card shows one failed workflow row with the
+			// failed child under it: that is one failure, not two.
+			const child = { ...single("run-child", "failed"), parentWorkflowRunId: "run-workflow" };
+			const alone = folded([workflow("run-workflow", "failed"), child]);
+			assert.match(alone.header, /^ \S Async agents · 1 failed$/);
+			assert.match(alone.fold, /^ \S subagents \(1 failed\)$/);
+			const withActive = folded([single("run-a"), workflow("run-workflow", "failed"), child]);
+			assert.match(withActive.header, /^ \S Async agents · 1 agent running, 1 failed$/);
+			assert.match(withActive.fold, /^ \S subagents \(1 agent running \d+s, 1 failed\)$/);
+		});
+
+		it("keeps a workflow's own failure when its children finished", () => {
+			const child = { ...single("run-child", "complete"), parentWorkflowRunId: "run-workflow" };
+			const { header, fold } = folded([workflow("run-workflow", "failed"), child]);
+			assert.match(header, /^ \S Async agents · 1 failed$/);
+			assert.match(fold, /^ \S subagents \(1 failed\)$/);
+		});
+
+		it("reports running and queued runs the same way and leaves finished runs out while runs are active", () => {
+			const { header, fold } = folded([single("run-a"), single("run-b"), single("run-c", "queued"), single("run-d", "complete")]);
+			assert.match(header, /^ \S Async agents · 2 agents running, 1 queued$/);
+			assert.match(fold, /^ \S subagents \(2 agents running \d+s, 1 queued\)$/);
+		});
 	});
 
 	it("keeps a running child under the workflow run that resumed its stopped parent", () => {
@@ -139,11 +218,11 @@ describe("async widget layout", () => {
 
 		it("counts up from the start of the round", () => {
 			const show = foldedWidget();
-			assert.match(show([job("a", "running")]), /\(1\/1 running 0s\)$/);
+			assert.match(show([job("a", "running")]), /\(1 agent running 0s\)$/);
 			clock += 5_000;
-			assert.match(show([job("a", "running")]), /\(1\/1 running 5s\)$/);
+			assert.match(show([job("a", "running")]), /\(1 agent running 5s\)$/);
 			clock += 3_600_000;
-			assert.match(show([job("a", "running")]), /\(1\/1 running 1h0m5s\)$/);
+			assert.match(show([job("a", "running")]), /\(1 agent running 1h0m5s\)$/);
 		});
 
 		it("drops the elapsed time when the round ends and restarts it for the next round", () => {
@@ -153,9 +232,9 @@ describe("async widget layout", () => {
 			assert.match(show([job("a", "running")]), /running 10s\)$/);
 			assert.match(show([job("a", "complete")]), /\(1\/1 done\)$/);
 			clock += 7_000;
-			assert.match(show([job("a", "complete"), job("b", "running")]), /\(1\/2 running 0s\)$/);
+			assert.match(show([job("a", "complete"), job("b", "running")]), /\(1 agent running 0s\)$/);
 			clock += 4_000;
-			assert.match(show([job("a", "complete"), job("b", "running")]), /\(1\/2 running 4s\)$/);
+			assert.match(show([job("a", "complete"), job("b", "running")]), /\(1 agent running 4s\)$/);
 		});
 
 		it("keeps a separate clock per mounted widget", () => {
@@ -168,7 +247,7 @@ describe("async widget layout", () => {
 		});
 
 		it("starts a restored round at the oldest running job's start", () => {
-			assert.match(foldedWidget()([job("a", "running", clock - 12 * 60_000)]), /\(1\/1 running 12m0s\)$/);
+			assert.match(foldedWidget()([job("a", "running", clock - 12 * 60_000)]), /\(1 agent running 12m0s\)$/);
 		});
 	});
 });
