@@ -326,6 +326,26 @@ Programs in a Rex tab run under the Rex app's macOS privacy permissions. If Pi o
 
 To watch the tab, open the `subagents` session in Rex on that Mac. To watch it from this Mac, add that Mac's Rex server to your hosts here once (`rex hosts add workmac <endpoint>`; after `rex server tailscale on` there, `rex whoami` on that Mac shows its Tailscale address). Tab lifecycle and limits are the same as for `machine: "local"`.
 
+## Running a Pi child on another Herdr Core machine
+
+When this Pi runs in a Herdr Core terminal, `machine` can name another machine your core lists in `hc machine ls` (its name or its id). Give its repo root as for a Herdr saved machine or a Rex host:
+
+```json
+{
+  "subagents": {
+    "machines": {
+      "w1": { "cwd": "~/dev/app" }
+    }
+  }
+}
+```
+
+`machine: "w1"` then runs a native Pi child as a headless Herdr Core terminal on that machine, at an address like `w1/t7`, parented to this Pi's terminal, so the Herdr app shows it in its agent tree. pi-subagents asks this Pi's own core to start it (`terminal.run` with `on: "w1"`), so that machine needs neither Rex nor Herdr. The machine must be `connected` and reached directly: one reached through another machine (`via`) or a temporary one is refused. The bridge socket comes back through an SSH forward to the machine's `target` from `hc machine ls`, so SSH must work without a prompt (`ssh <target>` once to accept the host key).
+
+A name means the same machine whatever `hc` does at that moment. A name with a `rex` entry in your user settings stays a Rex host. A name the Herdr catalog lists (`herdr machine list`) stays that Herdr saved machine and never asks `hc`, even when `hc machine ls` lists the same name; Herdr not being installed counts as no saved machines, and any other Herdr failure fails the launch. Only a name neither of those knows is looked up with `hc machine ls`. When that lookup fails, the launch fails and says the lookup failed; it never picks another machine. In a Herdr pane the Herdr catalog decides, as for `local`.
+
+`cwd` works as for a Rex host: a relative step `cwd` joins the root, and an absolute or `~` path is used as given. The other machine needs Pi on its login shell's `PATH` and pi-subagents installed at the same version. Nothing local is copied: the child uses that machine's own credentials, agents and settings, and starts with the Herdr Core server's environment there. The child edits that machine's disk, so its changed files come from that machine's Git state. Lifecycle and limits are the same as for a Herdr Core `machine: "local"` child.
+
 ## Sandboxing background children with a launcher
 
 A launcher wraps an agent's background runner in a command you choose, so that agent can run in a different sandbox from the parent session. Define the command in the user config key [`runnerLaunchers`](configuration.md#runnerlaunchers), then name it in the agent file:
