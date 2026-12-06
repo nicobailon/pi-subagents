@@ -95,6 +95,8 @@ import {
 } from "./control-notices.ts";
 import { showUpgradeNotice } from "./upgrade-notice.ts";
 import { registerSubagentLaunchTool } from "./subagent-launch-tool.ts";
+import { registerRareTools } from "./rare-tools.ts";
+import type { FrontDeps } from "./typed-tools.ts";
 import { isSubagentToolName } from "../shared/subagent-tool-names.ts";
 
 const SLOW_RELOAD_PHASE_MS = 250;
@@ -763,15 +765,25 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		}
 		return facts;
 	};
+	// A script's launch outlives the script, so it does not take the script's signal.
+	const runTool: FrontDeps["run"] = (id, request, nested, signal, onUpdate, ctx) => nested
+		? executeSubagentReady(id, request, new AbortController().signal, onUpdate, ctx)
+		: executeSubagentCollapsed(id, request, signal ?? new AbortController().signal, onUpdate, ctx);
+	const flattenToolCall = (params: Record<string, unknown>) => flattenSubagentToolOptions(params, disabledFeatures);
+	const renderToolResult: NonNullable<FrontDeps["renderResult"]> = (result, options, theme, context) => {
+		clearLegacyResultAnimationTimer(context);
+		const renderedResult = { ...result, isError: context.isError };
+		return summaryInlineToolDisplay
+			? renderSubagentSummary(renderedResult, options, theme)
+			: renderSubagentResult(renderedResult, options, theme, undefined, config.mainWindowRenderer, foregroundDetachShortcut);
+	};
 	const { tool, taught } = createGuidedSubagentTool(pi, {
 		guide: guideFor,
-		flatten: (params) => flattenSubagentToolOptions(params, disabledFeatures),
+		flatten: flattenToolCall,
 		authorityPolicy: config.authorityPolicy,
 		disabled: disabledFeatures,
 		notes: (request, result, ctx) => callNotes(request, result, callFacts(request, result, ctx)),
-		run: (id, request, nested, signal, onUpdate, ctx) => nested
-			? executeSubagentReady(id, request, new AbortController().signal, onUpdate, ctx)
-			: executeSubagentCollapsed(id, request, signal ?? new AbortController().signal, onUpdate, ctx),
+		run: runTool,
 		renderCall(callArgs, theme) {
 			const args = liftArgsFields(callArgs);
 			const gap = " ".repeat(config.mainWindowRenderer?.horizontalSpacing ?? 1);
@@ -806,6 +818,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	});
 	pi.registerTool(tool);
 	taughtState = taught;
+	registerRareTools(pi, { flatten: flattenToolCall, run: runTool, authorityPolicy: config.authorityPolicy, renderResult: renderToolResult }, disabledFeatures);
 	// Declared with the same definition children use, so a fork's tool list equals this session's.
 	registerPinnedTool(pi, topLevelSupervisorTool());
 	registerSubagentLaunchTool(pi);
