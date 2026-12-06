@@ -478,7 +478,7 @@ Edge cases:
 - The bare string `"none"` is rejected; use `{ level: "none", reason: "..." }` instead.
 - `acceptance: false` is accepted only as a deprecated shorthand for disabling gates.
 - For reviewer/read-only calls, omit `acceptance`.
-- The explicit value `"reviewed"` is not a policy level: it remains schema-recognized only so semantic preflight can explain the mistake without spawning a child. To require review of a writer result, use `acceptance: { level: "checked", review: { required: true, agent: "reviewer" } }` and orchestrate the reviewer separately.
+- The explicit value `"reviewed"` is not a policy level: it remains schema-recognized only so semantic preflight can explain the mistake without spawning a child. `acceptance: { level: "checked", review: { required: true, agent: "reviewer" } }` only records that a writer result needs review: the run ends `review-required` instead of `checked`, and that does not fail it. The runtime does not launch the named reviewer, and no call can hand a reviewer's result to this gate, so the run never becomes `reviewed`. To have a writer's work reviewed, run the reviewer as its own step, for example in a workflow script that passes the writer's result to a `reviewer` child, and set `review: { required: false }` on the writer if it would otherwise require review.
 - With `agentContract: { version: 1 }`, omitted, `"auto"`, and `false` mean no acceptance request for that run; explicit acceptance is reported separately from execution.
 
 ### Evidence status
@@ -489,7 +489,7 @@ Acceptance provenance is stored separately from child prose. `evidenceStatus` pr
 - `attested`: child returned a structured acceptance report.
 - `checked`: runtime structural checks passed, such as required evidence and no staged files.
 - `verified`: configured runtime verification commands passed. Child-reported command success does not count.
-- `review-required`: required evidence passed, but no independent reviewer result has been supplied.
+- `review-required`: required evidence passed and the policy requires review. The runtime cannot take in a reviewer's result yet, so the run keeps this status.
 - `reviewed`: an independent reviewer result is present and has no blockers.
 - `rejected`: attestation, structural checks, verification, or review failed.
 
