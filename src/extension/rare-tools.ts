@@ -19,6 +19,8 @@ function fields(names: readonly string[], own: Record<string, TSchema> = {}): Re
 
 const ops = (values: readonly string[]) => Type.String({ enum: [...values] });
 const optionalString = (description: string) => Type.Optional(Type.String({ description }));
+// The project folder an action reads files from and resolves relative paths against; default: the session's.
+const cwd = Type.Optional(Type.String());
 const opActions = (prefix: string, values: readonly string[]) => Object.fromEntries(values.map((op) => [op, `${prefix}${op}`]));
 
 interface Family {
@@ -36,13 +38,20 @@ interface Family {
 const SCHEDULE: Family = {
 	name: "subagent_schedule",
 	feature: "schedules",
-	description: "Run a workflow script on a schedule: create with at, every or on; then list, show, history, pause, resume, run, run-due or delete by id. create with no script or file runs this reply's ```js workflow block.",
+	description: "Run a workflow script on a schedule. create needs a script (script, file, or with neither this reply's ```js workflow block) and one trigger: at alone (once), every alone (repeats), or every \"day\" or \"week\" with at \"HH:mm\" and timezone (\"week\" also needs on). Then list, show, history, pause, resume, run, run-due or delete by id.",
 	actions: opActions("schedule.", ["create", "list", "show", "history", "pause", "resume", "run", "run-due", "delete"]),
-	properties: fields(["id", "name", "script", "file", "args", "cwd", "at", "every", "on", "timezone", "catchUp", "overlap", "sessionOnly", "quiet", "missionId"], {
+	properties: fields(["id", "name", "script", "file", "args", "cwd", "at", "every", "on", "timezone", "catchUp", "overlap", "sessionOnly", "quiet", "missionId", "baseRef", "timeoutMs"], {
 		id: optionalString("Schedule id."),
 		script: optionalString("Workflow script source."),
 		file: optionalString("Workflow script path."),
+		cwd,
+		at: optionalString("Once: \"+10m\" or an ISO time with offset. With every \"day\"/\"week\": \"HH:mm\"."),
+		every: optionalString("\"30m\", \"6h\", \"2d\", \"2w\"; or \"day\"/\"week\" with at and timezone."),
+		on: Type.Optional(Type.Array(Type.String({ enum: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }), { minItems: 1, description: "Days, for every \"week\" only." })),
+		timezone: optionalString("\"UTC\" or an IANA name such as \"Europe/Berlin\"; for every \"day\"/\"week\" only."),
 		missionId: optionalString("Mission to attach each run to."),
+		baseRef: optionalString("Git ref that worktree children start from, such as HEAD or refs/heads/main."),
+		timeoutMs: Type.Optional(Type.Integer({ minimum: 1, description: "Deadline for each run." })),
 	}),
 	call: ({ script, file, ...rest }, action) => defined({
 		...rest,
@@ -55,41 +64,45 @@ const SCHEDULE: Family = {
 const MISSION: Family = {
 	name: "subagent_mission",
 	feature: "missions",
-	description: "Track a goal across runs: create, list, show, update, resolve-decision, attach-run, close.",
+	description: "Track a goal across runs: create with mission {title}; list; show, update (missionUpdate), resolve-decision (id, summary), attach-run (runId) or close by missionId.",
 	actions: opActions("mission.", ["create", "list", "show", "update", "resolve-decision", "attach-run", "close"]),
-	properties: fields(["missionId", "mission", "missionUpdate", "missionStatus", "missionScope", "id", "runId", "runMode", "runStatus", "agent", "summary"], {
+	properties: fields(["missionId", "mission", "missionUpdate", "missionStatus", "missionScope", "id", "runId", "runMode", "runStatus", "agent", "summary", "cwd"], {
+		cwd,
 		missionId: optionalString("Mission id."),
+		mission: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "create: {title, objective?, labels?}." })),
 		missionUpdate: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "Mission patch." })),
-		id: optionalString("Run id."),
+		id: optionalString("resolve-decision: the decision's id."),
 		runId: optionalString("Run id to attach."),
+		summary: optionalString("resolve-decision: the answer. close: a closing note."),
 	}),
 };
 
 const LANE: Family = {
 	name: "subagent_lane",
 	feature: "lane-management",
-	description: "Read or record a parallel lane's outcome in its handoff manifest: status, recordMerge, recordSupersession.",
+	description: "Read or record a parallel lane's outcome in its handoff manifest: status, recordMerge, recordSupersession. Each takes laneId and handoffPath.",
 	actions: opActions("lane.", ["status", "recordMerge", "recordSupersession"]),
-	properties: fields(["handoffPath", "laneId", "merge", "supersession"], {
-		merge: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "recordMerge evidence." })),
-		supersession: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "recordSupersession evidence." })),
+	properties: fields(["handoffPath", "laneId", "merge", "supersession", "cwd"], {
+		cwd,
+		merge: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "recordMerge: {prNumber, reviewedHead, mergeCommit, treeEquivalent: true|false|\"unknown\", postMergeChecks: \"recorded\"|\"unknown\", attestedBy, attestedAt}." })),
+		supersession: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "recordSupersession: {supersededBy, attestedBy, attestedAt}." })),
 	}),
 };
 
 const WORKTREE: Family = {
 	name: "subagent_worktree",
 	feature: "lane-management",
-	description: "Clean up subagent git worktrees (cleanup: mode plan, then apply with the reviewed planId) or discard a lane's worktree by handoffPath.",
+	description: "Clean up subagent git worktrees (cleanup: mode plan, then apply with repo and the reviewed planId) or discard a lane's worktree by handoffPath.",
 	actions: opActions("worktree.", ["cleanup", "discard"]),
-	properties: fields(["repo", "mode", "planId", "handoffPath"], { mode: Type.Optional(Type.String({ enum: ["plan", "apply"] })) }),
+	properties: fields(["repo", "mode", "planId", "handoffPath", "cwd"], { mode: Type.Optional(Type.String({ enum: ["plan", "apply"] })), cwd }),
 };
 
 const AGENT_EDIT: Family = {
 	name: "subagent_agent_edit",
 	feature: "agent-management",
-	description: "Write agent files: create or update with config (name, description, systemPrompt, tools, model, …); delete, eject, disable, enable or reset by agent.",
+	description: "Write agent files. create: config with name and description (both needed), scope \"user\" (default) or \"project\", systemPrompt, model, and tools or skills as one comma-separated string (\"read, bash\"). update: agent and the config fields to change. delete, eject, disable, enable or reset by agent.",
 	actions: opActions("", ["create", "update", "delete", "eject", "disable", "enable", "reset"]),
-	properties: fields(["agent", "config", "agentScope"]),
+	properties: fields(["agent", "config", "agentScope", "cwd"], { cwd }),
 };
 
 const REFINE: Family = {
@@ -97,24 +110,24 @@ const REFINE: Family = {
 	feature: "agent-management",
 	description: "Improve an agent's prompt from its past runs (refine), show the proposal, or roll it back.",
 	actions: { refine: "refine", show: "refine.show", rollback: "refine.rollback" },
-	properties: fields(["agent"]),
+	properties: fields(["agent", "cwd"], { cwd }),
 	scriptRefusal: () => "subagent_refine cannot run from a codemode script: it waits for a foreground reviewer child to finish.",
 };
 
 const WATCHDOG: Family = {
 	name: "subagent_watchdog",
 	feature: "watchdog",
-	description: "The watchdog that checks runs for stalls and drift: status, check, configure (model, thinking, scope, target), recommend-model.",
+	description: "The watchdog that checks runs for stalls and drift: status, check, configure, recommend-model. configure sets model and/or thinking for target main (this session, or scope user/project); target children, or child with agent, needs scope user or project.",
 	actions: opActions("watchdog.", ["status", "check", "configure", "recommend-model"]),
-	properties: fields(["model", "thinking", "scope", "target"], { model: optionalString("provider/id, or \"recommended\".") }),
+	properties: fields(["model", "thinking", "scope", "target", "agent"], { model: optionalString("provider/id, or \"recommended\"."), agent: optionalString("With target \"child\": the agent whose watchdog to set.") }),
 };
 
 const INSPECTOR: Family = {
 	name: "subagent_inspector",
 	feature: "panes",
-	description: "Open a run's child in a terminal pane to watch it (open, status, close), or print the command that opens it (command).",
+	description: "Open a run's child in a terminal pane to watch it (open, status, close by run id), or print the command that opens it (command).",
 	actions: opActions("inspector.", ["open", "command", "status", "close"]),
-	properties: fields(["id", "index", "focus"], { id: optionalString("Run id.") }),
+	properties: fields(["id", "index", "focus", "cwd"], { id: optionalString("Run id."), cwd }),
 };
 
 const PROJECT: Family = {

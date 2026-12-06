@@ -470,7 +470,7 @@ function applyAgentConfig(target: AgentConfig, cfg: Record<string, unknown>): st
 			else delete target.tools;
 			if (parsed.mcpDirectTools) target.mcpDirectTools = parsed.mcpDirectTools;
 			else delete target.mcpDirectTools;
-		} else return "config.tools must be a comma-separated string or false when provided.";
+		} else return "config.tools must be one comma-separated string, such as \"read, grep, bash\" (not an array), or false to clear it.";
 	}
 	if (hasKey(cfg, "excludeTools")) {
 		if (cfg.excludeTools === false || cfg.excludeTools === "") delete target.excludeTools;
@@ -490,7 +490,7 @@ function applyAgentConfig(target: AgentConfig, cfg: Record<string, unknown>): st
 			const skills = parseCsv(cfg.skills);
 			if (skills.length) target.skills = skills;
 			else delete target.skills;
-		} else return "config.skills must be a comma-separated string or false when provided.";
+		} else return "config.skills must be one comma-separated string of skill names, such as \"git, testing\" (not an array), or false to clear it.";
 	}
 	if (hasKey(cfg, "skillPath")) {
 		if (cfg.skillPath === false || cfg.skillPath === "") delete target.skillPath;
@@ -588,7 +588,7 @@ function applyAgentConfig(target: AgentConfig, cfg: Record<string, unknown>): st
 			const reads = parseCsv(cfg.reads);
 			if (reads.length) target.defaultReads = reads;
 			else delete target.defaultReads;
-		} else return "config.reads must be a comma-separated string or false when provided.";
+		} else return "config.reads must be one comma-separated string of paths, such as \"README.md, docs/plan.md\" (not an array), or false to clear it.";
 	}
 	if (hasKey(cfg, "progress")) {
 		if (typeof cfg.progress !== "boolean") return "config.progress must be a boolean when provided.";

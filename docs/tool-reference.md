@@ -73,6 +73,7 @@ These go in `subagent`'s `options`. A key turned off by [`disabledFeatures`](con
 | `extensionBindings` | object | - | Child-only plain JSON keyed by namespaces like `package.name/1`: at most 16 namespaces, depth 16, 256 properties, 16 KiB. Native Pi launches only. The child's extensions read it from `PI_SUBAGENT_EXTENSION_BINDINGS`. |
 | `fast` | boolean | `false` | Request the faster OpenAI service tier (see [`fastServiceTier`](configuration.md#fastservicetier)); may cost more. |
 | `gate` | string \| object | - | One host-run verification command, shorthand for verified acceptance. The object form `{ command, output?: "json", schema?, timeoutMs? }` is a [typed gate](#typed-gates). Excludes `acceptance` except `false`. |
+| `globalConcurrencyLimit` | integer ≥ 1 | config | Only with `tasks`, while workflow scripts are on: how many of the children run at once. |
 | `includeProgress` | boolean | `false` | Include full progress in the result. |
 | `lane` | object | - | Lane metadata for the run; see [workflows](workflows.md). |
 | `machine` | string | - | Run the child on a Herdr saved machine, a Rex host, a Herdr Core machine, or `"local"` (the terminal this Pi runs in); see [agents.md](agents.md#running-a-pi-child-on-this-machine-rex-herdr-or-herdr-core). |
@@ -82,6 +83,7 @@ These go in `subagent`'s `options`. A key turned off by [`disabledFeatures`](con
 | `outputMode` | `inline \| file-only` | `inline` | `file-only` returns a pointer to the saved `output` instead of its text. |
 | `outputSchema` | object/false | agent default | JSON schema for a structured result; `false` turns off an agent's default. |
 | `requireLauncher` | `{ name, definitionDigest }` | - | Refuse the launch unless it runs under that launcher; see [agents.md](agents.md). |
+| `reuseFrom` | string | - | Only with `tasks`, while workflow scripts are on: the id of a `tasks` run stopped by a reload or a Pi exit; its finished children are reused. See `subagent_workflow`'s `options.reuseFrom`. |
 | `sessionDir` | string | derived | Session log directory. |
 | `share` | boolean | `false` | Upload the session to a GitHub Gist; see [Session sharing](#session-sharing). |
 | `skill` | string/array/false | agent default | Skills for the child; `false` turns them off. |
@@ -123,6 +125,8 @@ subagent_agents({ agent: "scout" })
 |-------|------|--------------|
 | `agent` | string | Describe this agent. Without it, list agents. |
 | `search` | string | List only agents whose name, alias or description contains this text (case-insensitive). |
+| `agentScope` | `user \| project \| both` | Only user agents or only project agents. Default `both`. |
+| `cwd` | string | The project whose agents to read. Default: this session's folder. |
 
 A list shows at most 30 agents, then a `+N more` line that points at `search`. For agents that run on Pi, a description includes the acceptance level a single launch enforces. An agent the capability ceiling does not allow stays visible in a separate section instead of being hidden.
 
@@ -191,7 +195,7 @@ subagent_resume({ id: "<stopped-workflow-id>" })
 | `id` | string, required | The run to continue. |
 | `message` | string | The follow-up. Without it, see stopped workflows below. |
 | `index` | integer ≥ 0 | One child of a multi-child run. |
-| `options` | object | `model`, `timeoutMs`, `output`, `async`, `worktree`, `baseRef`, `acceptance`, `toolBudget`, `usageBudget` for the new run. |
+| `options` | object | For the new run: `model`, `timeoutMs`, `output`, `async`, `worktree`, `baseRef`, `acceptance`, `toolBudget`, `usageBudget`, `machine`, `context`, `skill`, `agentScope`, `artifacts`, `maxOutput`, `share`, `agentContract`, `fast`, `control`, `outputSchema`, `outputMode`, `lane`. Each works as the [launch option](#launch-options) or `subagent` field of the same name. |
 
 - Paused, completed and failed children can be resumed; stopped runs cannot. It does not interrupt a live run: use `subagent_steer`.
 - The run's child must have a saved session file. Nested runs can be resumed by nested id when their route or saved session is known.
@@ -277,13 +281,13 @@ subagent_workflow({ file: "./workflows/review.js", validate: true })
 |-------|------|--------------|
 | `script` | string | The script source. |
 | `file` | string | A script file. Relative paths resolve against `cwd`; a value without `/` gets `./` in front. |
-| `name` | `review \| run-ci` | A named workflow that pi-subagents ships. Several children at once without a script is `subagent`'s `tasks`. |
+| `name` | string | A named workflow: `review` or `run-ci`, which pi-subagents ships, or one that another extension registered (see [Trusted workflow resources](extension-api.md#trusted-workflow-resources)). Several children at once without a script is `subagent`'s `tasks`. |
 | `args` | object | Plain-JSON input the script reads. |
 | `cwd` | string | The workflow's working directory. |
 | `worktree` | boolean | Give each child its own git worktree; a child's own `worktree: false` overrides it. |
 | `async` | boolean | Workflows run in the background by default; `false` waits for the result. |
 | `validate` | boolean | Check the script without launching anything. Returns `{ ok, errors }` and fails the call when `ok` is false. |
-| `options` | object | `reuseFrom`, `globalConcurrencyLimit`, `maxSubagentSpawnsPerRun`, `preflight`, plus any [launch option](#launch-options) as a default for every child. |
+| `options` | object | `reuseFrom`, `globalConcurrencyLimit`, `maxSubagentSpawnsPerRun`, `preflight`; `timeoutMs`, a deadline for the whole workflow; `output`, a file for the workflow's result; `label`; and `model`, `context` or any [launch option](#launch-options) as a default for every child. |
 
 - Use at most one of `script`, `file` and `name`. With none of them, the call runs the reply's ```` ```js workflow ```` block, and two such calls in one reply are refused.
 - From a codemode script there is no reply block, so a call without a source is refused: `subagent_workflow reads a ```js block from the reply, which a codemode script has none of. Pass the script source as script, or a path as file.` From a script, `tools.subagent_workflow(...)` returns `{ runIds, background, text }`.
@@ -297,7 +301,7 @@ These tools are not declared up front. When a parent session starts, pi-subagent
 
 They need Pi's built-in tool search, which Pi registers by default. With `--no-extensions`, or a `-builtin:tool-search` entry in Pi's settings, the model cannot reach them, and a `subagent` call that asks for one of these features with `action` or inside `options` gets a message that says so. Load the built-in with `-e builtin:tool-search`, remove that settings entry, or turn on Pi's codemode, whose `searchTools()` also finds them.
 
-They belong to the namespace `subagents`. Only the parent session gets them, and a tool is registered only while its feature is on. Each tool picks its action with `op`; the other fields are flat.
+They belong to the namespace `subagents`. Only the parent session gets them, and a tool is registered only while its feature is on. Each tool picks its action with `op`; the other fields are flat. `cwd`, where a tool takes it, is the project folder the action works in, and relative paths resolve against it; it defaults to the session's folder.
 
 | Tool | `op` values | Not registered when |
 |------|-------------|---------------------|
@@ -316,7 +320,7 @@ They belong to the namespace `subagents`. Only the parent session gets them, and
 
 ### `subagent_schedule`
 
-Runs a workflow later or on a timetable. Fields: `id`, `name`, `script`, `file`, `args`, `cwd`, `at`, `every`, `on`, `timezone`, `catchUp`, `overlap`, `sessionOnly`, `quiet`, `missionId`.
+Runs a workflow later or on a timetable. Fields: `id`, `name`, `script`, `file`, `args`, `cwd`, `at`, `every`, `on`, `timezone`, `catchUp`, `overlap`, `sessionOnly`, `quiet`, `missionId`, `baseRef`, `timeoutMs`.
 
 ```ts
 subagent_schedule({ op: "create", name: "pr-review", file: "./review.js", every: "week", on: ["mon", "tue", "wed", "thu", "fri"], at: "09:00", timezone: "Europe/Berlin" })
@@ -324,11 +328,11 @@ subagent_schedule({ op: "list" })
 subagent_schedule({ op: "pause", id: "<schedule-id>" })
 ```
 
-`create` takes a script as `script` or `file`; with neither, it reads the reply's ```` ```js workflow ```` block. A single child is `runs.run("main", { agent, task })`. `at` accepts a delay like `+10m`, an ISO time with a timezone, or `HH:mm`. `every` accepts a fixed interval, or `day`/`week` with `at: "HH:mm"` and an IANA `timezone` (or `UTC`). Weekly `on` is a list of `mon` to `sun`; daily schedules leave it out. Missing local times are skipped; repeated times fire once. `catchUp` is `latest` (default) or `none`; `overlap: "skip"` skips a fire while the previous one runs. `sessionOnly: true` ties the schedule to the session that made it. `quiet: true` keeps successful automatic fires from waking the parent; failed, stopped or paused runs still wake it. `missionId` attaches each fire to an existing mission. The other ops take `id`. See [missions and schedules](missions.md#schedules).
+`create` takes a script as `script` or `file`; with neither, it reads the reply's ```` ```js workflow ```` block. A single child is `runs.run("main", { agent, task })`. It needs exactly one trigger: `at` alone runs once, after a delay like `+10m` or at an ISO time with a timezone; `every` alone repeats at a fixed interval such as `30m`, `6h`, `2d` or `2w`; `every: "day"` or `"week"` repeats at `at: "HH:mm"` in `timezone` (an IANA name or `UTC`), and both must be given. Weekly `on` is a list of `mon` to `sun`; daily schedules leave it out, and `on` or `timezone` without `every: "day"` or `"week"` is refused. Missing local times are skipped; repeated times fire once. `catchUp` is `latest` (default) or `none`; `overlap: "skip"` skips a fire while the previous one runs. `sessionOnly: true` ties the schedule to the session that made it. `quiet: true` keeps successful automatic fires from waking the parent; failed, stopped or paused runs still wake it. `missionId` attaches each fire to an existing mission. `baseRef` is the Git ref that worktree children of each fire start from, as in `subagent`'s `options.baseRef`. `timeoutMs` is a deadline for each fire. The other ops take `id`. See [missions and schedules](missions.md#schedules).
 
 ### `subagent_mission`
 
-Durable mission records that group runs. Fields: `missionId`, `mission`, `missionUpdate`, `missionStatus`, `missionScope`, `id`, `runId`, `runMode`, `runStatus`, `agent`, `summary`.
+Durable mission records that group runs. Fields: `missionId`, `mission`, `missionUpdate`, `missionStatus`, `missionScope`, `id`, `runId`, `runMode`, `runStatus`, `agent`, `summary`, `cwd`.
 
 ```ts
 subagent_mission({ op: "create", mission: { title: "Auth refresh" } })
@@ -336,19 +340,19 @@ subagent_mission({ op: "show", missionId: "<mission-id>" })
 subagent_mission({ op: "close", missionId: "<mission-id>", summary: "Shipped in #123" })
 ```
 
-`create` takes `mission` (`{ title or summary, objective?, labels? }`); `show`, `update` (`missionUpdate`), `resolve-decision`, `attach-run` (`id` or `runId`) and `close` (`summary`) take `missionId`. `missionScope` is `project` (default) or `global`. See [missions.md](missions.md).
+`create` takes `mission` (`{ title or summary, objective?, labels? }`); `show`, `update` (`missionUpdate`), `resolve-decision` (`id`, the decision's id, and `summary`, the answer), `attach-run` (`runId`, or the run id as `id`) and `close` (`summary`, optional) take `missionId`. `missionScope` is `project` (default) or `global`. See [missions.md](missions.md).
 
 ### `subagent_lane`
 
-Records merge or replacement evidence for a lane in a parallel handoff manifest. Fields: `handoffPath`, `laneId`, `merge`, `supersession`. See [Lane merge evidence and cleanup eligibility](#lane-merge-evidence-and-cleanup-eligibility).
+Records merge or replacement evidence for a lane in a parallel handoff manifest. Fields: `handoffPath`, `laneId`, `merge`, `supersession`, `cwd`. Every op takes `laneId` and `handoffPath`. See [Lane merge evidence and cleanup eligibility](#lane-merge-evidence-and-cleanup-eligibility).
 
 ### `subagent_worktree`
 
-Cleans up or discards managed worktrees. Fields: `repo`, `mode` (`plan` or `apply`), `planId`, `handoffPath`. `cleanup` with `mode: "plan"` saves a plan; `mode: "apply"` with the reviewed `planId` removes what the plan allows. `discard` takes `handoffPath` and is the separate, explicitly authorized destructive discard. See [Reviewed worktree cleanup](#reviewed-worktree-cleanup).
+Cleans up or discards managed worktrees. Fields: `repo`, `mode` (`plan` or `apply`), `planId`, `handoffPath`, `cwd`. `cleanup` with `mode: "plan"` saves a plan; `mode: "apply"` with `repo` and the reviewed `planId` removes what the plan allows. `discard` takes `handoffPath` and is the separate, explicitly authorized destructive discard. See [Reviewed worktree cleanup](#reviewed-worktree-cleanup).
 
 ### `subagent_agent_edit`
 
-Creates and changes agent files. Fields: `agent`, `config`, `agentScope`.
+Creates and changes agent files. Fields: `agent`, `config`, `agentScope`, `cwd`.
 
 ```ts
 subagent_agent_edit({ op: "create", config: { name: "auditor", description: "Audits dependencies", systemPrompt: "You audit…", tools: "read, grep, bash", scope: "project" } })
@@ -356,22 +360,23 @@ subagent_agent_edit({ op: "update", agent: "auditor", config: { model: "openai/g
 subagent_agent_edit({ op: "disable", agent: "reviewer" })
 ```
 
-- `create` reads `config.scope`, not `agentScope`. `config.name` is the local name; `config.package` registers the runtime name as `{package}.{name}`.
+- `create` needs `config.name` and `config.description`. It reads `config.scope` (`user`, the default, or `project`), not `agentScope`. `config.name` is the local name; `config.package` registers the runtime name as `{package}.{name}`.
+- `config.tools`, `config.skills` and `config.reads` take one comma-separated string, such as `"read, grep, bash"`, not a list; `false` clears them.
 - `config.aliases` takes a comma-separated string, a list, or `false` to clear them.
 - `update` and `delete` take the runtime name, and `agentScope` only when that name exists in several scopes. Set an optional string field to `false` or `""` to clear it.
 - `eject`, `disable`, `enable` and `reset` are for builtin agents; see [agents.md](agents.md#overriding-builtins).
 
 ### `subagent_refine`
 
-Manages project-local refinement overlays for one agent. Field: `agent`. `refine` starts one, `show` shows it, `rollback` undoes it. Refused from codemode scripts, because it waits for a foreground reviewer child to finish. `/subagents-refine <agent>` does the same. See [agents.md](agents.md#refinement-overlays).
+Manages project-local refinement overlays for one agent. Fields: `agent`, `cwd`. `refine` starts one, `show` shows it, `rollback` undoes it. Refused from codemode scripts, because it waits for a foreground reviewer child to finish. `/subagents-refine <agent>` does the same. See [agents.md](agents.md#refinement-overlays).
 
 ### `subagent_watchdog`
 
-Checks and configures the watchdog reviewer. Fields: `model` (`"recommended"` or `provider/id`), `thinking` (`off` to `max`, `inherit`, or `false`), `scope` (`session`, the default, `user` or `project`; only an explicit scope persists), `target` (`main`, `children` or `child`). See [watchdog.md](watchdog.md).
+Checks and configures the watchdog reviewer. Fields: `model` (`"recommended"` or `provider/id`), `thinking` (`off` to `max`, `inherit`, or `false`), `scope` (`session`, the default, `user` or `project`; only an explicit scope persists), `target` (`main`, `children` or `child`), `agent` (with `target: "child"`, the agent to set it for). `configure` needs `model`, `thinking` or both; the `session` scope sets only `target: "main"`. See [watchdog.md](watchdog.md).
 
 ### `subagent_inspector`
 
-Opens an inspector pane for a background run. Fields: `id`, `index`, `focus`. `command` returns a standalone command without contacting a host; `open` picks an available inspector plugin; `status` and `close` use the plugin that owns the pane. Closing an inspector never stops the run. See [extension-api.md](extension-api.md).
+Opens an inspector pane for a background run. Fields: `id`, `index`, `focus`, `cwd`. `command` returns a standalone command without contacting a host; `open` picks an available inspector plugin; `status` and `close` use the plugin that owns the pane. Closing an inspector never stops the run. See [extension-api.md](extension-api.md).
 
 ### `subagent_project`
 

@@ -5,11 +5,13 @@ import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, toToolDeclaration, type Message } from "@earendil-works/pi-ai";
 import { createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { Value } from "typebox/value";
 import registerSubagentExtension from "../../src/extension/index.ts";
 import { CHILD_LAUNCH_FACT, coreFronts, launchFacts, waitFront, type CoreToolOptions } from "../../src/extension/core-tools.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
 import { registerFronts } from "../../src/extension/typed-tools.ts";
 import { resolveDisabledFeatureSurface } from "../../src/shared/disabled-features.ts";
+import { registerWorkflowResource } from "../../src/workflows/workflow-resources.ts";
 import type { Details } from "../../src/shared/types.ts";
 import { createMockPi } from "../support/mock-pi.ts";
 
@@ -38,9 +40,11 @@ describe("each core tool", () => {
 			["subagent", { agent: "scout", task: "t", context: "fork", label: "Scan", options: { acceptance: false } }, [{ agent: "scout", task: "t", context: "fork", label: "Scan", acceptance: false }]],
 			["subagent", { tasks: [{ agent: "a", task: "x", model: "p/m" }], worktree: true, output: false }, [{ workflow: "parallel", args: { tasks: [{ agent: "a", task: "x", model: "p/m" }] }, worktree: true, output: false }]],
 			["subagent", { agent: "scout", task: "t", output: "false" }, [{ agent: "scout", task: "t", output: false }]],
+			["subagent", { tasks: [{ agent: "a", task: "x" }], options: { globalConcurrencyLimit: 2, reuseFrom: "wf0" } }, [{ workflow: "parallel", args: { tasks: [{ agent: "a", task: "x" }] }, globalConcurrencyLimit: 2, reuseFrom: "wf0" }]],
 			["subagent_agents", {}, [{ action: "list" }]],
 			["subagent_agents", { search: "review" }, [{ action: "list", search: "review" }]],
 			["subagent_agents", { agent: "scout" }, [{ action: "get", agent: "scout" }]],
+			["subagent_agents", { agentScope: "project", cwd: "/repo" }, [{ action: "list", agentScope: "project", cwd: "/repo" }]],
 			["subagent_status", { id: "r1" }, [{ action: "status", id: "r1" }]],
 			["subagent_status", { id: "r1", view: "transcript", index: 1, lines: 20 }, [{ action: "status", id: "r1", view: "transcript", index: 1, lines: 20 }]],
 			["subagent_status", { id: "r1", view: "children" }, [{ action: "children.list", id: "r1" }]],
@@ -48,6 +52,7 @@ describe("each core tool", () => {
 			["subagent_steer", { id: "r1", message: "m", index: 0, mode: "follow_up" }, [{ action: "steer", id: "r1", message: "m", index: 0, mode: "follow_up" }]],
 			["subagent_resume", { id: "r1", message: "m", options: { model: "p/m", timeoutMs: 5000 } }, [{ action: "resume", id: "r1", message: "m", model: "p/m", timeoutMs: 5000 }]],
 			["subagent_resume", { id: "wf1" }, [{ action: "resume", id: "wf1" }]],
+			["subagent_resume", { id: "r1", options: { machine: "local", context: "fork", skill: "git", outputMode: "file-only" } }, [{ action: "resume", id: "r1", machine: "local", context: "fork", skill: "git", outputMode: "file-only" }]],
 			["subagent_stop", { ids: ["r1"], interrupt: true }, [{ action: "interrupt", id: "r1" }]],
 			["subagent_stop", { ids: ["r1"], drain: true }, [{ action: "stop", id: "r1", drain: true }]],
 			["subagent_stop", { ids: ["r1", "r2"] }, [{ action: "stop", id: "r1" }, { action: "stop", id: "r2" }]],
@@ -60,6 +65,8 @@ describe("each core tool", () => {
 			["subagent_workflow", { name: "review", options: { reuseFrom: "wf0", toolBudget: { hard: 5 } } }, [{ workflow: "review", reuseFrom: "wf0", toolBudget: { hard: 5 } }]],
 			["subagent_workflow", { script: "return 1;", async: true }, [{ async: true, workflowScript: "return 1;" }]],
 			["subagent_workflow", { file: "scan.js", validate: true }, [{ action: "validate", workflow: "./scan.js" }]],
+			["subagent_workflow", { name: "extension-flow", options: { timeoutMs: 600000, model: "p/m", output: "report.md", label: "Nightly", context: "fresh" } }, [{ workflow: "extension-flow", timeoutMs: 600000, model: "p/m", output: "report.md", label: "Nightly", context: "fresh" }]],
+			["subagent_workflow", { script: "return 1;", options: { output: "false" } }, [{ workflowScript: "return 1;", output: false }]],
 		];
 		for (const [name, params, expected] of cases) {
 			requests.length = 0;
@@ -73,7 +80,7 @@ describe("each core tool", () => {
 		const refusals: Array<[string, Record<string, unknown>, RegExp]> = [
 			["subagent", { agent: "a", task: "t", tasks: [{ agent: "a", task: "t" }] }, /^Error: subagent: pass agent and task, or tasks, not both\.$/],
 			["subagent", { agent: "a", task: "t", options: { view: "fleet" } }, /^Error: subagent: unknown options key 'view'\. Valid options: acceptance, /],
-			["subagent_resume", { id: "r1", options: { context: "fork" } }, /^Error: subagent_resume: unknown options key 'context'\. Valid options: acceptance, async, baseRef, model, output, timeoutMs, toolBudget, usageBudget, worktree\.$/],
+			["subagent_resume", { id: "r1", options: { view: "fleet" } }, /^Error: subagent_resume: unknown options key 'view'\. Valid options: acceptance, agentContract, agentScope, artifacts, async, baseRef, context, control, fast, lane, machine, maxOutput, model, output, outputMode, outputSchema, share, skill, timeoutMs, toolBudget, usageBudget, worktree\.$/],
 			["subagent_workflow", { script: "return 1;", file: "a.js" }, /^Error: subagent_workflow: pass one of script, file or name\.$/],
 			["subagent_status", { view: "debug" }, /^Error: subagent_status: view "debug" needs id\.$/],
 			["subagent_stop", { ids: ["r1", "r2"], childId: "c" }, /^Error: subagent_stop: drain and childId take a single id\.$/],
@@ -120,6 +127,15 @@ describe("each core tool", () => {
 		assert.deepEqual(requests, [{ tasks: [{ agent: "a", task: "x" }] }, { task: "goal", chain: [{ agent: "a" }, { agent: "b", task: "{previous}" }] }]);
 		assert.throws(() => tools.get("subagent")!.prepare!({ workflow: "parallel", args: { tasks: [] } }), { message: "subagent: for several children at once pass tasks:[{agent, task}], or steps in order as options.chain." });
 		assert.throws(() => coreToolsWithRecorder().tools.get("subagent")!.prepare!({ args: {} }), { message: "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow." });
+	});
+
+	it("declare the fields a model could send the old subagent tool for these actions", () => {
+		const fronts = new Map(coreFronts().map((front) => [front.name, front]));
+		const accepted: Array<[string, Record<string, unknown>]> = [
+			["subagent_workflow", { name: "extension-flow" }],
+			["subagent_agents", { agent: "scout", agentScope: "project", cwd: "/repo" }],
+		];
+		for (const [name, params] of accepted) assert.ok(Value.Check(fronts.get(name)!.parameters, params), `${name} ${JSON.stringify(params)}`);
 	});
 });
 
@@ -293,6 +309,22 @@ describe("the parent session's subagent tools", () => {
 			assert.deepEqual([launched!.timeoutMs, resumed!.timeoutMs], ui ? [undefined, undefined] : [1_800_000, 1_800_000], results(session).map((reply) => reply.text).join("\n---\n"));
 			assert.equal(resumedTimed!.timeoutMs, 7_200_000, resumedTimed!.text);
 		}
+	});
+
+	it("give a whole workflow the deadline in options.timeoutMs, and run a workflow another extension registered by name", { timeout: 60_000 }, async () => {
+		const registerFlow: ExtensionFactory = (pi) => pi.on("session_start", (_event, ctx) => {
+			registerWorkflowResource({ sessionId: ctx.sessionManager.getSessionId(), definition: { name: "extension-flow", version: 1, resolve: () => ({ script: "return 'flow ok';" }) } });
+		});
+		const session = await startParent([["subagent_workflow", { script: "return 'done';", options: { timeoutMs: 45_000 } }], ["subagent_workflow", { name: "extension-flow", async: false }], "ok"], { extensions: [registerFlow] });
+		await session.prompt("go");
+		const [timed, named] = results(session);
+		assert.equal(timed!.isError, false, timed!.text);
+		const asyncDir = (session.messages as Array<{ role: string; details?: { asyncDir?: string } }>).find((message) => message.role === "toolResult")?.details?.asyncDir;
+		assert.ok(asyncDir, timed!.text);
+		const status = JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf8")) as { timeoutMs?: number; deadlineAt?: number; startedAt: number };
+		assert.deepEqual([status.timeoutMs, status.deadlineAt! - status.startedAt], [45_000, 45_000]);
+		assert.equal(named!.isError, false, named!.text);
+		assert.match(named!.text, /flow ok/);
 	});
 
 	it("stop or interrupt a list of ids in one call, one line per entry", { timeout: 90_000 }, async () => {

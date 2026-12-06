@@ -6,6 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, type Message } from "@earendil-works/pi-ai";
 import { createCodemodeExtension, createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession, type ExtensionAPI, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import registerSubagentExtension from "../../src/extension/index.ts";
+import { Value } from "typebox/value";
 import { rareFronts, unreachableRareToolText } from "../../src/extension/rare-tools.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
 import { registerFronts } from "../../src/extension/typed-tools.ts";
@@ -67,9 +68,9 @@ async function runSession(options: { steps: Step[]; sessionManager?: SessionMana
 		await session.bindExtensions({});
 		const registered = api!.getAllTools().map((tool) => tool.name);
 		await session.prompt("Go.");
-		const results = (session.messages as Array<{ role: string; toolName?: string; isError?: boolean; content?: Array<{ text?: string }> }>)
+		const results = (session.messages as Array<{ role: string; toolName?: string; isError?: boolean; content?: Array<{ text?: string }>; details?: { schedules?: { records?: Array<Record<string, unknown>> } } }>)
 			.filter((message) => message.role === "toolResult")
-			.map((message) => ({ tool: message.toolName, isError: message.isError === true, text: (message.content ?? []).map((part) => part.text ?? "").join("\n") }));
+			.map((message) => ({ tool: message.toolName, isError: message.isError === true, text: (message.content ?? []).map((part) => part.text ?? "").join("\n"), schedules: message.details?.schedules?.records }));
 		return { requests, results, registered, sessionManager };
 	} finally {
 		// SAFETY: AgentSession exposes its extension runner; its public type omits emit.
@@ -156,6 +157,21 @@ it("refuse subagent_refine from a codemode script, which cannot wait for its rev
 	assert.deepEqual(requests, [{ action: "refine.show", agent: "reviewer" }], "the model itself may call it");
 });
 
+it("declare the fields a model could send the old subagent tool for their actions", () => {
+	const fronts = new Map(rareFronts(undefined).map((front) => [front.name, front]));
+	const accepted: Array<[string, Record<string, unknown>]> = [
+		["subagent_schedule", { op: "create", every: "6h", file: "nightly.js", baseRef: "main", timeoutMs: 600000, cwd: "/repo" }],
+		["subagent_mission", { op: "show", missionId: "m1", cwd: "/repo" }],
+		["subagent_lane", { op: "status", laneId: "l1", handoffPath: "h.json", cwd: "/repo" }],
+		["subagent_worktree", { op: "cleanup", mode: "plan", cwd: "/repo" }],
+		["subagent_agent_edit", { op: "update", agent: "auditor", config: { tools: "read, bash" }, cwd: "/repo" }],
+		["subagent_refine", { op: "show", agent: "reviewer", cwd: "/repo" }],
+		["subagent_watchdog", { op: "configure", target: "child", agent: "worker", scope: "project", model: "p/m" }],
+		["subagent_inspector", { op: "open", id: "r1", cwd: "/repo" }],
+	];
+	for (const [name, params] of accepted) assert.ok(Value.Check(fronts.get(name)!.parameters, params), `${name} ${JSON.stringify(params)}`);
+});
+
 it("an old rare action names its tool and how to reach it when Pi's tool_search is not registered", () => {
 	assert.match(unreachableRareToolText("schedule.create")!, /^subagent: 'schedule\.create' is done by subagent_schedule, .*tool_search is not registered here\. Start Pi with -e builtin:tool-search .*searchTools\(\)/);
 	assert.match(unreachableRareToolText("mission.close")!, /subagent_mission/);
@@ -168,7 +184,7 @@ describe("rare tools", () => {
 			extensions: [createToolSearchExtension()],
 			steps: [
 				["tool_search", { query: "schedule" }],
-				["subagent_schedule", { op: "create", name: "nightly", file: "nightly.js", every: "day", at: "09:00", timezone: "UTC" }],
+				["subagent_schedule", { op: "create", name: "nightly", file: "nightly.js", every: "day", at: "09:00", timezone: "UTC", baseRef: "refs/heads/main", timeoutMs: 600000 }],
 				["subagent_schedule", { op: "list" }],
 			],
 		});
@@ -177,6 +193,7 @@ describe("rare tools", () => {
 		assert.ok(declared(requests[1]!).includes("subagent_schedule"), declared(requests[1]!).join(", "));
 		const [, created, listed] = results;
 		assert.equal(created?.isError, false, created?.text);
+		assert.deepEqual(created!.schedules?.map((schedule) => [(schedule.target as Record<string, unknown>).baseRef, schedule.timeoutMs]), [["refs/heads/main", 600000]]);
 		assert.match(listed!.text, /nightly/);
 	});
 

@@ -36,8 +36,13 @@ const LAUNCH = strict({
 
 /** Launch fields the model passes in `subagent.options`; `chain` only replaces workflow scripts. */
 const LAUNCH_OPTION_KEYS = ["acceptance", "agentContract", "agentScope", "artifacts", "baseRef", "chatProgress", "checkpointBeforeDeadlineMs", "control", "extensionBindings", "fast", "gate", "includeProgress", "lane", "machine", "maxOutput", "mission", "missionId", "outputMode", "outputSchema", "requireLauncher", "sessionDir", "share", "skill", "toolBudget", "toolTimeoutMs", "usageBudget"];
-const WORKFLOW_OPTION_KEYS = ["reuseFrom", "globalConcurrencyLimit", "maxSubagentSpawnsPerRun", "preflight", ...LAUNCH_OPTION_KEYS];
-const RESUME_OPTION_KEYS = ["model", "timeoutMs", "output", "async", "worktree", "baseRef", "acceptance", "toolBudget", "usageBudget"];
+// `tasks` runs as the named workflow "parallel", which takes these two.
+const TASKS_OPTION_KEYS = ["globalConcurrencyLimit", "reuseFrom"];
+// A workflow's own deadline, its report file and the defaults its children start with.
+const WORKFLOW_DEFAULT_KEYS = ["timeoutMs", "model", "output", "context", "label"];
+const WORKFLOW_OPTION_KEYS = ["reuseFrom", "globalConcurrencyLimit", "maxSubagentSpawnsPerRun", "preflight", ...WORKFLOW_DEFAULT_KEYS, ...LAUNCH_OPTION_KEYS];
+// Every field the executor reads when it continues a run.
+const RESUME_OPTION_KEYS = ["model", "timeoutMs", "output", "async", "worktree", "baseRef", "acceptance", "toolBudget", "usageBudget", "machine", "context", "skill", "agentScope", "artifacts", "maxOutput", "share", "agentContract", "fast", "control", "outputSchema", "outputMode", "lane"];
 
 function checkOptions(tool: string, options: unknown, valid: readonly string[]): Record<string, unknown> | undefined {
 	if (options === undefined) return undefined;
@@ -106,7 +111,7 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 		},
 		call: ({ tasks, agent, task, options: rawOptions, output, ...rest }) => {
 			if (tasks !== undefined && (agent !== undefined || task !== undefined)) throw new Error("subagent: pass agent and task, or tasks, not both.");
-			const { chain, ...launchOptions } = checkOptions("subagent", rawOptions, scripts ? LAUNCH_OPTION_KEYS : [...LAUNCH_OPTION_KEYS, "chain"]) ?? {};
+			const { chain, ...launchOptions } = checkOptions("subagent", rawOptions, [...LAUNCH_OPTION_KEYS, ...TASKS_OPTION_KEYS, ...(scripts ? [] : ["chain"])]) ?? {};
 			// Pi's validation leaves "false" a string here, since output also takes a path.
 			const flat = { ...rest, output: output === "false" ? false : output, ...(chain !== undefined ? { chain } : {}), ...(Object.keys(launchOptions).length ? { options: launchOptions } : {}) };
 			if (tasks === undefined) return defined({ agent, task, ...flat });
@@ -121,7 +126,7 @@ const WORKFLOW: Front = {
 	parameters: strict({
 		script: str(),
 		file: str(),
-		name: Type.Optional(Type.String({ enum: ["review", "run-ci"] })),
+		name: str("review, run-ci, or a workflow an extension registered"),
 		args: object(),
 		cwd: str(),
 		worktree: bool(),
@@ -134,12 +139,17 @@ const WORKFLOW: Front = {
 	structured: launchResult,
 	call: ({ script, file, name, validate, options, ...rest }) => {
 		if ([script, file, name].filter((source) => source !== undefined).length > 1) throw new Error("subagent_workflow: pass one of script, file or name.");
+		// model, output and label are top-level fields of the flat request, not options.
+		const { model, output, label, ...workflowOptions } = checkOptions("subagent_workflow", options, WORKFLOW_OPTION_KEYS) ?? {};
 		return defined({
 			...rest,
+			model,
+			output: output === "false" ? false : output,
+			label,
 			action: validate === true ? "validate" : undefined,
 			workflow: typeof file === "string" ? scriptPath(file) : name ?? (script === undefined ? true : undefined),
 			workflowScript: script,
-			options: checkOptions("subagent_workflow", options, WORKFLOW_OPTION_KEYS),
+			options: Object.keys(workflowOptions).length ? workflowOptions : undefined,
 		});
 	},
 };
@@ -152,9 +162,9 @@ export function coreFronts(options: CoreToolOptions = {}): Front[] {
 		{
 			name: "subagent_agents",
 			description: "List the agents you can launch, or describe one. Schedules, missions, worktree cleanup, agent files, lanes, watchdog, panes, spawn budgets, child commands and dismissing runs have tools of their own: find them with tool_search.",
-			parameters: strict({ agent: str(), search: str() }),
+			parameters: strict({ agent: str(), search: str(), agentScope: Type.Optional(Type.String({ enum: ["user", "project", "both"] })), cwd: str() }),
 			exposure: "direct",
-			call: ({ agent, search }) => defined({ action: agent === undefined ? "list" : "get", agent, search }),
+			call: ({ agent, ...rest }) => defined({ action: agent === undefined ? "list" : "get", agent, ...rest }),
 		},
 		{
 			name: "subagent_status",
