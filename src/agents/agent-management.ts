@@ -41,6 +41,7 @@ import { previewDisplayText } from "../shared/display-text.ts";
 import { capabilityCeilingAgentRestrictionSources, isAgentAllowedByCapabilityCeiling, resolveCurrentSubagentCapabilityCeiling } from "../runs/shared/capability-ceiling.ts";
 import { mergeRuntimeAgents, type RuntimeAgentOwner } from "./runtime-agent-registry.ts";
 import { listExternalJobProviders } from "../api/external-job-provider.ts";
+import { toolCall } from "../shared/tool-call.ts";
 
 type ManagementAction = "list" | "get" | "models" | "create" | "update" | "delete" | "eject" | "disable" | "enable" | "reset";
 type ManagementScope = "user" | "project";
@@ -227,7 +228,7 @@ function modelWarning(ctx: ManagementContext, model: string | undefined): string
 	if (!model) return undefined;
 	const found = ctx.modelRegistry.getAvailable().some((m) => `${m.provider}/${m.id}` === model || m.id === model);
 	if (found) return undefined;
-	return `Warning: model '${model}' is not in the current model registry. Run subagent({ action: "models" }) to list valid provider/id selectors, then use the exact provider/id form (bare ids resolve only when unique).`;
+	return `Warning: model '${model}' is not in the current model registry. /subagents-models lists valid provider/id selectors; use the exact provider/id form (bare ids resolve only when unique).`;
 }
 
 function skillsWarning(cwd: string, agent: Pick<AgentConfig, "skills" | "skillPath" | "filePath">): string | undefined {
@@ -1025,7 +1026,7 @@ export function handleList(params: ManagementParams, ctx: ManagementContext): Ag
 		...formatAgentListSections(shownAgents, providerNameSet, formatLine),
 	];
 	appendRestrictedAgentLines({ lines, agents: shownRestrictedAgents, sources: restrictedSources, providerNames: providerNameSet, formatLine });
-	if (omittedCount > 0) lines.push("", `+${omittedCount} more; narrow with {action:"list", options:{search:"<term>"}}`);
+	if (omittedCount > 0) lines.push("", `+${omittedCount} more; narrow with ${toolCall("subagent_agents", { search: "<term>" })}`);
 	appendExternalJobRegistryLine(lines, [...agents, ...restrictedAgents], providerStatus);
 	appendAgentDiagnosticLines(lines, d.agentDiagnostics);
 	if (proactiveSuggestions.length) lines.push("", ...proactiveSuggestions);
@@ -1320,7 +1321,7 @@ function handleEject(params: ManagementParams, ctx: ManagementContext): AgentToo
 	const runtimeName = source.name;
 	const existingCustom = (scope === "user" ? d.user : d.project).find((a) => a.name === runtimeName);
 	if (existingCustom) {
-		return result(`Agent '${runtimeName}' is already a custom ${scope} agent at ${existingCustom.filePath}. Edit it with { action: "update", agent: "${runtimeName}" } or delete it first.`, true);
+		return result(`Agent '${runtimeName}' is already a custom ${scope} agent at ${existingCustom.filePath}. Edit it with ${toolCall("subagent_agent_edit", { op: "update", agent: runtimeName })} or delete it first.`, true);
 	}
 	if (nameExistsInScope(ctx, scope, runtimeName)) {
 		return result(`An agent named '${runtimeName}' already exists in ${scope} scope. Remove or rename it first.`, true);
@@ -1364,7 +1365,7 @@ function handleDisable(params: ManagementParams, ctx: ManagementContext): AgentT
 	const after = resolveEffectiveAgent(discoverCatalog(ctx), raw).agent;
 	if (after?.disabled === true) {
 		ctx.onAgentsChanged?.();
-		return result(`Disabled agent '${runtimeName}' via ${scope} settings override at ${settingsPath}. It is now hidden from runtime discovery and { action: "list" }.`);
+		return result(`Disabled agent '${runtimeName}' via ${scope} settings override at ${settingsPath}. It is now hidden from runtime discovery and subagent_agents.`);
 	}
 	const winningScope = after?.override ? overrideFieldFile(after.override, "disabled").scope : "project";
 	return result(`Wrote a disabled override for '${runtimeName}' at ${settingsPath}, but the agent is still enabled. A higher-precedence ${winningScope} override is likely winning. Try agentScope: '${winningScope}'.`, true);
@@ -1415,7 +1416,7 @@ function handleReset(params: ManagementParams, ctx: ManagementContext): AgentToo
 	if (!bundled) {
 		const custom = [...d.user, ...d.project].find((a) => a.name === raw || a.name === sanitized);
 		if (custom) {
-			return result(`Agent '${raw}' has no bundled default to reset to. Use { action: "delete", agent: "${custom.name}" } to remove the custom ${custom.source} agent.`, true);
+			return result(`Agent '${raw}' has no bundled default to reset to. Use ${toolCall("subagent_agent_edit", { op: "delete", agent: custom.name })} to remove the custom ${custom.source} agent.`, true);
 		}
 		return result(`Agent '${raw}' not found. Available: ${availableAgentNames(ctx).join(", ") || "none"}.`, true);
 	}

@@ -746,7 +746,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		);
 		assert.equal(rendered.isError, undefined, rendered.content[0]?.text ?? "");
 		assert.match(rendered.content[0]?.text ?? "", /Cleanup eligibility: terminal-eligible/);
-		assert.match(rendered.content[0]?.text ?? "", /action: "worktree\.cleanup"/);
+		assert.match(rendered.content[0]?.text ?? "", /subagent_worktree\(\{op:"cleanup"/);
 
 		const invalid = await executor.execute(
 			"lane-invalid-action",

@@ -181,7 +181,7 @@ type StopSelectorResult = { confirmed: boolean; target?: StopPickerTarget };
 
 function commandForTarget(target: StopSelectorTarget): string {
 	return target.kind === "scheduled"
-		? `subagent({ action: "schedule.pause", id: ${JSON.stringify(target.id)} })`
+		? toolCall("subagent_schedule", { op: "pause", id: target.id })
 		: toolCall("subagent_stop", { ids: [target.id] });
 }
 

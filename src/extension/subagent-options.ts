@@ -74,8 +74,8 @@ function convertField(key: string, value: unknown, schema: TSchema, workflowCall
 	if (validator.Check(value)) return value;
 	if ((type === "integer" || type === "number") && (typeof value === "boolean" || value === "true" || value === "false")) {
 		const hint = workflowCall
-			? `For a workflow call, set ${key} on each child in a workflow: true script.`
-			: `If your fields arrive missing or changed, pass them inside args: subagent({..., args:{${key}: <number>}}).`;
+			? `For a workflow, set ${key} on each child in the workflow script.`
+			: "Send a JSON number.";
 		throw new Error(`subagent: '${key}' must be a number, not ${JSON.stringify(value)}. ${hint}`);
 	}
 	const converted = Value.Convert(schema, structuredClone(value));
@@ -123,7 +123,7 @@ function checkTopLevelFields(params: Record<string, unknown>, disabled: Disabled
 			const suggestion = closestMatch(key, [...new Set([...Object.keys(modelFields), ...Object.keys(FLAT_FIELDS)])]);
 			return `unknown field '${key}'.${suggestion ? ` Did you mean '${suggestion}'?` : ""}`;
 		});
-		throw new Error(`subagent: ${hints.join(" ")} Launch fields: ${LAUNCH_FIELDS}. Every field: subagent({action:"guide", topic:"tool-reference/parameter-reference"}).`);
+		throw new Error(`subagent: ${hints.join(" ")} Launch fields: ${LAUNCH_FIELDS}. Every field: docs/tool-reference.md.`);
 	}
 	const errors = Object.entries(params).filter(([key]) => key !== "action").flatMap(([key, value]) => {
 		const validator = fieldValidator(modelFields[key] ?? FLAT_FIELDS[key]!);

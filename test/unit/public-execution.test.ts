@@ -104,7 +104,7 @@ describe("public subagent execution normalization", () => {
 	it("rejects the removed workflowScriptPath field and names the path form", () => {
 		const result = normalizePublicSubagentExecution({ workflowScriptPath: "workflow.js" });
 		assert.equal(result.ok, false);
-		if (!result.ok) assert.match(result.error, /workflowScriptPath was removed.*workflow: "\.\/path\/to\/script\.js"/);
+		if (!result.ok) assert.match(result.error, /workflowScriptPath was removed.*subagent_workflow\(\{file:"\.\/path\/to\/script\.js"\}\)/);
 	});
 
 	it("rejects named workflow combinations and caller-controlled provenance fields", () => {

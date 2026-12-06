@@ -120,8 +120,8 @@ describe("subagent extension child mode", () => {
 			for (const tool of [tools.parent, tools.fanout]) {
 				const first = await tool.execute("model-script", { workflowScript: "return 1" }, new AbortController().signal, undefined, ctx);
 				assert.equal(first.isError, true);
-				assert.match(first.content[0].text, /workflowScript was removed.*subagent\(\{ workflow: true \}\)/);
-				await assert.rejects(tool.execute("model-path", { workflowScriptPath: "ci/sweep.js" }, new AbortController().signal, undefined, ctx), /workflowScriptPath was removed.*workflow: "\.\/path\/to\/script\.js"/);
+				assert.match(first.content[0].text, /workflowScript was removed.*subagent_workflow\(\{\}\)/);
+				await assert.rejects(tool.execute("model-path", { workflowScriptPath: "ci/sweep.js" }, new AbortController().signal, undefined, ctx), /workflowScriptPath was removed.*subagent_workflow\(\{file:"\.\/path\/to\/script\.js"\}\)/);
 			}
 			assert.deepEqual(expanded, [], "rejected calls must not reach parent execution");
 		`;

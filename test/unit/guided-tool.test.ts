@@ -206,9 +206,9 @@ describe("first launch", () => {
 		const session = await startParent([{}, { agent: "probe", task: "Inspect", timeoutMs: true }, { workflow: "parallel", args: { tasks: [{ agent: "probe", task: "Inspect" }] }, timeoutMs: true }, "done"], undefined, "xai");
 		await session.prompt("go");
 		const [, reply, workflowReply] = subagentReplies(session);
-		assert.match(reply, /'timeoutMs' must be a number, not true\. If your fields arrive missing or changed, pass them inside args/);
+		assert.match(reply, /'timeoutMs' must be a number, not true\. Send a JSON number\./);
 		assert.doesNotMatch(reply, /Async:|Run [0-9a-f]{8}/);
-		assert.match(workflowReply!, /'timeoutMs' must be a number, not true\. For a workflow call, set timeoutMs on each child in a workflow: true script\./);
+		assert.match(workflowReply!, /'timeoutMs' must be a number, not true\. For a workflow, set timeoutMs on each child in the workflow script\./);
 		assert.doesNotMatch(workflowReply!, /inside args|Async/);
 	});
 
@@ -591,7 +591,7 @@ describe("guided tool surface", () => {
 		fs.mkdirSync(path.dirname(configPath), { recursive: true });
 		fs.writeFileSync(configPath, JSON.stringify({ waitTool: { enabled: true } }));
 		try {
-			assert.throws(() => loadConfig(), /config\.waitTool was removed: waiting is subagent\(\{action:"wait"\}\); remove the key\./);
+			assert.throws(() => loadConfig(), /config\.waitTool was removed: waiting is subagent_wait; remove the key\./);
 		} finally {
 			fs.rmSync(configPath);
 		}
