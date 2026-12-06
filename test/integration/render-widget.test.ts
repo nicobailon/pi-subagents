@@ -1635,6 +1635,40 @@ describe("subagent async widget rendering", () => {
 		assert.match(text, /… 2 earlier done/, `only the six plain finished lanes fold, down to four:\n${text}`);
 	});
 
+	describe("a lane whose child is a sequential chain keeps each agent's evidence", () => {
+		const chainLane = (status: string, statuses: [string, string, string], middle: Record<string, unknown>) => {
+			const parent = {
+				asyncId: "wf-chain", asyncDir: "/tmp/wf-chain", mode: "workflow", status: "running", description: "chain lane", startedAt: 1_000, updatedAt: 100_000,
+				steps: [{ index: 0, workflowKey: "relay", agent: "owner", label: "Relay", status: status === "running" ? "running" : status, runId: "run-relay" }],
+			};
+			const child = {
+				asyncId: "run-relay", asyncDir: "/tmp/run-relay", parentWorkflowRunId: "wf-chain", workflowKey: "relay", mode: "chain", agents: ["scout", "writer", "checker"],
+				status, startedAt: 10_000, updatedAt: 90_000, chainStepCount: 3, stepsTotal: 3, currentStep: 1,
+				steps: [
+					{ index: 0, agent: "scout", label: "Scout", status: statuses[0] },
+					{ index: 1, agent: "writer", label: "Write", status: statuses[1], ...middle },
+					{ index: 2, agent: "checker", label: "Check", status: statuses[2] },
+				],
+			};
+			return buildWidgetLines([parent, child], theme, 200, true).join("\n");
+		};
+
+		it("keeps a failed agent's error", () => {
+			const text = chainLane("failed", ["complete", "failed", "pending"], { error: "writer could not open the draft" });
+			assert.match(text, /Step 2\/3: writer · failed[\s\S]*error: writer could not open the draft/, text);
+		});
+
+		it("keeps a failed agent's execution error", () => {
+			const text = chainLane("failed", ["complete", "failed", "pending"], { execution: { status: "failed", success: false, exitCode: 1, error: "writer exited with code 1" } });
+			assert.match(text, /Step 2\/3: writer · failed[\s\S]*error: writer exited with code 1/, text);
+		});
+
+		it("keeps the running agent's recent output", () => {
+			const text = chainLane("running", ["complete", "running", "pending"], { recentOutput: ["drafted section two"] });
+			assert.match(text, /Step 2\/3: writer · running[\s\S]*drafted section two/, text);
+		});
+	});
+
 	it("folds the oldest done lanes so the active and newest lanes stay visible (#3118)", () => {
 		const keys = Array.from({ length: 15 }, (_, index) => `s${String(index + 1).padStart(2, "0")}`);
 		const workflow = { asyncId: "wf", asyncDir: "/tmp/wf", mode: "workflow", status: "running",

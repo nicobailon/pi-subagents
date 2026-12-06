@@ -3215,13 +3215,14 @@ function widgetLaneEvidenceLines(run: WorkflowLaneRun, theme: Theme, width: numb
 			lines.push(...problems);
 			continue;
 		}
-		// A child that runs several agents keeps its per-agent rows; one step keeps the step evidence the old card showed.
-		if (agentRows) for (const line of widgetParallelAgentDetails(child, theme, true, width, frame, fullTask)) lines.push(`  ${line}`);
+		// A child that runs several agents keeps the body of its old card (per-agent rows with their errors and output, its nested runs);
+		// one step keeps the step evidence the old card showed.
+		if (agentRows) for (const line of foregroundStyleWidgetDetails(child, theme, true, width, frame, undefined, fullTask)) lines.push(`  ${line}`);
 		else if (step) lines.push(...foregroundStyleWidgetStepLines(stage.job, theme, step, "Step", 1, 1, true, width, frame, { detailIndent: "    ", fullTask, laneSummary: false }).slice(1));
 		const shownError = !agentRows ? step?.error?.trim() || step?.execution?.error?.trim() : undefined;
 		const itemError = run.items.find((item) => item.key === stage.key)?.error?.trim();
 		if (itemError && !shownError) lines.push(`    ${theme.fg("error", `error: ${oneLine(itemError)}`)}`);
-		if (child) lines.push(...widgetUnattachedNestedLines(child, child.steps ?? [], theme, width, "    "));
+		if (child && !agentRows) lines.push(...widgetUnattachedNestedLines(child, child.steps ?? [], theme, width, "    "));
 	}
 	return lines;
 }
