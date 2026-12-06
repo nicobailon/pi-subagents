@@ -60,9 +60,11 @@ summary. Click again to restore the usual layout. No knowledge of extension comm
 or keyboard shortcuts is needed. The summary reports what the unfolded header
 reports: the running agents (a workflow contributes its active tasks, and a child run
 stays part of its parent), then queued, failed, stopped, paused and done runs. Failed,
-stopped, paused, partial and rejected runs are counted across every tracked run,
-including child runs inside a workflow, and stay visible while other runs are still
-active, so folding the card or a workflow row above them cannot hide a failure.
+stopped, paused, partial and rejected runs are counted once each: a workflow with child
+runs counts through its children, so a workflow that failed because its child failed is
+one failure, and the workflow counts itself only when no child shares its state. These
+counts stay visible while other runs are still active, so folding the card or a
+workflow row above them cannot hide a failure.
 
 Folding stays in effect across progress updates and does not change Pi's global
 expand setting, run execution, or completion notifications. Set

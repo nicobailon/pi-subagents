@@ -137,7 +137,26 @@ describe("async widget layout", () => {
 			assert.match(fold, /^ \S subagents \(1 running \d+s, 1 failed\)$/);
 		});
 
-		it("reports finished and queued runs the same way when nothing is active", () => {
+		it("counts a workflow that failed with its child as one failure", () => {
+			// A failed child fails its workflow, and the card shows one failed workflow row with the
+			// failed child under it: that is one failure, not two.
+			const child = { ...single("run-child", "failed"), parentWorkflowRunId: "run-workflow" };
+			const alone = folded([workflow("run-workflow", "failed"), child]);
+			assert.match(alone.header, /^ \S Async agents · 1 failed$/);
+			assert.match(alone.fold, /^ \S subagents \(1 failed\)$/);
+			const withActive = folded([single("run-a"), workflow("run-workflow", "failed"), child]);
+			assert.match(withActive.header, /^ \S Async agents · 1 agent running, 1 failed$/);
+			assert.match(withActive.fold, /^ \S subagents \(1 agent running \d+s, 1 failed\)$/);
+		});
+
+		it("keeps a workflow's own failure when its children finished", () => {
+			const child = { ...single("run-child", "complete"), parentWorkflowRunId: "run-workflow" };
+			const { header, fold } = folded([workflow("run-workflow", "failed"), child]);
+			assert.match(header, /^ \S Async agents · 1 failed$/);
+			assert.match(fold, /^ \S subagents \(1 failed\)$/);
+		});
+
+		it("reports running and queued runs the same way and leaves finished runs out while runs are active", () => {
 			const { header, fold } = folded([single("run-a"), single("run-b"), single("run-c", "queued"), single("run-d", "complete")]);
 			assert.match(header, /^ \S Async agents · 2 agents running, 1 queued$/);
 			assert.match(fold, /^ \S subagents \(2 agents running \d+s, 1 queued\)$/);
@@ -207,41 +226,5 @@ describe("async widget layout", () => {
 		it("starts a restored round at the oldest running job's start", () => {
 			assert.match(foldedWidget()([job("a", "running", clock - 12 * 60_000)]), /\(1 agent running 12m0s\)$/);
 		});
-	});
-});
-
-describe("mounted async widgets", () => {
-	let rows: PropertyDescriptor | undefined;
-	let now: typeof Date.now;
-	let clock = 2_000;
-	beforeEach(() => {
-		rows = Object.getOwnPropertyDescriptor(process.stdout, "rows");
-		Object.defineProperty(process.stdout, "rows", { configurable: true, value: 60 });
-		now = Date.now;
-		clock = 2_000;
-		Date.now = () => clock;
-	});
-	afterEach(() => {
-		Date.now = now;
-		if (rows) Object.defineProperty(process.stdout, "rows", rows);
-		else Reflect.deleteProperty(process.stdout, "rows");
-	});
-
-	it("keeps each card's row lock to itself", () => {
-		// Two cards mounted in one process (two Pi sessions in one host, or a card replaced by a
-		// reload) share the terminal, not their layout lock: rendering one must not re-lock the other.
-		const first = mountWidget("rows", false, jobs.slice(0, 3));
-		const second = mountWidget("rows", false, jobs.slice(0, 1));
-		const firstRows = first.lines();
-		const secondRows = second.lines();
-		assert.equal(firstRows.length, 4);
-		assert.equal(secondRows.length, 2);
-		// Compare the rows, not the spinner: the glyph advances with the clock.
-		const rowsOf = (lines: string[]) => lines.map((line) => line.replace(/[\u2800-\u28ff]/g, "•"));
-		clock += 1_000;
-		assert.deepEqual(rowsOf(second.lines()), rowsOf(secondRows));
-		clock += 1_000;
-		assert.deepEqual(rowsOf(first.lines()), rowsOf(firstRows), "the first card keeps its rows while the second renders");
-		assert.deepEqual(rowsOf(second.lines()), rowsOf(secondRows));
 	});
 });

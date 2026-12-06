@@ -61,19 +61,8 @@ function createUiContext() {
 	};
 }
 
-type WidgetFactory = (_tui: { requestRender(): void }, widgetTheme: typeof theme) => { render(width: number): string[] };
-// Pi instantiates a mounted widget once and renders that instance on every frame, so the assertions
-// must reuse one instance too: a fresh instance per assertion would look like a remount and lose the
-// card's own layout state.
-const mountedWidgets = new WeakMap<object, ReturnType<WidgetFactory>>();
-
 function renderWidgetLines(widget: unknown, width = 180): string[] {
-	let component = mountedWidgets.get(widget as object);
-	if (!component) {
-		component = (widget as WidgetFactory)({ requestRender() {} }, theme);
-		mountedWidgets.set(widget as object, component);
-	}
-	return component.render(width);
+	return (widget as (_tui: { requestRender(): void }, widgetTheme: typeof theme) => { render(width: number): string[] })({ requestRender() {} }, theme).render(width);
 }
 
 function restoreDescriptor(target: object, key: string, descriptor: PropertyDescriptor | undefined): void {

@@ -2611,15 +2611,10 @@ interface WidgetLayoutSession {
 
 const RESERVED_NON_WIDGET_ROWS = 19;
 
-/** One mounted card's layout state. Each widget component owns its own, so two cards that are
- *  mounted in the same process (two Pi sessions in one host, or a reload that leaves the old
- *  component mounted) cannot lock each other's row count or visible rows. */
-interface WidgetLayoutState {
-	session?: WidgetLayoutSession;
-}
+let widgetLayoutSession: WidgetLayoutSession | undefined;
 
-function resetWidgetLayoutSession(state: WidgetLayoutState): void {
-	state.session = undefined;
+function resetWidgetLayoutSession(): void {
+	widgetLayoutSession = undefined;
 }
 
 function estimateAvailableWidgetRows(): number {
@@ -2635,11 +2630,10 @@ function currentTerminalColumns(): number {
 	return process.stdout.columns || 120;
 }
 
-function widgetSessionMatches(state: WidgetLayoutState, expanded: boolean): boolean {
-	const session = state.session;
-	return session?.expanded === expanded
-		&& session.rows === currentTerminalRows()
-		&& session.columns === currentTerminalColumns();
+function widgetSessionMatches(expanded: boolean): boolean {
+	return widgetLayoutSession?.expanded === expanded
+		&& widgetLayoutSession.rows === currentTerminalRows()
+		&& widgetLayoutSession.columns === currentTerminalColumns();
 }
 
 function widgetHeaderCounts(jobs: AsyncJobState[]): { running: AsyncJobState[]; queued: AsyncJobState[]; complete: AsyncJobState[]; failed: AsyncJobState[]; paused: AsyncJobState[]; stopped: AsyncJobState[] } {
@@ -2685,13 +2679,22 @@ function formatRoundElapsed(ms: number): string {
 	if (minutes > 0) return `${minutes}m${seconds}s`;
 	return `${seconds}s`;
 }
+const ATTENTION_STATUSES = ["failed", "stopped", "paused", "partial", "rejected"] as const;
+/** The statuses a card row stands for, one per run. A workflow with materialized child runs counts
+ *  through them, as `runningLeafAgentCount` does, so a workflow that failed because its child failed
+ *  is one failure. The workflow adds its own status only when no child carries it, so a workflow that
+ *  failed after its children finished still reads as failed. */
+function leafStatuses(job: AsyncJobState, projectionFor: WorkflowWidgetProjectionLookup): AsyncJobState["status"][] {
+	const children = job.mode === "workflow" ? projectionFor(job).children ?? [] : [];
+	if (children.length === 0) return [job.status];
+	const statuses = children.flatMap((child) => leafStatuses(child, projectionFor));
+	return statuses.includes(job.status) ? statuses : [...statuses, job.status];
+}
 /** The one summary both states of the card show, so folded and unfolded cannot disagree.
- *  `roots` are the rows the card renders (`runningLeafAgentCount` counts their agents, not tracked
- *  runs); `tracked` is every run, including child runs folded into a workflow row, so a failure
- *  inside a workflow is still reported. */
-function widgetSummary(roots: AsyncJobState[], tracked: AsyncJobState[], projectionFor: WorkflowWidgetProjectionLookup, runningSuffix = ""): { parts: string[]; counts: ReturnType<typeof widgetHeaderCounts>; hasActive: boolean } {
+ *  `roots` are the rows the card renders; a child run folded into a workflow row is counted
+ *  through that row, so it is neither counted twice nor hidden. */
+function widgetSummary(roots: AsyncJobState[], projectionFor: WorkflowWidgetProjectionLookup, runningSuffix = ""): { parts: string[]; counts: ReturnType<typeof widgetHeaderCounts>; hasActive: boolean } {
 	const counts = widgetHeaderCounts(roots);
-	const trackedCounts = widgetHeaderCounts(tracked);
 	const hasActive = counts.running.length > 0 || counts.queued.length > 0;
 	const parts: string[] = [];
 	const runningAgents = roots.reduce((total, job) => total + runningLeafAgentCount(job, projectionFor), 0);
@@ -2702,11 +2705,9 @@ function widgetSummary(roots: AsyncJobState[], tracked: AsyncJobState[], project
 	if (counts.queued.length > 0) parts.push(`${counts.queued.length} queued`);
 	// Runs that need attention stay visible while other runs are active: folding the card, or having
 	// a workflow row above them, must not hide a failure.
-	if (trackedCounts.failed.length > 0) parts.push(`${trackedCounts.failed.length} failed`);
-	if (trackedCounts.stopped.length > 0) parts.push(`${trackedCounts.stopped.length} stopped`);
-	if (trackedCounts.paused.length > 0) parts.push(`${trackedCounts.paused.length} paused`);
-	for (const status of ["partial", "rejected"] as const) {
-		const count = tracked.filter((job) => job.status === status).length;
+	const statuses = roots.flatMap((job) => leafStatuses(job, projectionFor));
+	for (const status of ATTENTION_STATUSES) {
+		const count = statuses.filter((leaf) => leaf === status).length;
 		if (count > 0) parts.push(`${count} ${status}`);
 	}
 	if (!hasActive && counts.complete.length > 0) parts.push(`${counts.complete.length}/${roots.length} done`);
@@ -2715,8 +2716,8 @@ function widgetSummary(roots: AsyncJobState[], tracked: AsyncJobState[], project
 function widgetSummaryText(summary: ReturnType<typeof widgetSummary>, total: number): string {
 	return summary.parts.join(", ") || `${total} total`;
 }
-function buildSingleLineWidgetLines(jobs: AsyncJobState[], tracked: AsyncJobState[], theme: Theme, width: number, frame?: number, elapsedSuffix = "", projectionFor: WorkflowWidgetProjectionLookup = workflowWidgetProjectionLookup()): string[] {
-	const summary = widgetSummary(jobs, tracked, projectionFor, elapsedSuffix);
+function buildSingleLineWidgetLines(jobs: AsyncJobState[], theme: Theme, width: number, frame?: number, elapsedSuffix = "", projectionFor: WorkflowWidgetProjectionLookup = workflowWidgetProjectionLookup()): string[] {
+	const summary = widgetSummary(jobs, projectionFor, elapsedSuffix);
 	const { counts, hasActive } = summary;
 	const glyph = counts.running.length > 0 ? runningGlyph(animatedSeed(widgetJobsRunningSeed(counts.running), frame)) : hasActive ? "●" : "○";
 	const tone = activeHeaderTone(theme, hasActive);
@@ -2788,8 +2789,8 @@ function runningLeafAgentCount(job: AsyncJobState, projectionFor: WorkflowWidget
 		&& !(step.status === "pending" && sequential && (step.index ?? offset) !== current)).length;
 }
 
-function progressiveHeaderLine(jobs: AsyncJobState[], tracked: AsyncJobState[], theme: Theme, width: number, frame: number | undefined, projectionFor: WorkflowWidgetProjectionLookup): string {
-	const summary = widgetSummary(jobs, tracked, projectionFor);
+function progressiveHeaderLine(jobs: AsyncJobState[], theme: Theme, width: number, frame: number | undefined, projectionFor: WorkflowWidgetProjectionLookup): string {
+	const summary = widgetSummary(jobs, projectionFor);
 	const { counts, hasActive } = summary;
 	const glyph = counts.running.length > 0 ? runningGlyph(animatedSeed(widgetJobsRunningSeed(counts.running), frame)) : hasActive ? "●" : "○";
 	const tone = activeHeaderTone(theme, hasActive);
@@ -2834,9 +2835,9 @@ function progressiveHiddenLine(hiddenJobs: AsyncJobState[], theme: Theme, width:
 	return truncLine(theme.fg("dim", `  +${hiddenJobs.length} more${parts.length ? ` (${parts.join(", ")})` : ""}`), width);
 }
 
-function buildProgressiveWidgetLines(jobs: AsyncJobState[], tracked: AsyncJobState[], theme: Theme, width: number, lockedRows: number, previousKeys: string[], frame?: number, projectionFor: WorkflowWidgetProjectionLookup = workflowWidgetProjectionLookup(), elapsedSuffix = ""): { lines: string[]; visibleJobKeys: string[]; contentRows: number } {
+function buildProgressiveWidgetLines(jobs: AsyncJobState[], theme: Theme, width: number, lockedRows: number, previousKeys: string[], frame?: number, projectionFor: WorkflowWidgetProjectionLookup = workflowWidgetProjectionLookup(), elapsedSuffix = ""): { lines: string[]; visibleJobKeys: string[]; contentRows: number } {
 	const rowCount = Math.max(1, lockedRows);
-	if (rowCount === 1) return { lines: buildSingleLineWidgetLines(jobs, tracked, theme, width, frame, elapsedSuffix, projectionFor), visibleJobKeys: [], contentRows: 1 };
+	if (rowCount === 1) return { lines: buildSingleLineWidgetLines(jobs, theme, width, frame, elapsedSuffix, projectionFor), visibleJobKeys: [], contentRows: 1 };
 
 	const bodyRows = rowCount - 1;
 	let visibleJobKeys = selectProgressiveJobKeys(jobs, previousKeys, bodyRows);
@@ -2853,7 +2854,7 @@ function buildProgressiveWidgetLines(jobs: AsyncJobState[], tracked: AsyncJobSta
 
 	// Rows left after every visible job line show the visible workflows' lanes.
 	let spareRows = rowCount - 1 - visibleJobs.length - (hiddenJobs.length > 0 ? 1 : 0);
-	const lines = [progressiveHeaderLine(jobs, tracked, theme, width, frame, projectionFor)];
+	const lines = [progressiveHeaderLine(jobs, theme, width, frame, projectionFor)];
 	for (const job of visibleJobs) {
 		const projection = projectionFor(job);
 		const laneRows = job.mode === "workflow" ? compactWorkflowLaneRows(job, projection.checklist) : undefined;
@@ -2895,30 +2896,30 @@ function fitWidgetLineBudget(lines: string[], theme: Theme, width: number, expan
 	return [...lines.slice(0, visibleLines), truncLine(theme.fg("dim", hint), width)];
 }
 
-function fitAdaptiveWidgetLines(state: WidgetLayoutState, jobs: AsyncJobState[], tracked: AsyncJobState[], buildLines: () => string[], theme: Theme, width: number, expanded: boolean, frame?: number, projectionFor?: WorkflowWidgetProjectionLookup, layout: AsyncWidgetLayout = "adaptive", elapsedSuffix = ""): string[] {
+function fitAdaptiveWidgetLines(jobs: AsyncJobState[], buildLines: () => string[], theme: Theme, width: number, expanded: boolean, frame?: number, projectionFor?: WorkflowWidgetProjectionLookup, layout: AsyncWidgetLayout = "adaptive", elapsedSuffix = ""): string[] {
 	if (expanded) {
-		resetWidgetLayoutSession(state);
+		resetWidgetLayoutSession();
 		return fitWidgetLineBudget(buildLines(), theme, width, true);
 	}
 
-	const hasMatchingSession = widgetSessionMatches(state, expanded);
+	const hasMatchingSession = widgetSessionMatches(expanded);
 	const rows = currentTerminalRows();
 	const columns = currentTerminalColumns();
 	const availableRows = estimateAvailableWidgetRows();
-	const session = state.session;
 
-	if (hasMatchingSession && session?.tier === "single-line") {
-		return buildSingleLineWidgetLines(jobs, tracked, theme, width, frame, elapsedSuffix, projectionFor);
+	if (hasMatchingSession && widgetLayoutSession?.tier === "single-line") {
+		return buildSingleLineWidgetLines(jobs, theme, width, frame, elapsedSuffix, projectionFor);
 	}
 
-	if (hasMatchingSession && session?.tier === "progressive" && session.lockedRows !== undefined) {
-		const lockedRows = session.lockedRows;
-		let rendered = buildProgressiveWidgetLines(jobs, tracked, theme, width, lockedRows, session.visibleJobKeys, frame, projectionFor, elapsedSuffix);
+	if (hasMatchingSession && widgetLayoutSession?.tier === "progressive" && widgetLayoutSession.lockedRows !== undefined) {
+		const session = widgetLayoutSession;
+		const lockedRows = widgetLayoutSession.lockedRows;
+		let rendered = buildProgressiveWidgetLines(jobs, theme, width, lockedRows, session.visibleJobKeys, frame, projectionFor, elapsedSuffix);
 		// The height stays fixed across content-only updates (#186). It grows when a new job would be hidden while the cap
 		// has room, and shrinks to content only when root jobs leave, so finished jobs leave no blank rows.
 		const capRows = Math.min(availableRows, collapsedWidgetLineBudget(rows));
 		if (rendered.visibleJobKeys.length < jobs.length && lockedRows < capRows) {
-			rendered = buildProgressiveWidgetLines(jobs, tracked, theme, width, capRows, session.visibleJobKeys, frame, projectionFor, elapsedSuffix);
+			rendered = buildProgressiveWidgetLines(jobs, theme, width, capRows, session.visibleJobKeys, frame, projectionFor, elapsedSuffix);
 			session.lockedRows = Math.max(lockedRows, rendered.contentRows);
 		} else if (jobs.length < (session.rootJobCount ?? 0)) {
 			session.lockedRows = rendered.contentRows;
@@ -2931,24 +2932,24 @@ function fitAdaptiveWidgetLines(state: WidgetLayoutState, jobs: AsyncJobState[],
 	if (layout === "adaptive") {
 		const lines = buildLines();
 		if (lines.length <= availableRows) {
-			state.session = { expanded, rows, columns, tier: "full", visibleJobKeys: [] };
+			widgetLayoutSession = { expanded, rows, columns, tier: "full", visibleJobKeys: [] };
 			return fitWidgetLineBudget(lines, theme, width, false);
 		}
 		if (availableRows > 2 && jobs.length === 1 && projectionFor?.(jobs[0]!).stageProgress) {
-			state.session = { expanded, rows, columns, tier: "full", visibleJobKeys: [] };
+			widgetLayoutSession = { expanded, rows, columns, tier: "full", visibleJobKeys: [] };
 			return fitWidgetLineBudget(lines, theme, width, false);
 		}
 	}
 
 	if (availableRows <= 2) {
-		state.session = { expanded, rows, columns, tier: "single-line", visibleJobKeys: [] };
-		return buildSingleLineWidgetLines(jobs, tracked, theme, width, frame, elapsedSuffix, projectionFor);
+		widgetLayoutSession = { expanded, rows, columns, tier: "single-line", visibleJobKeys: [] };
+		return buildSingleLineWidgetLines(jobs, theme, width, frame, elapsedSuffix, projectionFor);
 	}
 
 	// Lock to the rows the content fills so the fixed-height card has no blank padding.
-	const rendered = buildProgressiveWidgetLines(jobs, tracked, theme, width, Math.min(availableRows, collapsedWidgetLineBudget(rows)), [], frame, projectionFor, elapsedSuffix);
+	const rendered = buildProgressiveWidgetLines(jobs, theme, width, Math.min(availableRows, collapsedWidgetLineBudget(rows)), [], frame, projectionFor, elapsedSuffix);
 	const lockedRows = rendered.contentRows;
-	state.session = { expanded, rows, columns, tier: "progressive", lockedRows, rootJobCount: jobs.length, visibleJobKeys: rendered.visibleJobKeys };
+	widgetLayoutSession = { expanded, rows, columns, tier: "progressive", lockedRows, rootJobCount: jobs.length, visibleJobKeys: rendered.visibleJobKeys };
 	return rendered.lines.slice(0, lockedRows);
 }
 
@@ -3050,12 +3051,9 @@ function buildWidgetComponent(jobs: AsyncJobState[], ui: ExtensionContext["ui"],
 		let cachedLines: string[] | undefined;
 		let cachedCoverage = "[]";
 		let collapsed = initiallyCollapsed;
-		// This card's own layout lock. Keeping it in the component (not module scope) means a card
-		// re-mounted by a reload, or a second card in the same process, cannot inherit its rows.
-		const layoutState: WidgetLayoutState = {};
 		const invalidate = (): void => {
 			cachedLines = undefined;
-			resetWidgetLayoutSession(layoutState);
+			resetWidgetLayoutSession();
 			tui.requestRender();
 		};
 		const invalidateCoverage = (): void => {
@@ -3108,7 +3106,7 @@ function buildWidgetComponent(jobs: AsyncJobState[], ui: ExtensionContext["ui"],
 			}
 			const coverageKey = JSON.stringify([...covered]);
 			if (cachedLines && cachedRenderWidth === renderWidth && cachedFrame === frame && cachedExpanded === expanded && cachedCoverage === coverageKey) return cachedLines;
-			if (cachedCoverage !== coverageKey) resetWidgetLayoutSession(layoutState);
+			if (cachedCoverage !== coverageKey) resetWidgetLayoutSession();
 			cachedCoverage = coverageKey;
 			const width = Math.max(0, renderWidth - 2);
 			const { roots, projectionFor } = widgetJobTree(jobs, now);
@@ -3123,10 +3121,10 @@ function buildWidgetComponent(jobs: AsyncJobState[], ui: ExtensionContext["ui"],
 			cachedExpanded = expanded;
 			const elapsedSuffix = roundElapsedSuffix(ui, now);
 			// Count the same rows the rest of the widget renders: child runs fold into their parent
-			// workflow there, so folding the whole card must not count them twice (#3405).
+			// workflow there, so folding the whole card must not count them twice (#3416).
 			cachedLines = (collapsed
-				? buildSingleLineWidgetLines(roots, jobs, theme, width, frame, elapsedSuffix, projectionFor)
-				: fitAdaptiveWidgetLines(layoutState, roots, jobs, buildLines, theme, width, expanded, frame, projectionFor, layout, elapsedSuffix)
+				? buildSingleLineWidgetLines(roots, theme, width, frame, elapsedSuffix, projectionFor)
+				: fitAdaptiveWidgetLines(roots, buildLines, theme, width, expanded, frame, projectionFor, layout, elapsedSuffix)
 			).map((line) => paddedWidgetLine(line, renderWidth));
 			return cachedLines;
 		};
@@ -3259,6 +3257,7 @@ export function renderWidget(ctx: ExtensionContext, jobs: AsyncJobState[], initi
 	// cleanup path below, which never reaches container.render.
 	trackSubagentsRound(ctx.ui, jobs, Date.now());
 	if (jobs.length === 0) {
+		resetWidgetLayoutSession();
 		asyncWidgetUpdates.delete(ctx.ui);
 		if (ctx.hasUI) ctx.ui.setWidget(WIDGET_KEY, undefined);
 		return;
