@@ -74,12 +74,29 @@ function eventTerminal(event: unknown): { terminalId: unknown; paneId: unknown; 
 	return state ? { terminalId: value.terminal, paneId: value.terminal, state } : undefined;
 }
 
-async function closeOwnedCoreTerminal(connection: HerdrCoreConnection, owned: PlacementOwnedPane, run: PlacementOwnedRun): Promise<void> {
+async function closeOwnedCoreTerminal(connection: HerdrCoreConnection, owned: PlacementOwnedPane, run: PlacementOwnedRun): Promise<string | undefined> {
 	const terminal = owned.paneId;
 	if (!run.agentName || (run.terminalId !== undefined && run.terminalId !== terminal)) throw new Error("Refusing Herdr Core cleanup because terminal ownership is incomplete.");
 	const current = await connection.client.call<HcTerminal>("terminal.get", { terminal });
 	if (current.address !== terminal || !ownedBy(current, connection.parentTerminal, run.runId, run.agentName)) throw new Error("Refusing Herdr Core cleanup because terminal ownership changed.");
-	if (current.state === "live") await connection.client.call("terminal.kill", { terminal });
+	if (current.state === "live") { await connection.client.call("terminal.kill", { terminal }); return "killed"; }
+	return current.state;
+}
+
+/**
+ * A terminal.run whose result was refused may still have started a child the owner never recorded, so cleanup would not
+ * stop it. It is closed only when a fresh terminal.get proves this run owns it (parent and both labels); otherwise it is
+ * named and left alone.
+ */
+async function closeRejectedCoreTerminal(connection: HerdrCoreConnection, terminal: HcTerminal, runId: string, agentName: string, reason: string): Promise<Error> {
+	const address = terminal.address;
+	if (typeof address !== "string" || !address) return new Error(reason);
+	try {
+		const outcome = await closeOwnedCoreTerminal(connection, { workspaceId: address, tabId: address, paneId: address }, { runId, terminalId: address, agentName });
+		return new Error(`${reason} ${outcome === "killed" ? `Its terminal ${address} was killed.` : outcome === "finished" ? `Its terminal ${address} had already finished.` : `Its terminal ${address} is in state ${outcome ?? "unknown"} and was not killed.`}`);
+	} catch (error) {
+		return new Error(`${reason} Terminal ${address} was not closed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+	}
 }
 
 export const herdrCoreHost = {
@@ -106,11 +123,12 @@ export const herdrCoreHost = {
 			no_notify: true,
 			labels: { "pi-subagents.run": runId, "pi-subagents.agent": request.name },
 		});
-		if (typeof terminal.address !== "string" || terminal.parent !== core.parentTerminal || terminal.state !== "live") throw new Error("Herdr Core returned an invalid child terminal identity.");
-		if (remote && !terminal.address.startsWith(`${core.on}/`)) throw new Error(`Herdr Core started the child at ${terminal.address}, not on machine '${core.on}'.`);
-		const owned = { workspaceId: terminal.address, tabId: terminal.address, paneId: terminal.address };
+		const invalid = typeof terminal.address !== "string" || terminal.parent !== core.parentTerminal || terminal.state !== "live" ? "Herdr Core returned an invalid child terminal identity." : remote && !terminal.address.startsWith(`${core.on}/`) ? `Herdr Core started the child at ${terminal.address}, not on machine '${core.on}'.` : undefined;
+		if (invalid) throw await closeRejectedCoreTerminal(connection, terminal, runId, request.name, invalid);
+		const address = terminal.address as string;
+		const owned = { workspaceId: address, tabId: address, paneId: address };
 		await onTerminal(owned);
-		return { owned, terminalId: terminal.address };
+		return { owned, terminalId: address };
 	},
 	async prompt(connection, identity, text, options: PlacementPromptOptions = {}) {
 		if (options.stopped?.()) throw new Error("Herdr Core prompt was not sent because the run was stopped.");
@@ -123,7 +141,7 @@ export const herdrCoreHost = {
 	paneEvent: eventTerminal,
 	async panes(connection, identity) { return { terminals: [await connection.client.call<HcTerminal>("terminal.get", { terminal: identity.terminalId })] }; },
 	reconcile: reconcileHerdrCoreRun,
-	closeOwnedPane: closeOwnedCoreTerminal,
+	async closeOwnedPane(connection, owned, run) { await closeOwnedCoreTerminal(connection, owned, run); },
 } satisfies PlacementPaneHost<HerdrCoreConnection, HerdrCoreCandidate>;
 
 export class HerdrCorePlacedRunOwner extends PlacedRunOwner<HerdrCoreConnection, HerdrCoreMachineReference> {

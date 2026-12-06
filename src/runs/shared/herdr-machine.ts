@@ -237,10 +237,16 @@ function remoteMachineCwd(stepCwd: string | undefined, root: string | undefined,
 }
 
 export function resolveHerdrMachinePlacement(input: ResolveHerdrMachinePlacementInput): HerdrMachinePlacement {
-	const requested = validateMachineName(input.machine);
 	const catalog = input.catalogJson !== undefined
 		? parseMachineCatalog(input.catalogJson)
-		: readHerdrMachineCatalog(input.env ?? process.env, input.herdrBin ?? process.env.HERDR_BIN ?? "herdr");
+		: readHerdrMachineCatalog(input.env ?? process.env, herdrBinFor(input));
+	return herdrSavedPlacement(input, catalog);
+}
+
+function herdrBinFor(input: ResolveHerdrMachinePlacementInput): string { return input.herdrBin ?? process.env.HERDR_BIN ?? "herdr"; }
+
+function herdrSavedPlacement(input: ResolveHerdrMachinePlacementInput, catalog: HerdrMachineCatalogEntry[]): HerdrMachinePlacement {
+	const requested = validateMachineName(input.machine);
 	const selected = selectMachine(catalog, requested);
 	const name = selected.label ?? selected.id;
 	const keys = [...new Set([requested, ...(selected.label ? [selected.label] : []), selected.id])];
@@ -317,9 +323,8 @@ function inHerdrCoreTerminal(env: NodeJS.ProcessEnv): boolean {
 	return Boolean(env.HC_TERMINAL_ID?.trim()) && !(env.HERDR_ENV === "1" && env.HERDR_PANE_ID?.trim());
 }
 
-/** The Herdr Core machine named `requested` (id first, then name), or undefined when hc lists none or cannot list machines. */
-function findHerdrCoreMachine(requested: string, env: NodeJS.ProcessEnv, hcBin: string | undefined): HerdrCoreMachineCatalogEntry | undefined {
-	const catalog = readHerdrCoreMachineCatalog(env, hcBin);
+/** The Herdr Core machine named `requested` (id first, then name), or undefined when hc lists none. */
+function findHerdrCoreMachine(requested: string, catalog: HerdrCoreMachineCatalogEntry[]): HerdrCoreMachineCatalogEntry | undefined {
 	const byId = catalog.find((entry) => entry.id === requested);
 	if (byId) return byId;
 	const named = catalog.filter((entry) => entry.name === requested);
@@ -327,11 +332,34 @@ function findHerdrCoreMachine(requested: string, env: NodeJS.ProcessEnv, hcBin: 
 	return named[0];
 }
 
-/** `hc machine ls --json`, read once per resolution. An hc that cannot list machines lists none, so the name keeps its Herdr saved-machine meaning. */
-function readHerdrCoreMachineCatalog(env: NodeJS.ProcessEnv, hcBin: string | undefined): HerdrCoreMachineCatalogEntry[] {
-	const result = spawnSync(hcBin ?? "hc", ["machine", "ls", "--json"], { env, encoding: "utf-8", maxBuffer: MAX_HERDR_MACHINE_LIST_BYTES, timeout: HERDR_MACHINE_LIST_TIMEOUT_MS, windowsHide: true });
-	if (result.error || result.status !== 0) return [];
-	try { return parseHerdrCoreMachineCatalog(result.stdout); } catch { return []; }
+/** `hc machine ls --json`, read once per resolution. A failed listing throws: a name is never sent elsewhere because hc could not answer. */
+function readHerdrCoreMachineCatalog(requested: string, env: NodeJS.ProcessEnv, hcBin: string | undefined): HerdrCoreMachineCatalogEntry[] {
+	const bin = hcBin ?? "hc", failed = `Machine '${requested}' is not a Herdr saved machine, and pi-subagents could not check whether it is a Herdr Core machine`;
+	const result = spawnSync(bin, ["machine", "ls", "--json"], { env, encoding: "utf-8", maxBuffer: MAX_HERDR_MACHINE_LIST_BYTES, timeout: HERDR_MACHINE_LIST_TIMEOUT_MS, windowsHide: true });
+	if (result.error) throw new Error(`${failed}: ${(result.error as NodeJS.ErrnoException).code === "ENOENT" ? `the Herdr Core CLI '${bin}' was not found on PATH` : `hc machine ls failed: ${result.error.message}`}.`, { cause: result.error });
+	if (result.status !== 0) throw new Error(`${failed}: hc machine ls exited with code ${result.status}: ${(result.stderr || result.stdout).trim().slice(0, 512)}`);
+	try { return parseHerdrCoreMachineCatalog(result.stdout); } catch (error) { throw new Error(`${failed}: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
+}
+
+/** The Herdr saved-machine catalog, or undefined when the Herdr CLI is not installed, so there are no saved machines. Any other failure throws, as outside Herdr Core. */
+function readInstalledHerdrCatalog(input: ResolveHerdrMachinePlacementInput, env: NodeJS.ProcessEnv): HerdrMachineCatalogEntry[] | undefined {
+	if (input.catalogJson !== undefined) return parseMachineCatalog(input.catalogJson);
+	try { return readHerdrMachineCatalog(env, herdrBinFor(input)); }
+	catch (error) { if (((error as Error).cause as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return undefined; throw error; }
+}
+
+/**
+ * Inside a Herdr Core terminal: a Herdr saved machine keeps its meaning and never depends on hc; only a name Herdr does not
+ * list is looked up with `hc machine ls`, and a failed lookup is an error. So one name always means the same machine.
+ */
+function resolveInHerdrCore(input: ResolveHerdrMachinePlacementInput, requested: string, env: NodeJS.ProcessEnv): MachinePlacement {
+	const saved = readInstalledHerdrCatalog(input, env);
+	if (saved?.some((entry) => entry.id === requested || entry.label === requested)) return herdrSavedPlacement(input, saved);
+	const catalog = readHerdrCoreMachineCatalog(requested, env, input.hcBin);
+	const core = findHerdrCoreMachine(requested, catalog);
+	if (core) return resolveHerdrCoreRemotePlacement(input, requested, core, env);
+	const list = (names: string[]) => names.length ? names.join(", ") : "none";
+	throw new Error(`Machine '${requested}' was not found. Herdr Core machines (hc machine ls): ${list(catalog.map((entry) => entry.name))}. Herdr saved machines: ${saved ? list(saved.filter((entry) => entry.enabled).map((entry) => entry.label ?? entry.id)) : "none, Herdr is not installed"}.`);
 }
 
 /** A Herdr Core machine as a placement: connected, direct (not `via` another machine) and not temporary, with an ssh target for the bridge. */
@@ -350,7 +378,7 @@ function resolveHerdrCoreRemotePlacement(input: ResolveHerdrMachinePlacementInpu
 	return { machine };
 }
 
-/** `local` resolves to a child of the terminal this Pi runs in (a new tab in Herdr or Rex, a headless terminal in Herdr Core); a name with a `rex` entry in user settings to a Rex pane on that SSH host; any other value to a Herdr saved machine. */
+/** `local` resolves to a child of the terminal this Pi runs in (a new tab in Herdr or Rex, a headless terminal in Herdr Core); a name with a `rex` entry in user settings to a Rex pane on that SSH host; any other value to a Herdr saved machine, or, inside Herdr Core, to a Herdr Core machine when Herdr does not list it. */
 export function resolveMachinePlacement(input: ResolveHerdrMachinePlacementInput): MachinePlacement {
 	const requested = validateMachineName(input.machine);
 	const settings = input.settings ?? readMachineSettings(input.cwd, [requested]);
@@ -366,11 +394,7 @@ export function resolveMachinePlacement(input: ResolveHerdrMachinePlacementInput
 	}
 	if (settings?.rex) return { machine: { provider: "rex", id: requested, target: settings.rex.ssh, cwd: validateRemoteCwd(remoteMachineCwd(input.stepCwd, settings.cwd, requested), requested) } };
 	const env = input.env ?? process.env;
-	if (inHerdrCoreTerminal(env)) {
-		// Inside Herdr Core a name hc knows is a Herdr Core machine; any other name keeps its Herdr saved-machine meaning.
-		const core = findHerdrCoreMachine(requested, env, input.hcBin);
-		if (core) return resolveHerdrCoreRemotePlacement(input, requested, core, env);
-	}
+	if (inHerdrCoreTerminal(env)) return resolveInHerdrCore(input, requested, env);
 	return resolveHerdrMachinePlacement(input);
 }
 
