@@ -31,8 +31,16 @@ export interface ChildSessionEvent {
 	[key: string]: unknown;
 }
 
-/** Mirror pi's JSON event projection: `message_update` drops the partial message. */
+/**
+ * Mirror pi's JSON event projection: `message_update` drops the partial message.
+ * `tool_execution_update` drops `partialResult` too: it streams raw tool output before
+ * any `tool_result` hook can redact it, while the finished result arrives redacted.
+ */
 export function projectChildSessionEventForJson(event: ChildSessionEvent): unknown {
+	if (event.type === "tool_execution_update") {
+		const { partialResult: _partialResult, ...update } = event;
+		return update;
+	}
 	if (event.type !== "message_update") return event;
 	const assistantMessageEvent = event.assistantMessageEvent as Record<string, unknown> | undefined;
 	if (!assistantMessageEvent || typeof assistantMessageEvent !== "object") return event;
