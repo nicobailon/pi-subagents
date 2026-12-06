@@ -58,6 +58,23 @@ If you want every implementation reviewed, say so in your prompt or project inst
 When you finish implementing, run a reviewer subagent before summarizing.
 ```
 
+### Delegating by default
+
+To keep the parent session's context small, paste this block into your project's `AGENTS.md`:
+
+```markdown
+## Delegation
+- Decide whether to delegate before you read any code.
+- Broad searches (where something is handled, every caller of a function): launch a `scout`.
+- A change that touches more than three files: launch a `worker` with the goal; don't read those files first.
+- Independent parts: one subagent each, launched in parallel.
+- A quick lookup in one file or a one-line edit: do it yourself.
+- Don't redo a subagent's work to check it; read only the lines its report cites.
+- You keep the decisions and write the final answer.
+```
+
+It was tested in fresh sessions on a repository of 43 source files, with Claude Opus 5.5 (high thinking) and Claude Sonnet 5, each prompt run with and without the block (32 sessions, half of them with an earlier draft that gave the same results). With the block, a question about where something is handled and every caller went to a `scout` in 4 of 4 runs, against 0 of 4 without. A change to seven files went to a `worker` in both Opus runs, against 0 of 4 without. Sonnet said it would hand that change to a worker, then read the files and made it itself, in both runs. A lookup in one file and a one-line fix were never delegated. On Opus the seven-file change left the parent at about 11,000 tokens of context instead of 15,500, while the worker used about 130,000. In a repository this small one search answers the broad question, so handing it to a `scout` did not make the parent's context smaller.
+
 ## Builtin agents
 
 The extension ships with agents you can use immediately:
