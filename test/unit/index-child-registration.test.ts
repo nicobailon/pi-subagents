@@ -247,18 +247,17 @@ describe("subagent extension child mode", () => {
 				return { result, call: call.render(200)[0].trimEnd(), lines };
 			};
 
-			const held = await row({ agent: "reviewer", task: "Review the auth changes" });
-			assert.match(held.call, /^subagent reviewer \[held for guide\]$/);
-			assert.equal(held.lines[0], 'held · Would launch reviewer, task "Review the auth changes".');
-			assert.match(held.lines[1], /^↳ guide \(~[\d,]+ tok, once\)$/);
-			assert.match(held.lines[2], /^   Launch  subagent\(\{agent, task, …\}\) · cwd · .* · timeoutMs$/);
-			assert.ok(held.lines[2].length <= 96, held.lines[2]);
-			assert.equal(held.lines[3], "   Manage  status · steer · resume · stop · reply · wait");
-			assert.match(held.lines[4], /^   Agents  \S+(, \S+)*$/);
-			assert.match(held.lines[5], /^Press .* to read it all$/);
-			assert.equal(held.lines.length, 6);
-			assert.match(held.result.content[0].text, /^Not launched yet: this is the session's first subagent call[^\n]*\nWould launch reviewer, task "Review the auth changes"\.\n\nsubagent guide\. /);
-			assert.doesNotMatch(held.result.content[0].text, /↳|tok, once/);
+			const first = await row({});
+			assert.equal(first.call, "subagent guide");
+			assert.match(first.lines[0], /^↳ guide \(~[\d,]+ tok, once\)$/);
+			assert.match(first.lines[1], /^   Launch  subagent\(\{agent, task, …\}\) · cwd · .* · timeoutMs$/);
+			assert.ok(first.lines[1].length <= 96, first.lines[1]);
+			assert.equal(first.lines[2], "   Manage  status · steer · resume · stop · reply · wait");
+			assert.match(first.lines[3], /^   Agents  \S+(, \S+)*$/);
+			assert.match(first.lines[4], /^Press .* to read it all$/);
+			assert.equal(first.lines.length, 5);
+			assert.match(first.result.content[0].text, /^subagent guide\. /);
+			assert.doesNotMatch(first.result.content[0].text, /↳|tok, once/);
 
 			const again = await row({ action: "guide" });
 			assert.equal(again.call, "subagent guide");
@@ -287,12 +286,13 @@ describe("subagent extension child mode", () => {
 			assert.doesNotMatch(expanded, /^↳/m);
 
 			registeredTool = register();
-			const status = await row({ action: "status" });
-			assert.match(status.result.content[1].text, /^subagent guide\. /);
-			const guideAt = status.lines.findIndex((line) => line.startsWith("↳ guide ("));
-			assert.match(status.lines[guideAt], /^↳ guide \(~[\d,]+ tok, once\)$/);
-			assert.deepEqual(status.lines.slice(guideAt + 1, guideAt + 4).map((line) => line.slice(0, 11)), ["   Launch  ", "   Manage  ", "   Agents  "]);
-			assert.equal(status.lines.some((line) => line.startsWith("↳ subagent guide")), false);
+			const failed = await row({ action: "get", agent: "nope" });
+			assert.equal(failed.result.isError, true);
+			assert.match(failed.result.content[1].text, /^subagent guide\. /);
+			const guideAt = failed.lines.findIndex((line) => line.startsWith("↳ guide ("));
+			assert.match(failed.lines[guideAt], /^↳ guide \(~[\d,]+ tok, once\)$/);
+			assert.deepEqual(failed.lines.slice(guideAt + 1, guideAt + 4).map((line) => line.slice(0, 11)), ["   Launch  ", "   Manage  ", "   Agents  "]);
+			assert.equal(failed.lines.some((line) => line.startsWith("↳ subagent guide")), false);
 		`;
 
 		try {
@@ -307,7 +307,7 @@ describe("subagent extension child mode", () => {
 	});
 
 	it("keeps the folded guide row within compactResultMaxLines, and stable when expanded in summary display", () => {
-		const heldRows = (subagentConfig: object) => {
+		const guideRows = (subagentConfig: object) => {
 			const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-guide-config-"));
 			try {
 				const configDir = path.join(agentDir, "extensions", "subagent");
@@ -323,7 +323,7 @@ describe("subagent extension child mode", () => {
 					}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } }));
 					const ctx = { cwd: process.cwd(), hasUI: false, sessionManager: { getSessionId() { return "guide-config"; }, getSessionFile() { return null; }, buildContextEntries() { return []; } }, modelRegistry: { getAvailable() { return []; } } };
 					const theme = { fg(_name, text) { return text; }, bold(text) { return text; } };
-					const result = await tool.execute("held", { agent: "reviewer", task: "Review the auth changes" }, new AbortController().signal, undefined, ctx);
+					const result = await tool.execute("guide", {}, new AbortController().signal, undefined, ctx);
 					const render = (expanded) => tool.renderResult(result, { expanded }, theme, { isError: false, state: {} }).render(200).map((line) => line.trimEnd());
 					process.stdout.write(JSON.stringify({ folded: render(false), expanded: render(true) }));
 				`;
@@ -333,13 +333,13 @@ describe("subagent extension child mode", () => {
 			}
 		};
 
-		const capped = heldRows({ mainWindowRenderer: { compactResultMaxLines: 4 } });
+		const capped = guideRows({ mainWindowRenderer: { compactResultMaxLines: 4 } });
 		assert.equal(capped.folded.length, 4);
-		assert.equal(capped.folded[0], 'held · Would launch reviewer, task "Review the auth changes".');
-		assert.match(capped.folded[3]!, /^… 3 rows hidden · Press .* to expand$/);
-		assert.match(capped.expanded.join("\n"), /^Not launched yet: /);
+		assert.match(capped.folded[0]!, /^↳ guide \(~[\d,]+ tok, once\)$/);
+		assert.match(capped.folded[3]!, /^… 2 rows hidden · Press .* to expand$/);
+		assert.match(capped.expanded.join("\n"), /^subagent guide\. /);
 
-		const summary = heldRows({ inlineToolDisplay: "summary" });
+		const summary = guideRows({ inlineToolDisplay: "summary" });
 		assert.equal(summary.folded.length, 1);
 		assert.match(summary.folded[0]!, /^↳ guide \(~[\d,]+ tok, once\)$/);
 		assert.deepEqual(summary.expanded, summary.folded);

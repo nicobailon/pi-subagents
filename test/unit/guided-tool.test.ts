@@ -10,6 +10,7 @@ import { loadConfig } from "../../src/extension/config.ts";
 import { discoverAgents } from "../../src/agents/agents.ts";
 import { actionTopicKey, BLANK_CALL_TEXT, buildGuide, callNotes, createGuidedSubagentTool, EVENT_NOTES, nestedSubagentRequest, SUBAGENT_TOOL_DESCRIPTION, SUBAGENT_TOOL_PARAMETERS, type CallFacts } from "../../src/extension/guided-tool.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
+import { resolveDisabledFeatureSurface } from "../../src/shared/disabled-features.ts";
 import { readSubagentGuide } from "../../src/extension/subagent-guide.ts";
 import { createChildSafeState } from "../../src/extension/fanout-child.ts";
 import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
@@ -96,22 +97,20 @@ after(async () => {
 	fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-describe("guide first", () => {
-	it("holds a first launch with the guide, then launches, teaches the launch once and warns of a second run in the cwd", { timeout: 60_000 }, async () => {
+describe("first launch", () => {
+	it("runs a first launch with its notes and the other agents, teaches them once and warns of a second run in the cwd", { timeout: 60_000 }, async () => {
 		mockPi.reset();
 		mockPi.onCall({ output: "done", delay: 3_000 });
 		const launch = { agent: "probe", task: "Inspect", async: true };
-		const session = await startParent([launch, "held", launch, launch, "launched"]);
+		const session = await startParent([launch, launch, "launched"]);
 		await session.prompt("go");
-		assert.equal(mockPi.callCount(), 0, "a launch before the guide is in the chat does not start a child");
-		await session.prompt("go");
-		const [held, first, second] = subagentReplies(session);
-		assert.match(held!, /- probe: Probe/);
-		assert.match(held!, /^Not launched yet: this is the session's first subagent call, so here is the guide\. Call again to launch\.\nWould launch probe, task "Inspect"\.\n\nsubagent guide\./);
+		const [first, second] = subagentReplies(session);
 		assert.match(first!, /Async: probe \[/);
 		assert.ok(first!.includes(EVENT_NOTES.launch), first);
-		assert.doesNotMatch(first!, /subagent guide\./, "the guide is not repeated");
+		assert.match(first!, /\nOther agents here: (?:(?!probe)[^\n])+; \{action:"list"\} describes them\.$/, "names the agents not launched");
+		assert.doesNotMatch(first!, /subagent guide\./, "the guide comes only on request");
 		assert.ok(!second!.includes(EVENT_NOTES.launch), "the launch note appears once while it is in the chat");
+		assert.doesNotMatch(second!, /Other agents here/);
 		assert.match(second!, new RegExp(`⚠ Also running from ${root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: probe [0-9a-f]{8}\\.`));
 		assert.ok(second!.includes("One writer per folder; readers, reviewers and worktree runs can share it."), second);
 		assert.equal(mockPi.callCount(), 2);
@@ -284,16 +283,10 @@ describe("guide first", () => {
 		assert.match(await launch({ agent: "probe", interrupted: true }), /\nRun abcdef12 is paused\. To continue it: subagent\(\{action:"resume", id:"abcdef12", message\}\)$/);
 	});
 
-	it("refuses multi-line workflow text on the first call with the guide instead of holding it", async () => {
+	it("refuses multi-line workflow text on the first call with the guide", async () => {
 		const text = replyText(await guidedTool({})({ workflow: "const r = await runs.run(\"scan\", { agent: \"scout\", task: \"Read /Users/someone/repo/src/index.ts\" });\nreturn r.output;" }));
 		assert.match(text, /^subagent: workflow has line breaks, so it is script text; pass it as options\.script/);
 		assert.match(text, /\n\nGUIDE$/);
-		assert.doesNotMatch(text, /Call again to launch|Would launch/);
-	});
-
-	it("previews a chain's parallel step in plain words", async () => {
-		const held = await guidedTool({ flatten: (params) => params })({ chain: [{ agent: "scout" }, { parallel: [{ agent: "reviewer" }] }], task: "Check" });
-		assert.match(replyText(held), /\nWould launch a chain: scout → parallel step, task "Check"\.\n/);
 	});
 
 	const launchesWith = async (facts: (request: Record<string, unknown>) => CallFacts, launches: Array<Record<string, unknown>>) => {
@@ -346,20 +339,38 @@ describe("guide first", () => {
 		}
 	});
 
-	it("holds every launch in the batch that brought the guide, with the workflow:true wording", { timeout: 60_000 }, async () => {
-		mockPi.reset();
-		const session = await startParent([[{}, { agent: "probe", task: "Inspect", async: true }, { workflow: true }], "held"]);
-		await session.prompt("go");
-		const [guide, sibling, workflow] = subagentReplies(session);
-		assert.match(guide!, /^subagent guide\./);
-		const held = "Not launched yet: the guide came back in another subagent call of this same message. Read it, then call again to launch.";
-		assert.equal(sibling, `${held}\nWould launch probe, task "Inspect".`);
-		assert.equal(workflow, `${held} Repeat the call with its \`\`\`js workflow block in that reply.\nWould launch a \`\`\`js workflow block.`);
-		assert.equal(mockPi.callCount(), 0);
-		const scripted = await startParent([{ async: true, options: { script: `return runs.run("one", { agent: "probe", task: "Inspect" });` } }, "held"]);
-		await scripted.prompt("go");
-		assert.match(subagentReplies(scripted)[0]!, /^Not launched yet: this is the session's first subagent call[^]*\n\nsubagent guide\./);
-		assert.equal(mockPi.callCount(), 0);
+	it("names at most eight other agents, leaving out the ones launched, and nothing when there are none", async () => {
+		const launch = async (agents: string[], params: Record<string, unknown>) => replyText(await guidedTool({
+			guide: async () => ({ text: "GUIDE", summary: { tokens: 900, launch: [], manage: [], agents } }),
+			run: async () => ({ content: [{ type: "text", text: "launched" }], details: { mode: "management", results: [] } }),
+		})(params));
+		const names = Array.from({ length: 11 }, (_, index) => `a${index + 1}`);
+		assert.equal(await launch(names, { workflow: "parallel", args: { tasks: [{ agent: "a1", task: "x" }, { agent: "a2", task: "y" }] } }), 'launched\nOther agents here: a3, a4, a5, a6, a7, a8, a9, a10, +1 more; {action:"list"} describes them.');
+		assert.equal(await launch(["a1"], { agent: "a1", task: "x" }), "launched");
+	});
+	it("returns the launch reply when the agent lookup fails after the launch", async () => {
+		const call = guidedTool({
+			guide: async () => { throw new Error("Failed to parse settings file"); },
+			run: async () => ({ content: [{ type: "text", text: "launched" }], details: { mode: "single", results: [] } }),
+		});
+		assert.equal(replyText(await call({ agent: "scout", task: "one" })), "launched");
+	});
+
+
+	it("gives a failure after a successful launch no guide, with or without other agents to name", async () => {
+		for (const agents of [["scout", "worker"], []]) {
+			let fail = false;
+			const call = guidedTool({
+				guide: async () => ({ text: "GUIDE", summary: { tokens: 900, launch: [], manage: [], agents } }),
+				run: async () => fail
+					? { content: [{ type: "text", text: "worker failed: tests still red" }], isError: true, details: { mode: "single", results: [] } }
+					: { content: [{ type: "text", text: "launched" }], details: { mode: "single", results: [] } },
+			});
+			await call({ agent: "scout", task: "one" });
+			fail = true;
+			await assert.rejects(call({ agent: "worker", task: "two" }), { message: "worker failed: tests still red" });
+			await assert.rejects(call({ agent: "worker", task: "two", bogus: 1 }), (error: Error) => /unknown field 'bogus'/.test(error.message) && !error.message.includes("GUIDE"));
+		}
 	});
 });
 
@@ -430,13 +441,11 @@ describe("taught state", () => {
 	it("gives no args hint to a workflow: true call whose js block reached the session", { timeout: 60_000 }, async () => {
 		mockPi.reset();
 		const scripted = () => fauxAssistantMessage([fauxText("```js workflow\nthrow new Error(\"boom\");\n```"), fauxToolCall("subagent", { workflow: true, args: { n: 1 }, async: false })], { stopReason: "toolUse" });
-		const session = await startParent([scripted, "held", scripted, "done"]);
+		const session = await startParent([scripted, "done"]);
 		await session.prompt("go");
-		await session.prompt("go");
-		const [held, failed] = subagentReplies(session);
-		assert.match(held!, /^Not launched yet/);
+		const [failed] = subagentReplies(session);
 		assert.match(failed!, /boom/);
-		for (const reply of [held!, failed!]) assert.doesNotMatch(reply, /arrived as true|put the whole call in args/, reply);
+		assert.doesNotMatch(failed!, /arrived as true|put the whole call in args/, failed);
 	});
 
 	it("keeps a field's value from args, numbers included, when the same field arrives blank at the top level", { timeout: 60_000 }, async () => {
@@ -480,7 +489,7 @@ describe("taught state", () => {
 		assert.match(listed!, /backlog/);
 	});
 
-	it("returns a first call's error with the guide taught, so tree navigation does not hold the next launch", async () => {
+	it("returns a first call's error with the guide, and keeps it taught across tree navigation", async () => {
 		const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => void>>();
 		const pi = { on: (name: string, handler: (event: unknown, ctx: unknown) => void) => handlers.set(name, [...(handlers.get(name) ?? []), handler]) };
 		let entries: unknown[] = [];
@@ -499,42 +508,43 @@ describe("taught state", () => {
 		assert.match(failed.content[0]!.type === "text" ? failed.content[0]!.text : "", /unknown field 'bogus'[^]*GUIDE$/);
 		entries = [{ type: "message", message: { role: "toolResult", details: failed.details } }];
 		for (const handler of handlers.get("session_tree") ?? []) handler({}, ctx);
-		await call({ agent: "probe", task: "two" });
-		assert.equal(runs.length, 1, "the launch after tree navigation runs");
+		await assert.rejects(call({ agent: "probe", task: "two", bogus: 1 }), { message: /unknown field 'bogus'/ }, "the guide is not repeated");
+		assert.equal(runs.length, 0);
 	});
 
-	it("shows the guide again once compaction removed it from the chat", async () => {
+	it("names the other agents on the first launch, once, and again once compaction removed them from the chat", async () => {
 		const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => void>>();
 		const pi = { on: (name: string, handler: (event: unknown, ctx: unknown) => void) => handlers.set(name, [...(handlers.get(name) ?? []), handler]) };
 		let entries: unknown[] = [];
 		const ctx = { cwd: root, sessionManager: { buildContextEntries: () => entries } };
 		const runs: unknown[] = [];
 		const { tool } = createGuidedSubagentTool(pi as never, {
-			guide: async () => ({ text: "GUIDE" }),
+			guide: async () => ({ text: "GUIDE", summary: { tokens: 900, launch: [], manage: [], agents: ["scout", "worker", "reviewer"] } }),
 			flatten: (params) => params,
 			run: async (_id, request) => { runs.push(request); return { content: [{ type: "text", text: "launched" }], details: { mode: "single", results: [] } }; },
+			notes: (request, result) => callNotes(request, result, {}),
 		});
 		const call = (params: Record<string, unknown>) => tool.execute("id", params as never, undefined, undefined, ctx as never);
 		for (const handler of handlers.get("session_start") ?? []) handler({}, ctx);
-		const guide = await call({});
-		assert.deepEqual(guide.details?.taught, ["guide"]);
-		entries = [{ type: "message", message: { role: "toolResult", details: guide.details } }];
-		await call({ agent: "probe", task: "one" });
-		assert.equal(runs.length, 1);
+		const others = 'Other agents here: worker, reviewer; {action:"list"} describes them.';
+		const first = await call({ agent: "scout", task: "one" });
+		assert.equal(replyText(first), `launched\n${EVENT_NOTES.launch}\n${others}`);
+		entries = [{ type: "message", message: { role: "toolResult", details: first.details } }];
+		for (const handler of handlers.get("session_tree") ?? []) handler({}, ctx);
+		assert.equal(replyText(await call({ agent: "scout", task: "two" })), "launched");
 		entries = [];
 		for (const handler of handlers.get("session_compact") ?? []) handler({}, ctx);
-		const held = await call({ agent: "probe", task: "two" });
-		assert.equal(runs.length, 1, "the launch after compaction is held");
-		assert.match(held.content[0]!.type === "text" ? held.content[0]!.text : "", /^Not launched yet[^\n]*\nWould launch probe, task "two"\.\n\nGUIDE$/);
+		assert.equal(replyText(await call({ agent: "scout", task: "three" })), `launched\n${EVENT_NOTES.launch}\n${others}`);
+		assert.equal(runs.length, 3, "every launch runs");
+		assert.equal(replyText(await call({ action: "guide" })), "GUIDE");
 	});
 
 	it("keeps the guide's display summary out of the text the model gets", async () => {
 		const summary = { tokens: 900, launch: ["subagent({agent, task, …})", "cwd"], manage: ["status"], agents: ["scout"] };
 		const call = guidedTool({ guide: async () => ({ text: "GUIDE", summary }), flatten: (params) => params });
-		const held = await call({ agent: "probe", task: "Review the auth changes" });
-		assert.deepEqual(held.content, [{ type: "text", text: "Not launched yet: this is the session's first subagent call, so here is the guide. Call again to launch.\nWould launch probe, task \"Review the auth changes\".\n\nGUIDE" }]);
-		assert.deepEqual(held.details?.guide, summary);
-		assert.equal(held.details?.heldLaunch, "Would launch probe, task \"Review the auth changes\".");
+		const guide = await call({});
+		assert.deepEqual(guide.content, [{ type: "text", text: "GUIDE" }]);
+		assert.deepEqual(guide.details?.guide, summary);
 		const topic = await call({ action: "guide", topic: "schedule" });
 		assert.equal(topic.details?.guideTopic?.title, "schedule");
 		assert.match(topic.details?.guideTopic?.lead ?? "", /^schedule\.create: name or id, /);
@@ -549,22 +559,31 @@ describe("guided tool surface", () => {
 		assert.equal(replyText(await call({ workflow: true, args: {} })), "ok");
 	});
 
-	it("keeps the declaration within its cap, and the description and the guide with the bundled agents within 2,500", () => {
+	it("keeps the declaration within its cap, and the description and the guide with the bundled agents within 3,100", () => {
 		const empty = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-guide-size-"));
 		process.env.PI_CODING_AGENT_DIR = empty;
 		try {
 			const agents = discoverAgents(empty, "both").agents;
 			assert.ok(agents.some((agent) => agent.name === "scout"), "bundled agents are listed");
 			const size = SUBAGENT_TOOL_DESCRIPTION.length + buildGuide(agents, { canLaunch: true }).text.length;
-			assert.ok(size <= 2_500, `description + guide is ${size} chars`);
+			assert.ok(size <= 3_100, `description + guide is ${size} chars`);
 			assert.match(buildGuide(agents, { canLaunch: true }).text, /Not for messaging an open Pi session; use a messaging tool\./);
 			assert.doesNotMatch(buildGuide(agents, { canLaunch: true, child: true }).text, /messaging tool/);
 			const declared = (parameters: unknown) => JSON.stringify({ name: "subagent", description: SUBAGENT_TOOL_DESCRIPTION, parameters }).length;
-			assert.ok(declared(SUBAGENT_TOOL_PARAMETERS) <= 290, `declaration is ${declared(SUBAGENT_TOOL_PARAMETERS)} chars`);
+			assert.ok(declared(SUBAGENT_TOOL_PARAMETERS) <= 600, `declaration is ${declared(SUBAGENT_TOOL_PARAMETERS)} chars`);
 		} finally {
 			process.env.PI_CODING_AGENT_DIR = agentDir;
 			fs.rmSync(empty, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 		}
+	});
+
+	it("teaches in the description the parallel launch the session accepts", () => {
+		const description = (disabledFeatures: string[]) => createGuidedSubagentTool({ on: () => {} } as never, { guide: async () => ({ text: "GUIDE" }), flatten: (params) => params, run: async () => assert.fail("not run"), disabled: resolveDisabledFeatureSurface({ disabledFeatures } as never) }).tool.description;
+		assert.equal(description([]), SUBAGENT_TOOL_DESCRIPTION);
+		assert.match(SUBAGENT_TOOL_DESCRIPTION, /^Several at once: subagent\(\{workflow:"parallel", args:\{tasks:\[\{agent, task\}\]\}\}\)\.$/m);
+		const noScripts = description(["workflow-scripts"]);
+		assert.match(noScripts, /^Several at once: subagent\(\{tasks:\[\{agent, task\}\]\}\)\.$/m);
+		assert.doesNotMatch(noScripts, /workflow/);
 	});
 
 	it("fails config loading on a removed setting, naming what replaces it", () => {
