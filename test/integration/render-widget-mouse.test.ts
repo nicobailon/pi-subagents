@@ -40,7 +40,7 @@ it("toggles only the async header and retains live status without changing globa
 		assert.deepEqual(widget!.handleMouse(click), { handled: true });
 		const first = lines();
 		assert.equal(first.length, 1);
-		assert.match(first[0]!, /1\/1 running/);
+		assert.match(first[0]!, /1 agent running/);
 		assert.strictEqual(lines(), first, "same-frame renders reuse the cache");
 		const beforeIgnored = renderRequests;
 		for (const change of [
@@ -57,7 +57,7 @@ it("toggles only the async header and retains live status without changing globa
 		const snapshot = JSON.stringify(jobs);
 		render(jobs);
 		assert.equal(registrations, 1, "progress updates retain the mounted widget");
-		for (const text of ["1/6 running", "1 failed", "1 queued", "1 paused", "1 partial", "1 rejected"]) assert.ok(lines()[0]!.includes(text));
+		for (const text of ["1 running", "1 failed", "1 queued", "1 paused", "1 partial", "1 rejected"]) assert.ok(lines()[0]!.includes(text));
 		assert.ok(visibleWidth(lines(15)[0]!) <= 15);
 		// SAFETY: coverage uses this UI object only as a WeakMap key and invokes its registered invalidator.
 		setInlineWorkflowCoverage(ctx.ui as never, new Map([["a", "changed"]]));
