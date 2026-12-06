@@ -757,15 +757,15 @@ function formatAgentCapabilitiesLine(agent: AgentConfig, providerNames: Set<stri
 	return `- ${agent.name} (${agentListMetadata(agent, providerNames, externalCliAvailability)}): Description: ${previewDisplayText(agent.description, 240)}; Tools: ${tools}; Model: ${model}; Thinking: ${thinking}${machine}${acceptance ? `; ${acceptance}` : ""}`;
 }
 
-/** The level a single-agent launch enforces: the declared default can raise the role's inferred level, never lower it. Chain steps and parallel tasks do not apply the declared default. */
+/** The level the host evaluates on a single-agent launch: the declared default can raise the role's inferred level, never lower it. Chain steps and parallel tasks do not apply the declared default. */
 function effectiveAcceptanceLabel(agent: AgentConfig): string | undefined {
 	if (agent.defaultAcceptance === undefined && !agent.acceptanceRole) return undefined;
-	// External runners refuse an explicit acceptance at launch, so only the role inference applies to them.
-	const external = (agent.runner?.type ?? "pi") !== "pi";
+	// External runners return before acceptance is evaluated; their prompt carries the instructions but the host checks nothing.
+	if ((agent.runner?.type ?? "pi") !== "pi") return undefined;
 	const effective = resolveEffectiveAcceptance({
 		agentName: agent.name,
 		...(agent.acceptanceRole ? { acceptanceRole: agent.acceptanceRole } : {}),
-		...(!external && agent.defaultAcceptance !== undefined ? { explicit: agent.defaultAcceptance } : {}),
+		...(agent.defaultAcceptance !== undefined ? { explicit: agent.defaultAcceptance } : {}),
 	});
 	return `Effective acceptance (single launch): ${effective.level}`;
 }

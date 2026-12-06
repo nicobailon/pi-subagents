@@ -262,7 +262,11 @@ describe("agent management config parsing", () => {
 		assert.match(text, /- lighter-writer \(project\): .*; Acceptance: attested; Acceptance role: writer; Effective acceptance \(single launch\): checked$/m);
 		const externalWriter = text.split("\n").find((line) => line.startsWith("- claude-code-writer "));
 		assert.ok(externalWriter);
-		assert.match(externalWriter, /Acceptance role: writer; Effective acceptance \(single launch\): checked$/);
+		// External runners return before the host evaluates acceptance, so no enforced level is claimed for them.
+		assert.match(externalWriter, /; Acceptance role: writer$/);
+		const externalDetail = readText(handleManagementAction("get", { agent: "claude-code-writer" }, ctx));
+		assert.match(externalDetail, /Acceptance role: writer/);
+		assert.doesNotMatch(externalDetail, /Effective acceptance/);
 		assert.match(readText(handleManagementAction("get", { agent: "lighter-writer" }, ctx)), /Acceptance: attested\nAcceptance role: writer\nEffective acceptance \(single launch\): checked/);
 	});
 
