@@ -7,7 +7,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import packageJson from "../../package.json" with { type: "json" };
 import { encodeHerdrPiFrame, HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES, HERDR_PI_MAX_FRAME_BYTES, HERDR_PI_PROTOCOL, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV, HerdrPiFrameDecoder, validateHerdrPiRunId, type HerdrPiFrame } from "../runs/shared/herdr-pi-protocol.ts";
-import { configuredPackageIdentities, discoverAgents, packageSourceIdentity, resolveAgentName } from "../agents/agents.ts";
+import { configuredPackageIdentities, discoverAgents, plainPackageIdentity, resolveAgentName } from "../agents/agents.ts";
 import { buildSkillInjection, resolveSkills } from "../agents/skills.ts";
 import { buildAgentMemoryInjection } from "../agents/agent-memory.ts";
 import { appendAgentRefinementOverlay } from "../agents/agent-refinements.ts";
@@ -69,8 +69,8 @@ function boundedMessage(message: AgentMessage): AgentMessage {
 export function assertMachineLoadsSubagentOnlyExtensions(agentName: string, sources: readonly string[], configured: () => Set<string>): void {
 	if (!sources.length) return;
 	const loaded = configured();
-	const missing = sources.filter((source) => { const identity = packageSourceIdentity(source); return identity === undefined || !loaded.has(identity); });
-	if (missing.length) throw new Error(`Remote agent '${agentName}' lists subagentOnlyExtensions this machine does not load as packages: ${missing.join(", ")}. Install them on the machine (pi install <source>), or remove machine placement.`);
+	const missing = sources.filter((source) => { const identity = plainPackageIdentity(source); return identity === undefined || !loaded.has(identity); });
+	if (missing.length) throw new Error(`Remote agent '${agentName}' lists subagentOnlyExtensions this machine does not load as packages: ${missing.join(", ")}. Install them on the machine (pi install <source>), or remove machine placement. Sources are compared only as npm:<name>[@<version>], git:<host>/<owner>/<repo>[@<ref>] or https://<host>/<owner>/<repo>.`);
 }
 
 export function resolveRemoteHerdrResources(cwd: string, resources: { agent: string; skills?: string[]; toolCeiling?: string[]; reads?: string[] | false }, remoteDefaultTools: string[] = [], projectTrusted = false): { agent: string; skills: string[]; tools: string[]; systemPrompt: string; inheritProjectContext: boolean; inheritGlobalContext: boolean; inheritSkills: boolean } {

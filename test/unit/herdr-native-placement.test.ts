@@ -26,6 +26,8 @@ import { runSingleStepInner } from "../../src/runs/background/subagent-runner.ts
 import { runSync } from "../../src/runs/foreground/execution.ts";
 import { DIRS } from "../../src/shared/types.ts";
 import { makeAgent } from "../support/helpers.ts";
+import * as agentsModule from "../../src/agents/agents.ts";
+import { DefaultPackageManager } from "@earendil-works/pi-coding-agent";
 
 const machine = { provider: "herdr" as const, id: "m1", label: "workmac", target: "remote.example", cwd: "/remote/repo" };
 const runtime = { runId: "run", agent: "worker", childIndex: 0, fanoutChild: false, depth: 1, maxDepth: 1, inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false, fast: false };
@@ -109,9 +111,18 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 	it("refuses a placed agent whose subagentOnlyExtensions the machine does not load as packages", () => {
 		const configured = () => new Set(["npm:pi-lens", "git:github.com/org/tools"]);
 		assert.doesNotThrow(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["npm:pi-lens@1.2.3", "git:github.com/org/tools@v2", "https://github.com/org/tools"], configured));
+		assert.throws(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["ssh://git@github.com/org/tools"], configured), /does not load as packages: ssh:\/\/git@github\.com\/org\/tools\. .*Sources are compared only as npm:<name>\[@<version>\], git:<host>\/<owner>\/<repo>\[@<ref>\] or https:\/\/<host>\/<owner>\/<repo>\./u);
 		assert.throws(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["npm:pi-lens", "npm:pi-web-access"], configured), /does not load as packages: npm:pi-web-access\. Install them on the machine/u);
 		assert.throws(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["./local.ts"], configured), /\.\/local\.ts/u);
 		assert.doesNotThrow(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", [], () => { throw new Error("not read"); }));
+	});
+
+	it("reads a package source only in the plain forms whose identity is the one Pi gives it", () => {
+		// getPackageIdentity is private in Pi's types; this compares against Pi's own answer so a Pi change shows up here.
+		const { plainPackageIdentity } = agentsModule;
+		const pi = new DefaultPackageManager({ cwd: os.tmpdir(), agentDir: getAgentDir(), settingsManager: {} as never }) as unknown as { getPackageIdentity(source: string, scope: "user"): string };
+		for (const source of ["npm:pi-lens", "npm:pi-lens@1.2.3", "npm:@scope/pkg@^2.0.0", "npm:a.b_c~d", "git:github.com/a/b", "git:github.com/Org/Repo", "git:github.com/a/b@v1", "git:github.com/a_b/c.d", "git:github.com/a/b.git", "git:gitlab.com/a/b@v1.2", "git:bitbucket.org/a/b", "git:gist.github.com/a/b", "git:git.sr.ht/a/b", "git:codeberg.org/a/b", "git:example.com/A/B@main", "git:my-host.example.co/a/b", "https://github.com/a/b", "https://github.com/a/b.git@v1", "https://gitlab.com/Org/Repo", "https://example.com/a/b"]) assert.equal(plainPackageIdentity(source), pi.getPackageIdentity(source, "user"), source);
+		for (const source of [" npm:pi-lens", "npm: pi-lens", "npm:Pi-Lens", "ssh://git@github.com/a/b", "git://github.com/a/b", "http://github.com/a/b", "git:a/b", "git:github:a/b", "git:GitHub.com/a/b", "git:www.github.com/a/b", "https://www.github.com/a/b", "git:github.com/a/b.git.git", "git:gitlab.com/a/b/c", "git:gitlab.com/a/b@feature/x", "git:git@github.com:a/b", "git:github.com/a/b#v1", "https://127.0.0.1/a/b", "github:a/b", "./local"]) assert.equal(plainPackageIdentity(source), undefined, source);
 	});
 
 	it("keeps native launch data-only and rejects local resources, callbacks, fork files, and nested delegation", () => {
@@ -265,11 +276,13 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 	it("admits a placed agent's subagentOnlyExtensions only when the machine's settings load the package's extensions in full", () => {
 		const remote = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-packages-")); fs.mkdirSync(path.join(remote, ".git")); fs.mkdirSync(path.join(remote, ".pi", "agents"), { recursive: true });
 		fs.writeFileSync(path.join(remote, ".pi", "agents", "lens-worker.md"), "---\nname: lens-worker\ndescription: lens\ntools: read\nsubagentOnlyExtensions: npm:pi-lens\n---\nLens\n");
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "git-worker.md"), "---\nname: git-worker\ndescription: git\ntools: read\nsubagentOnlyExtensions: git:github.com/a/b\n---\nGit\n");
 		const projectSettings = path.join(remote, ".pi", "settings.json"), userSettings = path.join(getAgentDir(), "settings.json"), savedUser = fs.existsSync(userSettings) ? fs.readFileSync(userSettings, "utf8") : undefined;
-		const missing = /Remote agent 'lens-worker' lists subagentOnlyExtensions this machine does not load as packages: npm:pi-lens\. Install them on the machine/u;
+		const missing = /Remote agent '(?:lens|git)-worker' lists subagentOnlyExtensions this machine does not load as packages: (?:npm:pi-lens|git:github\.com\/a\/b)\. Install them on the machine/u;
+		const unreadable = /settings\.json lists the package .*, which this check cannot compare with certainty\. Write it as npm:<name>\[@<version>\], git:<host>\/<owner>\/<repo>\[@<ref>\] or https:\/\/<host>\/<owner>\/<repo> there/u;
 		const lens = (extra: Record<string, unknown> = {}) => ({ source: "npm:pi-lens", ...extra });
-		// [case, project packages, user packages, outcome]; the project is trusted and Pi starts in the fixture root unless the case says otherwise.
-		const cases: [string, unknown[] | undefined, unknown[] | undefined, "admitted" | "refused", { trusted?: boolean; cwd?: string }?][] = [
+		// [case, project packages, user packages, outcome]; the agent is lens-worker (npm:pi-lens), the project is trusted and Pi starts in the fixture root unless the case says otherwise.
+		const cases: [string, unknown[] | undefined, unknown[] | undefined, "admitted" | "refused" | "unreadable", { trusted?: boolean; cwd?: string; agent?: string }?][] = [
 			["project string with a version", ["npm:pi-lens@1.2.3"], undefined, "admitted"],
 			["project object without filters", [lens()], undefined, "admitted"],
 			["user string only", undefined, ["npm:pi-lens"], "admitted"],
@@ -288,13 +301,24 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 			["user extensions [] listed before a user string", undefined, [lens({ extensions: [] }), "npm:pi-lens"], "refused"],
 			["project string in an untrusted project", ["npm:pi-lens"], undefined, "refused", { trusted: false }],
 			["project string in a parent directory's settings", ["npm:pi-lens"], undefined, "refused", { cwd: "sub" }],
+			["git agent, user git string with a ref", undefined, ["git:github.com/a/b@v1"], "admitted", { agent: "git-worker" }],
+			["git agent, user https string", undefined, ["https://github.com/a/b.git"], "admitted", { agent: "git-worker" }],
+			["git agent, project https extensions [] over a user git string", [{ source: "https://github.com/a/b", extensions: [] }], ["git:github.com/a/b"], "refused", { agent: "git-worker" }],
+			["local paths next to a user string", undefined, ["./local-ext", "~/other-ext", "/abs/ext", "npm:pi-lens"], "admitted"],
+			["an unreadable source in an untrusted project", [" npm:pi-lens"], ["npm:pi-lens"], "admitted", { trusted: false }],
+			// Pi reads each of these sources as a different package than a plain reading would, or as the same package under another spelling.
+			["user ' npm:pi-lens' with a leading space", undefined, [" npm:pi-lens"], "unreadable"],
+			["user ssh:// extensions [] before a user git string", undefined, [{ source: "ssh://git@github.com/a/b", extensions: [] }, "git:github.com/a/b"], "unreadable", { agent: "git-worker" }],
+			["project ssh:// extensions [] over a user git string", [{ source: "ssh://git@github.com/a/b", extensions: [] }], ["git:github.com/a/b"], "unreadable", { agent: "git-worker" }],
+			["project git:a/b extensions [] over a user https string", [{ source: "git:a/b", extensions: [] }], ["https://github.com/a/b"], "unreadable", { agent: "git-worker" }],
+			["user upper-case host extensions [] before a user git string", undefined, [{ source: "git:GitHub.com/a/b", extensions: [] }, "git:github.com/a/b"], "unreadable", { agent: "git-worker" }],
 		];
 		fs.mkdirSync(path.join(remote, "sub"));
 		try {
 			const outcomes = cases.map(([name, project, user, , options]) => {
 				fs.rmSync(projectSettings, { force: true }); if (project) fs.writeFileSync(projectSettings, JSON.stringify({ packages: project }));
 				fs.mkdirSync(path.dirname(userSettings), { recursive: true }); fs.writeFileSync(userSettings, JSON.stringify(user ? { packages: user } : {}));
-				try { resolveRemoteHerdrResources(options?.cwd ? path.join(remote, options.cwd) : remote, { agent: "lens-worker" }, ["read"], options?.trusted ?? true); return [name, "admitted"]; } catch (error) { assert.match(String(error), missing); return [name, "refused"]; }
+				try { resolveRemoteHerdrResources(options?.cwd ? path.join(remote, options.cwd) : remote, { agent: options?.agent ?? "lens-worker" }, ["read"], options?.trusted ?? true); return [name, "admitted"]; } catch (error) { if (missing.test(String(error))) return [name, "refused"]; assert.match(String(error), unreadable); return [name, "unreadable"]; }
 			});
 			assert.deepEqual(outcomes, cases.map(([name, , , outcome]) => [name, outcome]));
 		} finally { fs.rmSync(remote, { recursive: true, force: true }); if (savedUser === undefined) fs.rmSync(userSettings, { force: true }); else fs.writeFileSync(userSettings, savedUser); }

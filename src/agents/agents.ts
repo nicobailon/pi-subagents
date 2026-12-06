@@ -957,22 +957,26 @@ function getUserAgentSettingsPath(): string {
 	return path.join(getAgentDir(), "settings.json");
 }
 
-/** A package source's identity, ignoring the version or ref: `npm:<name>` or `git:<host>/<path>`. */
-export function packageSourceIdentity(source: string): string | undefined {
-	const trimmed = source.trim();
-	if (trimmed.startsWith("npm:")) {
-		const name = parseNpmPackageName(trimmed);
-		return name ? `npm:${name}` : undefined;
-	}
-	const git = trimmed.startsWith("git:") ? parseGitPackagePath(trimmed) : /^https?:\/\//i.test(trimmed) ? parseGitPackagePath(`git:${trimmed}`) : undefined;
-	return git ? `git:${git.host}/${git.repoPath}` : undefined;
+const PLAIN_NPM_SOURCE = /^npm:((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[A-Za-z0-9._~^<>=*|+-]+)?$/u;
+const PLAIN_GIT_SOURCE = /^(?:git:|https:\/\/)((?:[a-z0-9]+(?:-[a-z0-9]+)*\.)+[a-z]{2,63})\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*?)(?:\.git)?(?:@[A-Za-z0-9][A-Za-z0-9._-]*)?$/u;
+
+/**
+ * The package identity Pi gives a source, for the plain forms `npm:<name>[@<version>]`, `git:<host>/<owner>/<repo>[@<ref>]`
+ * and `https://<host>/<owner>/<repo>[@<ref>]` only; undefined for every other spelling, which Pi may read as another package.
+ */
+export function plainPackageIdentity(source: string): string | undefined {
+	const npm = PLAIN_NPM_SOURCE.exec(source);
+	if (npm) return `npm:${npm[1]}`;
+	const git = PLAIN_GIT_SOURCE.exec(source);
+	return git && !git[1]!.startsWith("www.") && !git[3]!.endsWith(".git") ? `git:${git[1]}/${git[2]}/${git[3]}` : undefined;
 }
 
 /**
  * The identities of the packages whose extensions a Pi started in `cwd` would load in full, by the rule Pi applies to
  * its user settings and `<cwd>/.pi/settings.json` (read only when the project is trusted). An entry with any `extensions`
  * filter or with `autoload: false` does not count, except a project `autoload: false` entry with no extension patterns,
- * which leaves the user entry in force. It does not check that a package is installed.
+ * which leaves the user entry in force. Every entry must be a plain source (see `plainPackageIdentity`) or a path; any
+ * other source could be a second spelling of a counted package, so it throws. It does not check that a package is installed.
  */
 export function configuredPackageIdentities(cwd: string, projectTrusted: boolean): Set<string> {
 	type Entry = string | Record<string, unknown>;
@@ -981,8 +985,11 @@ export function configuredPackageIdentities(cwd: string, projectTrusted: boolean
 		const entries = new Map<string, Entry>();
 		for (const entry of Array.isArray(packages) ? packages as unknown[] : []) {
 			const source = typeof entry === "string" ? entry : typeof entry === "object" && entry !== null && "source" in entry && typeof entry.source === "string" ? entry.source : undefined;
-			const identity = source ? packageSourceIdentity(source) : undefined;
-			if (identity && !(keep === "first" && entries.has(identity))) entries.set(identity, entry as Entry);
+			// Every npm or git source has a scheme, so a path with no colon, or one starting with ., / or ~, is never one of them.
+			if (source !== undefined && (!source.includes(":") || /^\s*[./~]/u.test(source))) continue;
+			const identity = source === undefined ? undefined : plainPackageIdentity(source);
+			if (!identity) throw new Error(`The machine's ${file} lists the package ${JSON.stringify(source ?? entry)}, which this check cannot compare with certainty. Write it as npm:<name>[@<version>], git:<host>/<owner>/<repo>[@<ref>] or https://<host>/<owner>/<repo> there, or remove machine placement.`);
+			if (!(keep === "first" && entries.has(identity))) entries.set(identity, entry as Entry);
 		}
 		return entries;
 	};
