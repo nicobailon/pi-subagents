@@ -60,7 +60,7 @@ When you finish implementing, run a reviewer subagent before summarizing.
 
 ### Delegating by default
 
-To keep the parent session's context small, paste this block into your project's `AGENTS.md`:
+Paste this block into your project's `AGENTS.md` to make a session hand searches and larger changes to subagents without being asked, which keeps its own context small:
 
 ```markdown
 ## Delegation
@@ -73,7 +73,7 @@ To keep the parent session's context small, paste this block into your project's
 - You keep the decisions and write the final answer.
 ```
 
-It was tested in fresh sessions on a repository of 43 source files, with Claude Opus 5.5 (high thinking) and Claude Sonnet 5, each prompt run with and without the block (32 sessions, half of them with an earlier draft that gave the same results). With the block, a question about where something is handled and every caller went to a `scout` in 4 of 4 runs, against 0 of 4 without. A change to seven files went to a `worker` in both Opus runs, against 0 of 4 without. Sonnet said it would hand that change to a worker, then read the files and made it itself, in both runs. A lookup in one file and a one-line fix were never delegated. On Opus the seven-file change left the parent at about 11,000 tokens of context instead of 15,500, while the worker used about 130,000. In a repository this small one search answers the broad question, so handing it to a `scout` did not make the parent's context smaller.
+With it, broad searches went to a `scout` in every test run, and a change across seven files went to a `worker` on Claude Opus 5.5. Claude Sonnet 5 followed it for searches but made the larger change itself, and quick lookups and one-line fixes stayed in the parent on both models. [How it was measured](docs/delegation-recipe.md)
 
 ## Builtin agents
 
