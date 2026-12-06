@@ -23,7 +23,6 @@ import {
 	makeAgent,
 	makeMinimalCtx,
 	events,
-	guideTaughtEntries,
 	resolveMockPiCallArgs,
 } from "../support/helpers.ts";
 import registerSubagentExtension from "../../src/extension/index.ts";
@@ -855,7 +854,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 					getSessionId: () => "replaced-runtime-session",
 					getSessionFile: () => path.join(tempDir, "replaced-runtime-session.jsonl"),
 					getEntries: () => [],
-					buildContextEntries: guideTaughtEntries,
+					buildContextEntries: () => [],
 				},
 			};
 			const startRuntime = async (reason: string) => {

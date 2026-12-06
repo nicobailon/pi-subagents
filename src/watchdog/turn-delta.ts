@@ -1,4 +1,3 @@
-import { liftArgsFields } from "../extension/subagent-options.ts";
 import { SUBAGENT_WATCHDOG_WARNING_TYPE } from "./types.ts";
 
 type MessageLike = {
@@ -167,8 +166,9 @@ export function formatWatchdogTurnDelta(input: WatchdogTurnDeltaInput): string {
 	return sections.join("\n\n---\n\n");
 }
 
-/** The typed tools whose calls count like the `subagent` actions above; listing agents, debug and child views, and validating a workflow do not. */
+/** Subagent tool calls that count as orchestration: launches and run control; listing agents, debug and child views, and validating a workflow do not. */
 function isOrchestrationActivityTool(name: unknown, args: Record<string, unknown>): boolean {
+	if (name === "subagent") return true;
 	if (name === "subagent_status") return args.view !== "children" && args.view !== "debug";
 	if (name === "subagent_workflow") return args.validate !== true;
 	return typeof name === "string" && ["subagent_resume", "subagent_steer", "subagent_stop", "subagent_wait", "subagent_reply"].includes(name);
@@ -182,11 +182,8 @@ export function formatWatchdogOrchestrationActivity(event: unknown): string {
 	for (const call of turn.message.content) {
 		if (call?.type !== "toolCall" || typeof call.id !== "string") continue;
 		if (!call.arguments || typeof call.arguments !== "object") continue;
-		const args = liftArgsFields(call.arguments);
-		const eligible = (call.name === "subagent" && ((typeof args.action === "string" && ["status", "resume", "interrupt", "steer", "stop", "wait", "reply"].includes(args.action))
-			|| (args.action === undefined && (typeof args.agent === "string" || args.workflow !== undefined || Array.isArray(args.tasks)))))
-			|| isOrchestrationActivityTool(call.name, args);
-		if (!eligible) continue;
+		const args = call.arguments as Record<string, unknown>;
+		if (!isOrchestrationActivityTool(call.name, args)) continue;
 		const result = turn.toolResults.find((value) => {
 			const result = value as { role?: string; toolCallId?: string; toolName?: string };
 			return result?.role === "toolResult" && result.toolCallId === call.id && result.toolName === call.name;

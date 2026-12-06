@@ -6,7 +6,6 @@ import { disabledFeatureUseError, resolveDisabledFeatureSurface } from "../../sr
 import { normalizePublicSubagentExecution } from "../../src/extension/public-execution.ts";
 import { createSubagentParamsSchema } from "../../src/extension/schemas.ts";
 import { SUBAGENT_RPC_PROTOCOL_VERSION, SUBAGENT_RPC_REQUEST_EVENT, registerSubagentRpcBridge, subagentRpcReplyEvent } from "../../src/extension/rpc.ts";
-import { buildGuide } from "../../src/extension/guided-tool.ts";
 import { createSubagentExecutor, type SubagentParamsLike } from "../../src/runs/foreground/subagent-executor.ts";
 import { createChildSafeState } from "../../src/extension/fanout-child.ts";
 import { registerSlashCommands } from "../../src/slash/slash-commands.ts";
@@ -53,17 +52,6 @@ describe("workflow-scripts tool surface", () => {
 		assert.equal(validator.Check({ chain: [] }), false, "chain needs a step");
 		const serialized = JSON.stringify({ tasks: schema.properties.tasks, chain: schema.properties.chain });
 		assert.ok(serialized.length <= 925, `chain/tasks schema is ${serialized.length} chars`);
-	});
-
-	it("replaces script guidance in the guide with chain/tasks guidance", () => {
-		const enabled = buildGuide([], { canLaunch: true, disabled: resolveDisabledFeatureSurface({}) }).text;
-		assert.match(enabled, /Parallel: subagent\(\{workflow:"parallel"/);
-		const guide = buildGuide([], { canLaunch: true, disabled: surface }).text;
-		assert.doesNotMatch(guide, /workflow:|topic:"workflows/);
-		for (const text of ["Parallel: subagent({tasks:[{agent, task, cwd?, model?}]})", "Dependent steps: subagent({task, chain:[{agent, task?, as?}]})", "{previous}", "{outputs.<as>}", "use the top-level tasks or chain fields"]) {
-			assert.ok(guide.includes(text), `guide lacks ${text}`);
-		}
-		assert.match(guide, /\n\nManage \(id from the launch reply/);
 	});
 });
 

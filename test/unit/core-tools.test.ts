@@ -37,6 +37,7 @@ describe("each core tool", () => {
 		const cases: Array<[string, Record<string, unknown>, unknown[]]> = [
 			["subagent", { agent: "scout", task: "t", context: "fork", label: "Scan", options: { acceptance: false } }, [{ agent: "scout", task: "t", context: "fork", label: "Scan", acceptance: false }]],
 			["subagent", { tasks: [{ agent: "a", task: "x", model: "p/m" }], worktree: true, output: false }, [{ workflow: "parallel", args: { tasks: [{ agent: "a", task: "x", model: "p/m" }] }, worktree: true, output: false }]],
+			["subagent", { agent: "scout", task: "t", output: "false" }, [{ agent: "scout", task: "t", output: false }]],
 			["subagent_agents", {}, [{ action: "list" }]],
 			["subagent_agents", { search: "review" }, [{ action: "list", search: "review" }]],
 			["subagent_agents", { agent: "scout" }, [{ action: "get", agent: "scout" }]],

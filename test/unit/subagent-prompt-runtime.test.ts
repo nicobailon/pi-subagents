@@ -7,7 +7,7 @@ import { validateToolArguments, type AssistantMessage, type Message, type Model,
 import { ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import { convertResponsesMessages } from "@earendil-works/pi-ai/api/openai-responses-shared";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
-import { createEventBus, guideTaughtEntries as taughtEntries } from "../support/helpers.ts";
+import { createEventBus } from "../support/helpers.ts";
 import { RUNTIME_EXTENSION_ACK_EVENT } from "../../src/runs/shared/runtime-acknowledged-extensions.ts";
 import { clearStructuredOutputCaptures } from "../../src/runs/shared/structured-output.ts";
 import { getAgentDir } from "../../src/shared/utils.ts";
@@ -146,7 +146,7 @@ it("does not grant nested wait access for an invalid inherited route", async (t)
 	registerSubagentPromptRuntime({
 		on: () => {}, registerTool: (tool: { name: string; execute: Function }) => tools.set(tool.name, tool),
 	} as never, childConfig({ runtimeState: { currentSessionId: "owner" } as SubagentState, nestedRoute: { ...route, capabilityToken: "invalid" } }));
-	const result = await tools.get("subagent_wait")!.execute("wait", { id: runId, timeoutMs: 1 }, undefined, undefined, { sessionManager: { buildContextEntries: taughtEntries } });
+	const result = await tools.get("subagent_wait")!.execute("wait", { id: runId, timeoutMs: 1 }, undefined, undefined, { sessionManager: { buildContextEntries: () => [] } });
 	assert.match(result.content[0].text, /No active run matched/);
 });
 
@@ -161,7 +161,7 @@ it("a child's subagent wait discovers nested personas and agent_end drains the s
 	const events = createEventBus();
 	const tools = new Map<string, { execute: Function }>();
 	const held: boolean[] = [];
-	const ctx = { hasUI: false, sessionManager: { getSessionFile: () => sessionId, getSessionId: () => "nested-child-session", buildContextEntries: taughtEntries } };
+	const ctx = { hasUI: false, sessionManager: { getSessionFile: () => sessionId, getSessionId: () => "nested-child-session", buildContextEntries: () => [] } };
 	const emit = async (event: string) => { for (const fn of handlers.get(event) ?? []) await fn({}, ctx); };
 	const writeStatus = (state: "running" | "complete") => {
 		fs.mkdirSync(asyncDir, { recursive: true });
@@ -222,7 +222,7 @@ it("fanout child subagent wait yields to a descendant's supervisor request while
 	const tools = new Map<string, { execute: Function }>();
 	const ctx = {
 		cwd: process.cwd(), hasUI: false, isIdle: () => false,
-		sessionManager: { getSessionFile: () => sessionFile, getSessionId: () => ownerSessionId, getEntries: () => [], buildContextEntries: taughtEntries },
+		sessionManager: { getSessionFile: () => sessionFile, getSessionId: () => ownerSessionId, getEntries: () => [], buildContextEntries: () => [] },
 	};
 	// SAFETY: this fixture supplies the registration/event APIs both child hooks use; other calls are inert.
 	const pi = new Proxy({

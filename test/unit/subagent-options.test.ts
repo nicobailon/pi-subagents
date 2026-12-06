@@ -6,8 +6,9 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import { SUBAGENT_OPTION_KEYS, createSubagentParamsSchema } from "../../src/extension/schemas.ts";
-import { normalizePublicSubagentExecution } from "../../src/extension/public-execution.ts";
-import { flattenSubagentToolOptions, prepareSubagentToolArguments } from "../../src/extension/subagent-options.ts";
+import { validateToolArguments } from "@earendil-works/pi-ai";
+import { coreFronts } from "../../src/extension/core-tools.ts";
+import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
 import { resolveDisabledFeatureSurface } from "../../src/shared/disabled-features.ts";
 import { SUBAGENT_CHILD_ENV } from "../../src/runs/shared/child-runtime-config.ts";
 
@@ -61,28 +62,10 @@ describe("subagent tool options", () => {
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { timeoutMs: "soon" } }), /options\.timeoutMs must be integer/);
 	});
 
-	it("treats the \"null\" and workflow \"false\" placeholders some models send as omitted fields (#3285)", () => {
-		const workflowCall = flattenSubagentToolOptions({ action: "null", agent: "null", task: "null", workflow: "true", id: "null", message: "null", model: "null", output: "null", cwd: "null", options: {}, async: true, worktree: false });
-		assert.deepEqual(workflowCall, { workflow: "true", async: true, worktree: false });
-		assert.deepEqual(normalizePublicSubagentExecution(workflowCall), { ok: true, params: { workflow: true, async: true, worktree: false } });
-		assert.deepEqual(flattenSubagentToolOptions({ action: "validate", agent: "null", task: "null", workflow: "./review.workflow.js" }), { action: "validate", workflow: "./review.workflow.js" });
-		assert.deepEqual(flattenSubagentToolOptions({ action: "list", id: "null", workflow: "false" }), { action: "list" });
-		const placeholder = prepareSubagentToolArguments({ agent: "reviewer", task: "check for null", workflow: "false", options: { timeoutMs: "null", skill: "review" } }) as Record<string, unknown>;
-		assert.deepEqual(flattenSubagentToolOptions(placeholder), { agent: "reviewer", task: "check for null", skill: "review" });
-	});
-
-	it("runs options.script given with workflow: true, and refuses it next to a named workflow or script path (#3320)", () => {
-		assert.deepEqual(flattenSubagentToolOptions({ workflow: true, async: true, options: { script: "return 1;" } }), { async: true, workflowScript: "return 1;" });
-		assert.deepEqual(flattenSubagentToolOptions({ workflow: "true", options: { script: "return 1;" } }), { workflowScript: "return 1;" });
-		assert.throws(() => flattenSubagentToolOptions({ workflow: "parallel", options: { script: "return 1;" } }), { message: "subagent: options.script replaces workflow; pass only one of them." });
-		assert.throws(() => flattenSubagentToolOptions({ workflow: "./flow.js", options: { script: "return 1;" } }), { message: "subagent: options.script replaces workflow; pass only one of them." });
-	});
-
 	it("points typos, aliases and top-level fields inside options to the field to use", () => {
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { acceptence: "checked" } }), { message: /^subagent: unknown options key 'acceptence'\. Did you mean 'acceptance'\? Valid options: acceptance, additional, agentContract, / });
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { maxRuntimeMs: 1000 } }), { message: /^subagent: unknown options key 'maxRuntimeMs'; use options\.timeoutMs\. Valid options: / });
 		assert.throws(() => flattenSubagentToolOptions({ action: "status", options: { id: "r1" } }), { message: /^subagent: 'id' is a top-level field, not an option\. Valid options: / });
-		assert.throws(() => flattenSubagentToolOptions({ options: { workflowScript: "return 1" } }), /workflowScript was removed/);
 		assert.throws(() => flattenSubagentToolOptions({ action: "status", options: { lines: 0 } }), /options\.lines must be >= 1/);
 		assert.throws(() => flattenSubagentToolOptions({ action: "status", options: [] }), /options must be an object/);
 	});
@@ -96,12 +79,6 @@ describe("subagent tool options", () => {
 		});
 	});
 
-	it("leaves multi-line workflow text to the disabled-feature check when workflow scripts are off", () => {
-		const script = "const r = 1;\nreturn r;";
-		assert.throws(() => flattenSubagentToolOptions({ workflow: script }), /workflow has line breaks, so it is script text/);
-		assert.deepEqual(flattenSubagentToolOptions({ workflow: script }, resolveDisabledFeatureSurface({ disabledFeatures: ["workflow-scripts"] })), { workflow: script });
-	});
-
 	it("rejects options.share when session sharing is disabled", () => {
 		const disabled = resolveDisabledFeatureSurface({ disabledFeatures: ["session-sharing"] });
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { share: true } }, disabled), { message: `subagent option 'options.share' is disabled by config disabledFeatures "session-sharing".` });
@@ -112,20 +89,10 @@ describe("subagent tool options", () => {
 		});
 	});
 
-	it("converts fields a provider sent as text to the type each field takes, and leaves real text alone", () => {
-		assert.deepEqual(prepareSubagentToolArguments({
-			agent: "worker", task: "true", message: "{\"a\":1}", worktree: "true", timeoutMs: "600000", context: "fork",
-			args: "{\"tasks\":[{\"agent\":\"scout\",\"task\":\"map\"}]}", on: "[\"mon\",\"fri\"]", id: "null",
-			workflow: "true", output: "false", gate: "{\"command\":\"npm test\"}", thinking: "false",
-			options: { all: "true", toolBudget: "{\"hard\":3}" },
-		}), {
-			agent: "worker", task: "true", message: "{\"a\":1}", worktree: true, timeoutMs: 600000, context: "fork",
-			args: { tasks: [{ agent: "scout", task: "map" }] }, on: ["mon", "fri"], id: "null",
-			workflow: true, output: false, gate: { command: "npm test" }, thinking: false,
-			options: { all: true, toolBudget: { hard: 3 } },
-		});
-		assert.deepEqual(prepareSubagentToolArguments({ workflow: "./flow.js", output: "reviews/a.md", gate: "npm test", thinking: "high" }), { workflow: "./flow.js", output: "reviews/a.md", gate: "npm test", thinking: "high" });
-		assert.throws(() => prepareSubagentToolArguments({ workflow: "parallel", args: "{\"tasks\": [" }), { message: "subagent: 'args' must be an object, and its text is not valid JSON. Pass the value itself, e.g. args: {...}, not a string." });
+	it("leaves converting a provider's text values to Pi, whose validation turns them into each typed field's type", () => {
+		const launch = coreFronts().find((front) => front.name === "subagent")!;
+		const args = validateToolArguments({ name: "subagent", description: launch.description, parameters: launch.parameters }, { type: "toolCall", id: "text-values", name: "subagent", arguments: { agent: "worker", task: "true", worktree: "true", timeoutMs: "600000", async: "false" } });
+		assert.deepEqual(args, { agent: "worker", task: "true", worktree: true, timeoutMs: 600000, async: false });
 	});
 
 	it("rejects an unknown or wrongly typed top-level field with the fix", () => {
@@ -154,7 +121,7 @@ describe("registered subagent tools with options", () => {
 			registerFanoutChildSubagentExtension(makePi("fanout"), { fanoutChild: true, depth: 1, fast: false });
 			const ctx = {
 				cwd: ${JSON.stringify(cwd)}, isIdle() { return true; }, hasUI: false,
-				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; }, getBranch() { return []; }, getEntries() { return []; }, buildContextEntries() { return [{ type: "message", message: { role: "toolResult", details: { taught: ["guide"] } } }]; } },
+				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; }, getBranch() { return []; }, getEntries() { return []; }, buildContextEntries() { return []; } },
 				modelRegistry: { getAvailable() { return []; } },
 			};
 			const text = (result) => result.content.map((part) => part.text ?? "").join("\n");

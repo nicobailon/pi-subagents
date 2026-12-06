@@ -1,6 +1,5 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isUnsetPlaceholder, liftArgsFields } from "./subagent-options.ts";
 
 const WORKFLOW_FENCE = /^```(?:js|javascript) workflow[ \t]*$/;
 const PLAIN_JS_FENCE = /^```(?:js|javascript)[ \t]*$/;
@@ -43,21 +42,10 @@ function earlierTurnHasJsBlock(branch: ReturnType<ExtensionContext["sessionManag
 	return false;
 }
 
-/** Whether flattenSubagentToolOptions will read this call's options.script, which it does after dropping "null" placeholders. */
-function hasOptionsScript(options: unknown): boolean {
-	if (typeof options !== "object" || options === null || Array.isArray(options)) return false;
-	const script = (options as Record<string, unknown>).script;
-	return script !== undefined && !isUnsetPlaceholder(script);
-}
-
 /** Whether a tool call in the reply runs the reply's ```js block: a subagent_workflow or schedule create with no script source. */
 function readsReplyBlock(name: string, args: Record<string, unknown>): boolean {
 	if (name === "subagent_workflow") return args.script === undefined && args.file === undefined && args.name === undefined;
-	if (name === "subagent_schedule") return args.op === "create" && args.script === undefined && args.file === undefined;
-	if (name !== "subagent") return false;
-	// A call that also passes options.script runs that script, not the reply's block (#3320).
-	const call = liftArgsFields(args);
-	return (call.workflow === true || call.workflow === "true") && !hasOptionsScript(call.options);
+	return name === "subagent_schedule" && args.op === "create" && args.script === undefined && args.file === undefined;
 }
 
 function scriptFromReply(content: AssistantMessage["content"], earlierBlock: () => boolean): ReplyWorkflowScript {

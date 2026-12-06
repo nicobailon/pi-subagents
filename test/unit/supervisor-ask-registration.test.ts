@@ -18,7 +18,7 @@ import type { ForegroundRunControl, ForegroundSteerInput, SubagentState } from "
 import { DIRS, SUBAGENT_ASYNC_STARTED_EVENT } from "../../src/shared/types.ts";
 import { runSync } from "../../src/runs/foreground/execution.ts";
 import { setChildSessionFactory, type ChildSessionFactory, type ChildSessionLaunch, type ChildSessionEvent } from "../../src/runs/shared/child-session.ts";
-import { createEventBus, guideTaughtEntries, makeAgent } from "../support/helpers.ts";
+import { createEventBus, makeAgent } from "../support/helpers.ts";
 import { buildInProcessChildLaunch } from "../../src/runs/shared/child-launch.ts";
 
 const createdChannels: string[] = [];
@@ -53,7 +53,7 @@ function makeCtx(sessionId: string, sessionFile: string | null = null): { cwd: s
 			getSessionId: () => sessionId,
 			getSessionFile: () => sessionFile,
 			getEntries: () => [],
-			buildContextEntries: guideTaughtEntries,
+			buildContextEntries: () => [],
 		},
 	};
 }
@@ -729,7 +729,7 @@ describe("supervisor ask registration", () => {
 					ui: { setWidget() {}, requestRender() {}, onTerminalInput() { return () => {}; }, notify() {}, theme: { fg(_name, text) { return text; }, bold(text) { return text; } } },
 					sessionManager: {
 						getSessionId() { if (stale) throw new Error("stale session manager"); return owner; },
-						getSessionFile() { return sessionFile; }, getEntries() { return []; }, buildContextEntries() { return [{ type: "message", message: { role: "toolResult", details: { taught: ["guide"] } } }]; },
+						getSessionFile() { return sessionFile; }, getEntries() { return []; }, buildContextEntries() { return []; },
 					},
 					modelRegistry: { getAvailable() { return []; } },
 				};
@@ -738,7 +738,7 @@ describe("supervisor ask registration", () => {
 				stale = true;
 				// Exercise the production stale-context clearing path, not direct state assignment.
 				for (const handler of handlers.get("session_before_compact") ?? []) await handler({ reason: "threshold", signal: new AbortController().signal });
-				const live = { cwd: root, hasUI: false, isIdle() { return false; }, ui: ctx.ui, modelRegistry: ctx.modelRegistry, sessionManager: { getSessionId() { return owner; }, getSessionFile() { return sessionFile; }, getEntries() { return []; }, buildContextEntries() { return [{ type: "message", message: { role: "toolResult", details: { taught: ["guide"] } } }]; } } };
+				const live = { cwd: root, hasUI: false, isIdle() { return false; }, ui: ctx.ui, modelRegistry: ctx.modelRegistry, sessionManager: { getSessionId() { return owner; }, getSessionFile() { return sessionFile; }, getEntries() { return []; }, buildContextEntries() { return []; } } };
 				const tool = tools.get("subagent_reply");
 				return { call: (params) => tool.execute(randomUUID(), params, undefined, undefined, live), shutdown: async () => { for (const handler of handlers.get("session_shutdown") ?? []) await handler(); } };
 			}

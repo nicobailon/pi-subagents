@@ -7437,7 +7437,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					const notice = paramsWithResolvedCwd.topic?.includes("/") ? disabledFeatureSectionNotice(disabledFeatures) : disabledFeatureNotice(disabledFeatures);
 					return {
 						content: [{ type: "text", text: notice ? `${notice}\n\n${guide.text}` : guide.text }],
-						details: { mode: "management", results: [], ...(guide.view ? { guideTopic: guide.view } : {}) },
+						details: { mode: "management", results: [] },
 					};
 				} catch (error) {
 					return {

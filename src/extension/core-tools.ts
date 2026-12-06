@@ -103,10 +103,11 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 			}
 			if (params.workflow !== undefined || params.args !== undefined) throw new Error(WORKFLOW_REFUSAL);
 		},
-		call: ({ tasks, agent, task, options: rawOptions, ...rest }) => {
+		call: ({ tasks, agent, task, options: rawOptions, output, ...rest }) => {
 			if (tasks !== undefined && (agent !== undefined || task !== undefined)) throw new Error("subagent: pass agent and task, or tasks, not both.");
 			const { chain, ...launchOptions } = checkOptions("subagent", rawOptions, scripts ? LAUNCH_OPTION_KEYS : [...LAUNCH_OPTION_KEYS, "chain"]) ?? {};
-			const flat = { ...rest, ...(chain !== undefined ? { chain } : {}), ...(Object.keys(launchOptions).length ? { options: launchOptions } : {}) };
+			// Pi's validation leaves "false" a string here, since output also takes a path.
+			const flat = { ...rest, output: output === "false" ? false : output, ...(chain !== undefined ? { chain } : {}), ...(Object.keys(launchOptions).length ? { options: launchOptions } : {}) };
 			if (tasks === undefined) return defined({ agent, task, ...flat });
 			return defined(scripts ? { workflow: "parallel", args: { tasks }, ...flat } : { tasks, ...flat });
 		},
