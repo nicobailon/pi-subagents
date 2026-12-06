@@ -185,7 +185,7 @@ describe("agent management config parsing", () => {
 		assert.equal(listed.isError, false);
 		const text = readText(listed);
 		assert.match(text, /^Executable agents \(capabilities\):/);
-		assert.match(text, /- capability-worker \(project, machine: workmac \(saved Herdr placement\), aliases: capability\): Description: Capability worker; Tools: read, grep, mcp:github\/search; Model: openai\/gpt-5-mini; Thinking: high; Machine: workmac \(saved Herdr placement\); Acceptance: checked \(changed-files, commands-run, verify: "unit", criteria: 2, stopRules: 1, review: required by "reviewer", report: on\); Acceptance role: writer/);
+		assert.match(text, /- capability-worker \(project, machine: workmac \(saved Herdr placement\), aliases: capability\): Description: Capability worker; Tools: read, grep, mcp:github\/search; Model: openai\/gpt-5-mini; Thinking: high; Machine: workmac \(saved Herdr placement\); Acceptance: checked \(changed-files, commands-run, verify: "unit", criteria: 2, stopRules: 1, review: required by "reviewer", report: on\); Acceptance role: writer; Effective acceptance \(single launch\): checked/);
 		assert.doesNotMatch(text, /unsupported for native agents/u);
 		assert.doesNotMatch(text, /System Prompt:|SYSTEM_PROMPT_SENTINEL/);
 		const capabilities = listed.details?.agentCapabilities;
@@ -242,12 +242,32 @@ describe("agent management config parsing", () => {
 
 		assert.equal(listed.isError, false);
 		const text = readText(listed);
-		assert.match(text, /- accepted-worker \(project\): Description: Accepted worker; .*; Acceptance: checked$/m);
-		assert.match(text, /- open-worker \(project\): Description: Open worker; .*; Acceptance: disabled$/m);
+		assert.match(text, /- accepted-worker \(project\): Description: Accepted worker; .*; Acceptance: checked; Effective acceptance \(single launch\): checked$/m);
+		assert.match(text, /- open-worker \(project\): Description: Open worker; .*; Acceptance: disabled; Effective acceptance \(single launch\): none$/m);
 		const rows = listed.details?.agentCapabilities?.agents;
 		assert.ok(rows);
 		assert.deepEqual(rows.find((agent) => agent.name === "accepted-worker")?.acceptance, { policy: "checked" });
 		assert.deepEqual(rows.find((agent) => agent.name === "open-worker")?.acceptance, { policy: false });
+	});
+
+	it("reports the level a single-agent launch enforces beside a declared default that cannot lower it", () => {
+		const agentsDir = path.join(tempDir, ".pi", "agents");
+		fs.mkdirSync(agentsDir, { recursive: true });
+		fs.writeFileSync(path.join(agentsDir, "lighter-writer.md"), "---\nname: lighter-writer\ndescription: Lighter writer\ntools: read\nacceptanceRole: writer\nacceptance: attested\n---\n\nRead-only probe.\n");
+		const ctx = { cwd: tempDir, modelRegistry: { getAvailable: () => [] } };
+
+		const listed = handleManagementAction("list", { agentScope: "project", capabilities: true }, ctx);
+		assert.equal(listed.isError, false);
+		const text = readText(listed);
+		assert.match(text, /- lighter-writer \(project\): .*; Acceptance: attested; Acceptance role: writer; Effective acceptance \(single launch\): checked$/m);
+		const externalWriter = text.split("\n").find((line) => line.startsWith("- claude-code-writer "));
+		assert.ok(externalWriter);
+		// External runners return before the host evaluates acceptance, so no enforced level is claimed for them.
+		assert.match(externalWriter, /; Acceptance role: writer$/);
+		const externalDetail = readText(handleManagementAction("get", { agent: "claude-code-writer" }, ctx));
+		assert.match(externalDetail, /Acceptance role: writer/);
+		assert.doesNotMatch(externalDetail, /Effective acceptance/);
+		assert.match(readText(handleManagementAction("get", { agent: "lighter-writer" }, ctx)), /Acceptance: attested\nAcceptance role: writer\nEffective acceptance \(single launch\): checked/);
 	});
 
 	it("marks a model pin the active registry cannot resolve in capabilities and models", () => {
@@ -285,8 +305,8 @@ describe("agent management config parsing", () => {
 
 		assert.equal(listed.isError, false);
 		const text = readText(listed);
-		assert.match(text, /- optional-review \(project\): .*; Acceptance: checked \(review: optional\)$/m);
-		assert.match(text, /- named-optional-review \(project\): .*; Acceptance: checked \(review: optional by "reviewer"\)$/m);
+		assert.match(text, /- optional-review \(project\): .*; Acceptance: checked \(review: optional\); Effective acceptance \(single launch\): checked$/m);
+		assert.match(text, /- named-optional-review \(project\): .*; Acceptance: checked \(review: optional by "reviewer"\); Effective acceptance \(single launch\): checked$/m);
 		const rows = listed.details?.agentCapabilities?.agents;
 		assert.ok(rows);
 		assert.deepEqual(rows.find((agent) => agent.name === "optional-review")?.acceptance, { policy: { level: "checked", review: { required: false } } });
