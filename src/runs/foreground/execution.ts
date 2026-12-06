@@ -371,6 +371,8 @@ async function runSingleAttempt(
 		orcaProgressTab?: OrcaProgressTab;
 		verifyModel: boolean;
 		providerDiagnostics?: SingleResult["providerDiagnostics"];
+		/** A retry that resumes the child's session from the failed attempt. */
+		retryOfOwnSession?: boolean;
 	},
 ): Promise<SingleResult> {
 	const effectiveThinking = options.thinkingOverride ?? agent.thinking;
@@ -406,6 +408,7 @@ async function runSingleAttempt(
 		sessionEnabled: shared.sessionEnabled,
 		sessionDir: options.sessionDir,
 		sessionFile: options.sessionFile,
+		...(shared.retryOfOwnSession ? { restoresOwnSession: true } : {}),
 		model: modelArg,
 		systemPromptMode: agent.systemPromptMode,
 		inheritProjectContext: agent.inheritProjectContext,
@@ -1984,6 +1987,7 @@ async function runSyncCompletionInner(
 			orcaProgressTab,
 			verifyModel,
 			providerDiagnostics: lastResult?.providerDiagnostics,
+			retryOfOwnSession: attemptIndex > 0,
 		});
 		lastResult = attemptResult;
 		sumUsage(aggregateUsage, attemptResult.usage);

@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 import type { ChildSessionLaunch } from "../../src/runs/shared/child-session.ts";
 import { serializeHerdrPiLaunch } from "../../src/runs/shared/herdr-placed-run.ts";
+import { buildRunnerChildLaunch } from "../../src/runs/background/runner-child-launch.ts";
 import { closePlacedRunPanes, openPlacedRunPanes, paneConfirmedGone, type PlacedRunPaneRecord } from "../../src/runs/shared/placed-run-panes.ts";
 import { revivedChildLabel } from "../../src/runs/foreground/subagent-executor.ts";
 import type { PlacementPaneHost, PlacementSockets } from "../../src/runs/shared/placement-host.ts";
@@ -13,14 +14,14 @@ const runtime = { runId: "run", agent: "worker", childIndex: 0, fanoutChild: fal
 const rexLocal = { provider: "rex" as const, id: "local" as const, session: "session:s1", cwd: "/repo" };
 const rexSsh = { provider: "rex" as const, id: "gpu", target: "gpu.example", cwd: "/repo" };
 
-function placed(machine: ChildSessionLaunch["machine"], sessionFile: string): ChildSessionLaunch {
-	return { cwd: "/repo", machine, remoteResources: { agent: "worker" }, storage: { kind: "file", sessionFile }, extensionPaths: [], ambientExtensions: true, hooks: [], noSkills: true, noContextFiles: true, tools: ["read"], runtime } as ChildSessionLaunch;
+function placed(machine: ChildSessionLaunch["machine"], sessionFile: string, restoresOwnSession?: boolean): ChildSessionLaunch {
+	return { cwd: "/repo", machine, remoteResources: { agent: "worker" }, storage: { kind: "file", sessionFile }, ...(restoresOwnSession ? { restoresOwnSession } : {}), extensionPaths: [], ambientExtensions: true, hooks: [], noSkills: true, noContextFiles: true, tools: ["read"], runtime } as ChildSessionLaunch;
 }
 
 function tempDir(): string { return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "placed-resume-"))); }
 
 describe("pane-placed children save and restore their own transcript", () => {
-	it("hands a pane on this machine its session file, fresh or existing", () => {
+	it("hands a pane on this machine its session file, fresh or its own saved one", () => {
 		const dir = tempDir();
 		try {
 			const sessionFile = path.join(dir, "run-0", "session.jsonl");
@@ -29,8 +30,29 @@ describe("pane-placed children save and restore their own transcript", () => {
 			assert.equal(fresh.sessionFile, sessionFile);
 			fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
 			fs.writeFileSync(sessionFile, "{}\n");
-			const restored = serializeHerdrPiLaunch(placed(rexLocal, sessionFile));
-			assert.deepEqual(restored.args.slice(-2), ["--session", sessionFile], "an existing transcript is restored in the new pane");
+			const restored = serializeHerdrPiLaunch(placed(rexLocal, sessionFile, true));
+			assert.deepEqual(restored.args.slice(-2), ["--session", sessionFile], "the child's own saved transcript is restored in the new pane");
+		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+	});
+
+	it("refuses a fork on this machine: an existing transcript that is not the child's own", () => {
+		const dir = tempDir();
+		try {
+			const forkFile = path.join(dir, "fork.jsonl");
+			fs.writeFileSync(forkFile, "{}\n");
+			assert.throws(() => serializeHerdrPiLaunch(placed(rexLocal, forkFile)), /^Error: A placed Pi child does not support forked context; use fresh context\.$/u);
+		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+	});
+
+	it("the runner marks only a resume or an abort-recovery retry as restoring the child's own session", () => {
+		const dir = tempDir();
+		try {
+			const sessionFile = path.join(dir, "session.jsonl");
+			fs.writeFileSync(sessionFile, "{}\n");
+			const build = (step: { restoresOwnSession?: boolean; context?: "fork" }, retryOfOwnSession?: boolean) => buildRunnerChildLaunch({ agent: "worker", task: "inspect", machine: rexLocal, cwd: rexLocal.cwd, sessionFile, tools: ["read"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false, ...step }, { cwd: "/repo", id: "run-own", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {}, ...(retryOfOwnSession ? { retryOfOwnSession } : {}) }).session;
+			assert.deepEqual(serializeHerdrPiLaunch(build({ restoresOwnSession: true })).args.slice(-2), ["--session", sessionFile], "a resume reopens it");
+			assert.deepEqual(serializeHerdrPiLaunch(build({ context: "fork" }, true)).args.slice(-2), ["--session", sessionFile], "a retry resumes what its first attempt saved");
+			assert.throws(() => serializeHerdrPiLaunch(build({ context: "fork" })), /does not support forked context/u, "a fork's first launch does not");
 		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
@@ -43,6 +65,7 @@ describe("pane-placed children save and restore their own transcript", () => {
 			assert.equal(fresh.sessionFile, undefined);
 			fs.writeFileSync(sessionFile, "{}\n");
 			assert.throws(() => serializeHerdrPiLaunch(placed(rexSsh, sessionFile)), /does not support fork, resume, or revival/u);
+			assert.throws(() => serializeHerdrPiLaunch(placed(rexSsh, sessionFile, true)), /does not support fork, resume, or revival/u, "a resume cannot reach a file on this machine either");
 		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 });

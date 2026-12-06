@@ -2300,6 +2300,8 @@ export function executeAsyncSingle(
 						...(params.outputClaimPath ? { outputClaimPath: params.outputClaimPath } : {}),
 						outputMode,
 						...(!externalRunner && sessionFile ? { sessionFile } : {}),
+						// A resume restores this child's own saved session; only that lets a placed pane reopen an existing file.
+						...(!externalRunner && sessionFile && params.revivalLease?.sessionFile === sessionFile ? { restoresOwnSession: true } : {}),
 						maxSubagentDepth: resolveChildMaxSubagentDepth(maxSubagentDepth, agentConfig.maxSubagentDepth),
 						...(params.agentContract ? { agentContract: params.agentContract } : {}),
 						definitionDigest,

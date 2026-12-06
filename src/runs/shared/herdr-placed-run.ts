@@ -14,7 +14,7 @@ import type { PlacementBridgeIdentity, PlacementPaneHost, PlacementReconnectChec
 import { RexPlacedRunOwner } from "./rex-pane-host.ts";
 import { ensureSupervisorChannelDir } from "../../intercom/native-supervisor-channel.ts";
 import { editsLocalDisk } from "./rex-machine.ts";
-import { PLACED_RESTORE_UNSUPPORTED } from "./herdr-machine.ts";
+import { PLACED_FORK_UNSUPPORTED, PLACED_RESTORE_UNSUPPORTED } from "./herdr-machine.ts";
 import { assertPlacedChildThinkingApplied } from "../../shared/child-strict-thinking.ts";
 
 export interface HerdrRunIdentity { runId: string; machineId: string; target: string; session: string | null; workspaceId: string; tabId: string; paneId: string; terminalId: string; agentName: string; nativeSessionId: string; cwd: string; runtimeDir: string }
@@ -39,10 +39,12 @@ function safeRunId(value: string | undefined): string { const prefix = value?.re
 
 export function serializeHerdrPiLaunch(launch: ChildSessionLaunch): { args: string[]; resources: NonNullable<ChildSessionLaunch["remoteResources"]>; sessionFile?: string } {
 	// Every child is handed a local session file path. A pane on this machine saves its transcript
-	// there (`pi --session <file>`), so a resume or revival restores it in a new pane; one that already
-	// exists is that restore. A pane on another machine cannot reach the file, so restoring there is refused.
+	// there (`pi --session <file>`), so a resume or revival restores it in a new pane. A file that already
+	// exists is reopened only when it is the child's own saved session (restoresOwnSession); otherwise it
+	// is a fork's branched transcript, which a placed child does not support. A pane on another machine
+	// cannot reach the file, so restoring there is refused.
 	const sessionFile = launch.storage.kind === "file" && editsLocalDisk(launch.machine) ? launch.storage.sessionFile : undefined;
-	if (launch.storage.kind === "file" && !sessionFile && fs.existsSync(launch.storage.sessionFile)) throw new Error(PLACED_RESTORE_UNSUPPORTED);
+	if (launch.storage.kind === "file" && !(sessionFile && launch.restoresOwnSession) && fs.existsSync(launch.storage.sessionFile)) throw new Error(sessionFile ? PLACED_FORK_UNSUPPORTED : PLACED_RESTORE_UNSUPPORTED);
 	if (launch.extensionPaths.length || launch.requiredExtensions?.length) throw new Error("Pane-native remote Pi cannot transfer local extension paths; install/configure pi-subagents on the remote machine.");
 	if (launch.processEnv && Object.values(launch.processEnv).some((value) => value !== undefined && value !== "__none__")) throw new Error("Pane-native remote Pi cannot transfer local bindings, MCP selections, or process environment.");
 	if (launch.runtime.fast) throw new Error("Pane-native remote Pi cannot forward fast mode; remove machine placement or set fast: false.");

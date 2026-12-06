@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
-import { DIRS, type Details, type SubagentState } from "../../shared/types.ts";
+import { DIRS, type AsyncStatus, type Details, type SubagentState } from "../../shared/types.ts";
 import { readStatus } from "../../shared/utils.ts";
 import { updateActiveRunIndex } from "../background/active-run-index.ts";
 import { reconcileAsyncRun } from "../background/stale-run-reconciler.ts";
@@ -91,6 +91,13 @@ function dismissError(text: string): AgentToolResult<Details> {
 	return { content: [{ type: "text", text }], isError: true, details: { mode: "management", results: [] } };
 }
 
+/** A stopped run, or one whose every child was stopped, cannot be resumed (resolveAsyncResumeTarget), so dismiss offers no resume. */
+export function stoppedRun(status: AsyncStatus | null | undefined): boolean {
+	if (!status) return false;
+	const steps = status.steps ?? [];
+	return status.state === "stopped" || (steps.length > 0 && steps.every((step) => step.status === "stopped" || step.stopped === true));
+}
+
 /**
  * `dismiss` on a finished pane-placed child: close the pane it left open. The run and its session are kept, so
  * `resume` continues the child later with its context, in a new pane when the resume names a machine.
@@ -108,8 +115,9 @@ export async function dismissPlacedRunPane(state: SubagentState, runId: string, 
 	try { result = await closePlacedRunPanes({ sourceRunId: runId }); } catch (error) { return dismissError(`Cannot dismiss run '${runId}': ${error instanceof Error ? error.message : String(error)}`); }
 	const { closed, failures } = result;
 	if (failures.length) return dismissError(`Could not close the pane of run '${runId}': ${failures.join("; ")}`);
+	const resumeHint = stoppedRun(status) ? "" : ` Its session is kept: subagent({action:"resume", id:"${runId}", message}) continues it with its context.`;
 	return {
-		content: [{ type: "text", text: `Closed the pane of run '${runId}'${closed > 1 ? ` (${closed} panes)` : ""}. Its session is kept: subagent({action:"resume", id:"${runId}", message}) continues it with its context.` }],
+		content: [{ type: "text", text: `Closed the pane of run '${runId}'${closed > 1 ? ` (${closed} panes)` : ""}.${resumeHint}` }],
 		details: { mode: "management", results: [] },
 	};
 }

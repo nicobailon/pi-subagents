@@ -68,6 +68,11 @@ export interface ChildSessionLaunch {
 	/** Logical names resolved only by the remote ambient package, plus the parent's acceptance instructions, which no remote file holds. */
 	remoteResources?: { agent: string; skills?: string[]; toolCeiling?: string[]; reads?: string[] | false; acceptancePrompt?: string };
 	storage: ChildSessionStorage;
+	/**
+	 * A file `storage` is this child's own saved session, restored by a resume or an abort-recovery retry.
+	 * Only then may a placed pane reopen an existing file; a fork's branched file is refused (serializeHerdrPiLaunch).
+	 */
+	restoresOwnSession?: boolean;
 	/** The launching session's file, recorded as the new child session's `parentSession` header like Pi's forks. */
 	parentSessionFile?: string;
 	/** Model reference as the agent config names it (`provider/id`, optionally `:thinking`). */
