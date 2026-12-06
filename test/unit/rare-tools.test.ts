@@ -6,7 +6,10 @@ import { after, before, describe, it } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, type Message } from "@earendil-works/pi-ai";
 import { createCodemodeExtension, createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession, type ExtensionAPI, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import registerSubagentExtension from "../../src/extension/index.ts";
-import { unreachableRareToolText } from "../../src/extension/rare-tools.ts";
+import { rareFronts, unreachableRareToolText } from "../../src/extension/rare-tools.ts";
+import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
+import { registerFronts } from "../../src/extension/typed-tools.ts";
+import { resolveDisabledFeatureSurface, type SubagentFeature } from "../../src/shared/disabled-features.ts";
 
 let root: string;
 let cwd: string;
@@ -76,6 +79,82 @@ async function runSession(options: { steps: Step[]; sessionManager?: SessionMana
 }
 
 const declared = (messages: Message[]) => getCurrentTools(messages).map((tool) => tool.name);
+
+type Execute = (id: string, params: Record<string, unknown>, signal: undefined, onUpdate: undefined, ctx: object) => Promise<{ content: Array<{ text: string }> }>;
+
+/** The rare tools registered on a stand-in Pi; every request they send the executor is recorded instead of run. */
+function rareToolsWithRecorder() {
+	const tools = new Map<string, Execute>();
+	const handlers: Array<(event: Record<string, unknown>) => void> = [];
+	const requests: unknown[] = [];
+	const pi = { on: (_event: string, handler: (event: Record<string, unknown>) => void) => handlers.push(handler), registerTool: (tool: { name: string; execute: Execute }) => tools.set(tool.name, tool.execute) };
+	registerFronts(pi as never, rareFronts(undefined), {
+		flatten: (params) => flattenSubagentToolOptions(params),
+		run: async (_id, request) => { requests.push(request); return { content: [{ type: "text", text: "ok" }], details: { mode: "management", results: [] } }; },
+	});
+	return { tools, requests, fromScript: (name: string, id: string) => { for (const handler of handlers) handler({ toolName: name, toolCallId: id, parentToolCallId: "codemode-call" }); } };
+}
+
+it("send the executor each rare tool op as its old action with the flat fields", async () => {
+	const { tools, requests } = rareToolsWithRecorder();
+	const table: Array<[string, Record<string, string>, Record<string, unknown>]> = [
+		["subagent_schedule", { list: "schedule.list", show: "schedule.show", history: "schedule.history", pause: "schedule.pause", resume: "schedule.resume", run: "schedule.run", "run-due": "schedule.run-due", delete: "schedule.delete" }, { id: "s1" }],
+		["subagent_mission", { create: "mission.create", list: "mission.list", show: "mission.show", update: "mission.update", "resolve-decision": "mission.resolve-decision", "attach-run": "mission.attach-run", close: "mission.close" }, { missionId: "m1", id: "r1" }],
+		["subagent_lane", { status: "lane.status", recordMerge: "lane.recordMerge", recordSupersession: "lane.recordSupersession" }, { handoffPath: "h.json", laneId: "l1" }],
+		["subagent_worktree", { cleanup: "worktree.cleanup", discard: "worktree.discard" }, { repo: "/repo", mode: "plan" }],
+		["subagent_agent_edit", { create: "create", update: "update", delete: "delete", eject: "eject", disable: "disable", enable: "enable", reset: "reset" }, { agent: "auditor", agentScope: "user" }],
+		["subagent_refine", { refine: "refine", show: "refine.show", rollback: "refine.rollback" }, { agent: "reviewer" }],
+		["subagent_watchdog", { status: "watchdog.status", check: "watchdog.check", configure: "watchdog.configure", "recommend-model": "watchdog.recommend-model" }, { scope: "session", target: "main" }],
+		["subagent_inspector", { open: "inspector.open", command: "inspector.command", status: "inspector.status", close: "inspector.close" }, { id: "r1", index: 0 }],
+		["subagent_project", { open: "project.open", status: "project.status", close: "project.close" }, { cwd: "/repo", message: "Start here." }],
+		["subagent_child_command", { status: "command.status", yield: "command.yield", cancel: "command.cancel" }, { id: "r1", index: 0, toolCallId: "call-1" }],
+	];
+	for (const [name, actions, fields] of table) {
+		for (const [op, action] of Object.entries(actions)) {
+			requests.length = 0;
+			await tools.get(name)!("call", { op, ...fields }, undefined, undefined, {});
+			assert.deepEqual(requests, [{ action, ...fields }], `${name} ${op}`);
+		}
+	}
+	const single: Array<[string, Record<string, unknown>, unknown[]]> = [
+		["subagent_schedule", { op: "create", name: "nightly", every: "6h", script: "return 1;" }, [{ action: "schedule.create", name: "nightly", every: "6h", workflowScript: "return 1;" }]],
+		["subagent_schedule", { op: "create", name: "nightly", every: "6h", file: "nightly.js" }, [{ action: "schedule.create", name: "nightly", every: "6h", workflow: "./nightly.js" }]],
+		["subagent_schedule", { op: "create", name: "nightly", every: "6h" }, [{ action: "schedule.create", name: "nightly", every: "6h", workflow: true }]],
+		["subagent_spawn_budget", { additional: 2 }, [{ action: "grant-spawn-budget", additional: 2 }]],
+		["subagent_dismiss", { ids: ["r1", "r2"] }, [{ action: "dismiss", id: "r1" }, { action: "dismiss", id: "r2" }]],
+	];
+	for (const [name, params, expected] of single) {
+		requests.length = 0;
+		await tools.get(name)!("call", params, undefined, undefined, {});
+		assert.deepEqual(requests, expected, `${name} ${JSON.stringify(params)}`);
+	}
+});
+
+it("leave out exactly the rare tools of each disabled feature", () => {
+	const names = (config: Parameters<typeof resolveDisabledFeatureSurface>[0]) => rareFronts(resolveDisabledFeatureSurface(config)).map((front) => front.name);
+	const all = names({});
+	assert.deepEqual(all, ["subagent_schedule", "subagent_mission", "subagent_lane", "subagent_worktree", "subagent_agent_edit", "subagent_refine", "subagent_watchdog", "subagent_inspector", "subagent_project", "subagent_spawn_budget", "subagent_child_command", "subagent_dismiss"]);
+	const removed: Array<[SubagentFeature, string[]]> = [
+		["missions", ["subagent_mission"]],
+		["lane-management", ["subagent_lane", "subagent_worktree"]],
+		["agent-management", ["subagent_agent_edit", "subagent_refine"]],
+		["watchdog", ["subagent_watchdog"]],
+		["panes", ["subagent_inspector", "subagent_project"]],
+		["spawn-budget-grants", ["subagent_spawn_budget"]],
+		["workflow-scripts", []],
+	];
+	for (const [feature, gone] of removed) assert.deepEqual(names({ disabledFeatures: [feature] }), all.filter((name) => !gone.includes(name)), feature);
+	assert.deepEqual(names({ scheduledRuns: { enabled: false } }), all.filter((name) => name !== "subagent_schedule"));
+});
+
+it("refuse subagent_refine from a codemode script, which cannot wait for its reviewer child", async () => {
+	const { tools, requests, fromScript } = rareToolsWithRecorder();
+	fromScript("subagent_refine", "nested-1");
+	await assert.rejects(tools.get("subagent_refine")!("nested-1", { op: "refine", agent: "reviewer" }, undefined, undefined, {}), /^Error: subagent_refine cannot run from a codemode script: it waits for a foreground reviewer child to finish\.$/);
+	assert.deepEqual(requests, []);
+	await tools.get("subagent_refine")!("model-1", { op: "show", agent: "reviewer" }, undefined, undefined, {});
+	assert.deepEqual(requests, [{ action: "refine.show", agent: "reviewer" }], "the model itself may call it");
+});
 
 it("an old rare action names its tool and how to reach it when Pi's tool_search is not registered", () => {
 	assert.match(unreachableRareToolText("schedule.create")!, /^subagent: 'schedule\.create' is done by subagent_schedule, .*tool_search is not registered here\. Start Pi with -e builtin:tool-search .*searchTools\(\)/);

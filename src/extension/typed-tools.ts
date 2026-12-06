@@ -1,7 +1,7 @@
 import type { TSchema } from "typebox";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, ToolAnnotations, ToolDefinition, ToolExposure, ToolNamespace } from "@earendil-works/pi-coding-agent";
-import { managementActionAuthority, type AuthorityPolicyConfig } from "../policy/authority.ts";
+import { authorityConfirmTitle, managementActionAuthority, type AuthorityPolicyConfig } from "../policy/authority.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import type { Details } from "../shared/types.ts";
 import { finalizeToolResult } from "./tool-result.ts";
@@ -69,6 +69,36 @@ function toolLabel(name: string): string {
 }
 
 /** Registers the fronts; returns their names. */
+/** One request per id, one confirm for the whole list, and one reply line per id. */
+async function runList(
+	ids: readonly string[],
+	request: SubagentParamsLike,
+	call: { nested: boolean; signal: AbortSignal | undefined; ctx: ExtensionContext; authorityPolicy: AuthorityPolicyConfig | undefined },
+	runOne: (one: SubagentParamsLike, runCtx?: ExtensionContext) => Promise<AgentToolResult<Details>>,
+): Promise<AgentToolResult<Details>> {
+	const { ctx, signal } = call;
+	const action = request.action!;
+	const confirm = !call.nested && ctx.hasUI === true && managementActionAuthority(action, request.mode, call.authorityPolicy)?.decision === "confirm";
+	if (confirm && !await ctx.ui.confirm(authorityConfirmTitle(action, ids), `Authority policy requires confirmation before '${action}'.`)) {
+		return { content: [{ type: "text", text: `Action '${action}' canceled; authority was not granted.` }], details: { mode: "management", results: [] } };
+	}
+	// The list was confirmed once; the executor's own confirm for each id answers yes.
+	const prompt = authorityConfirmTitle(action);
+	const runCtx = confirm
+		? Object.create(ctx, { ui: { value: Object.assign(Object.create(ctx.ui) as ExtensionContext["ui"], {
+			confirm: (...args: Parameters<ExtensionContext["ui"]["confirm"]>) => args[0] === prompt ? Promise.resolve(true) : ctx.ui.confirm(...args),
+		}) } }) as ExtensionContext
+		: ctx;
+	const results: AgentToolResult<Details>[] = [];
+	for (const id of ids) results.push(signal?.aborted ? errorResult(`${id}: skipped, the call was cancelled.`) : await runOne({ ...request, id }, runCtx));
+	const lines = results.map((result, index) => {
+		const text = result.content.map((part) => part.type === "text" ? part.text : "").join(" ").replace(/\s*\n\s*/g, " ").trim();
+		return text.includes(ids[index]!) ? text : `${ids[index]}: ${text}`;
+	});
+	return { content: [{ type: "text", text: lines.join("\n") }], ...(results.every((result) => result.isError) ? { isError: true } : {}), details: { mode: "management", results: [] } };
+}
+
+/** Registers the fronts; returns their names. */
 export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps: FrontDeps): string[] {
 	const names = new Set(fronts.map((front) => front.name));
 	// Codemode runs a script's tool calls as nested calls of its own; they arrive with a parent call id.
@@ -98,27 +128,30 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 				const op = typeof params.op === "string" ? ` ${params.op}` : "";
 				const label = `${front.name}${op}`;
 				let request: SubagentParamsLike;
+				let ids: string[] | undefined;
 				try {
-					const { workflowScript, ...call } = front.call(params);
-					request = deps.flatten(call);
+					const { workflowScript, id, ...call } = front.call(params);
+					ids = Array.isArray(id) ? id as string[] : undefined;
+					request = deps.flatten(defined({ ...call, id: ids ? ids[0] : id }));
 					if (workflowScript !== undefined) request = { ...request, workflowScript: workflowScript as string };
 				} catch (error) {
 					return finalizeToolResult(errorResult(error instanceof Error ? error.message : String(error)));
 				}
-				let result: AgentToolResult<Details>;
-				try {
-					if (!nested) {
-						result = await deps.run(toolCallId, request, false, signal, onUpdate, ctx);
-					} else {
+				const runOne = async (one: SubagentParamsLike, runCtx: ExtensionContext = ctx): Promise<AgentToolResult<Details>> => {
+					try {
+						if (!nested) return await deps.run(toolCallId, one, false, signal, onUpdate, runCtx);
 						const refused = front.scriptRefusal?.(params);
-						const allowed = refused ?? scriptRequest(label, request, deps.authorityPolicy);
-						if (typeof allowed === "string") result = errorResult(allowed);
-						else if (signal?.aborted) result = errorResult(`${label} call was cancelled before it started; nothing ran.`);
-						else result = await deps.run(toolCallId, allowed, true, signal, onUpdate, ctx);
+						const allowed = refused ?? scriptRequest(label, one, deps.authorityPolicy);
+						if (typeof allowed === "string") return errorResult(allowed);
+						if (signal?.aborted) return errorResult(`${label} call was cancelled before it started; nothing ran.`);
+						return await deps.run(toolCallId, allowed, true, signal, onUpdate, ctx);
+					} catch (error) {
+						return errorResult(error instanceof Error ? error.message : String(error));
 					}
-				} catch (error) {
-					result = errorResult(error instanceof Error ? error.message : String(error));
-				}
+				};
+				const result = ids
+					? await runList(ids, request, { nested, signal, ctx, authorityPolicy: deps.authorityPolicy }, runOne)
+					: await runOne(request);
 				return finalizeToolResult(result);
 			},
 			...(deps.renderResult ? { renderResult: deps.renderResult } : {}),

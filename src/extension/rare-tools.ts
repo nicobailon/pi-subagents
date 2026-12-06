@@ -19,6 +19,7 @@ function fields(names: readonly string[], own: Record<string, TSchema> = {}): Re
 
 const ops = (values: readonly string[]) => Type.String({ enum: [...values] });
 const optionalString = (description: string) => Type.Optional(Type.String({ description }));
+const opActions = (prefix: string, values: readonly string[]) => Object.fromEntries(values.map((op) => [op, `${prefix}${op}`]));
 
 interface Family {
 	name: string;
@@ -29,13 +30,14 @@ interface Family {
 	actions: Record<string, string>;
 	properties: Record<string, TSchema>;
 	call?(params: Record<string, unknown>, action: string): Record<string, unknown>;
+	scriptRefusal?: Front["scriptRefusal"];
 }
 
 const SCHEDULE: Family = {
 	name: "subagent_schedule",
 	feature: "schedules",
 	description: "Run a workflow script on a schedule: create with at, every or on; then list, show, history, pause, resume, run, run-due or delete by id. create with no script or file runs this reply's ```js workflow block.",
-	actions: Object.fromEntries(["create", "list", "show", "history", "pause", "resume", "run", "run-due", "delete"].map((op) => [op, `schedule.${op}`])),
+	actions: opActions("schedule.", ["create", "list", "show", "history", "pause", "resume", "run", "run-due", "delete"]),
 	properties: fields(["id", "name", "script", "file", "args", "cwd", "at", "every", "on", "timezone", "catchUp", "overlap", "sessionOnly", "quiet", "missionId"], {
 		id: optionalString("Schedule id."),
 		script: optionalString("Workflow script source."),
@@ -54,7 +56,7 @@ const MISSION: Family = {
 	name: "subagent_mission",
 	feature: "missions",
 	description: "Track a goal across runs: create, list, show, update, resolve-decision, attach-run, close.",
-	actions: Object.fromEntries(["create", "list", "show", "update", "resolve-decision", "attach-run", "close"].map((op) => [op, `mission.${op}`])),
+	actions: opActions("mission.", ["create", "list", "show", "update", "resolve-decision", "attach-run", "close"]),
 	properties: fields(["missionId", "mission", "missionUpdate", "missionStatus", "missionScope", "id", "runId", "runMode", "runStatus", "agent", "summary"], {
 		missionId: optionalString("Mission id."),
 		missionUpdate: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "Mission patch." })),
@@ -63,7 +65,90 @@ const MISSION: Family = {
 	}),
 };
 
-const FAMILIES: readonly Family[] = [SCHEDULE, MISSION];
+const LANE: Family = {
+	name: "subagent_lane",
+	feature: "lane-management",
+	description: "Read or record a parallel lane's outcome in its handoff manifest: status, recordMerge, recordSupersession.",
+	actions: opActions("lane.", ["status", "recordMerge", "recordSupersession"]),
+	properties: fields(["handoffPath", "laneId", "merge", "supersession"], {
+		merge: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "recordMerge evidence." })),
+		supersession: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "recordSupersession evidence." })),
+	}),
+};
+
+const WORKTREE: Family = {
+	name: "subagent_worktree",
+	feature: "lane-management",
+	description: "Clean up subagent git worktrees (cleanup: mode plan, then apply with the reviewed planId) or discard a lane's worktree by handoffPath.",
+	actions: opActions("worktree.", ["cleanup", "discard"]),
+	properties: fields(["repo", "mode", "planId", "handoffPath"], { mode: Type.Optional(Type.String({ enum: ["plan", "apply"] })) }),
+};
+
+const AGENT_EDIT: Family = {
+	name: "subagent_agent_edit",
+	feature: "agent-management",
+	description: "Write agent files: create or update with config (name, description, systemPrompt, tools, model, …); delete, eject, disable, enable or reset by agent.",
+	actions: opActions("", ["create", "update", "delete", "eject", "disable", "enable", "reset"]),
+	properties: fields(["agent", "config", "agentScope"]),
+};
+
+const REFINE: Family = {
+	name: "subagent_refine",
+	feature: "agent-management",
+	description: "Improve an agent's prompt from its past runs (refine), show the proposal, or roll it back.",
+	actions: { refine: "refine", show: "refine.show", rollback: "refine.rollback" },
+	properties: fields(["agent"]),
+	scriptRefusal: () => "subagent_refine cannot run from a codemode script: it waits for a foreground reviewer child to finish.",
+};
+
+const WATCHDOG: Family = {
+	name: "subagent_watchdog",
+	feature: "watchdog",
+	description: "The watchdog that checks runs for stalls and drift: status, check, configure (model, thinking, scope, target), recommend-model.",
+	actions: opActions("watchdog.", ["status", "check", "configure", "recommend-model"]),
+	properties: fields(["model", "thinking", "scope", "target"], { model: optionalString("provider/id, or \"recommended\".") }),
+};
+
+const INSPECTOR: Family = {
+	name: "subagent_inspector",
+	feature: "panes",
+	description: "Open a run's child in a terminal pane to watch it (open, status, close), or print the command that opens it (command).",
+	actions: opActions("inspector.", ["open", "command", "status", "close"]),
+	properties: fields(["id", "index", "focus"], { id: optionalString("Run id.") }),
+};
+
+const PROJECT: Family = {
+	name: "subagent_project",
+	feature: "panes",
+	description: "Open an interactive Pi session for another folder in a terminal pane with a first message (open), or check (status) or close it.",
+	actions: opActions("project.", ["open", "status", "close"]),
+	properties: fields(["cwd", "message", "focus"], { message: optionalString("First message for the session.") }),
+};
+
+const SPAWN_BUDGET: Family = {
+	name: "subagent_spawn_budget",
+	feature: "spawn-budget-grants",
+	description: "Ask the user to allow more child launches in this session than the configured cap.",
+	actions: { "grant-spawn-budget": "grant-spawn-budget" },
+	properties: { additional: Type.Integer({ minimum: 1 }) },
+};
+
+const CHILD_COMMAND: Family = {
+	name: "subagent_child_command",
+	description: "A long command a child started with subagent_command: status, yield (the child goes on while it runs), cancel.",
+	actions: opActions("command.", ["status", "yield", "cancel"]),
+	properties: fields(["id", "index", "toolCallId"], { id: optionalString("Run id.") }),
+};
+
+const DISMISS: Family = {
+	name: "subagent_dismiss",
+	description: "Close the panes finished pane-placed children left open (their runs stay resumable), or clear a recovered workflow.",
+	actions: { dismiss: "dismiss" },
+	properties: { ids: Type.Array(Type.String(), { minItems: 1 }) },
+	call: ({ ids }, action) => ({ action, id: ids }),
+};
+
+const FAMILIES: readonly Family[] = [SCHEDULE, MISSION, LANE, WORKTREE, AGENT_EDIT, REFINE, WATCHDOG, INSPECTOR, PROJECT, SPAWN_BUDGET, CHILD_COMMAND, DISMISS];
 
 function front(family: Family): Front {
 	const opValues = Object.keys(family.actions);
@@ -74,6 +159,7 @@ function front(family: Family): Front {
 		parameters: Type.Object(single ? family.properties : { op: ops(opValues), ...family.properties }, { additionalProperties: false }),
 		exposure: "deferred",
 		namespace: SUBAGENTS_NAMESPACE,
+		...(family.scriptRefusal ? { scriptRefusal: family.scriptRefusal } : {}),
 		call: ({ op, ...rest }) => {
 			const action = family.actions[single ? opValues[0]! : op as string]!;
 			return family.call ? family.call(rest, action) : { ...rest, action };
@@ -81,7 +167,6 @@ function front(family: Family): Front {
 	};
 }
 
-/** The rare tools this session's config keeps. */
 /** The rare tool that took over an old action, if one did. */
 export function rareToolFor(action: string): string | undefined {
 	return FAMILIES.find((family) => Object.values(family.actions).includes(action))?.name;
