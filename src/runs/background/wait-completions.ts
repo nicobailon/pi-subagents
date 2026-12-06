@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import type { ArtifactPaths, SubagentState, Usage, WaitCompletion, WaitCompletionChild } from "../../shared/types.ts";
 import type { AsyncRunSummary } from "./async-status.ts";
-import { completionArchivePath, readCompletionReplay, writeCompletionArchive, writeCompletionReplay } from "./completion-replay.ts";
+import { readCompletionReplay, writeCompletionArchive, writeCompletionReplay } from "./completion-replay.ts";
 import { fallbackResultPayloadPathForSessionRun, resultFilePath, resultPayloadMatchesSessionRun, resultPayloadPathForSessionRun } from "./result-files.ts";
 import { parseWorkflowChildSummary } from "../../workflows/workflow-child-summary.ts";
 import { projectTimeoutRecovery } from "../shared/mutation-evidence.ts";
@@ -67,13 +67,12 @@ function readWaitResultPayload(candidatePath: string, run: AsyncRunSummary): Rec
 
 /**
  * The watcher deletes the hand-off result file once it has archived it, so a wait that
- * reads the file first publishes the lasting archive instead: the watcher's if it already
- * exists, otherwise one written from the same payload. Undefined only when the archive
- * cannot be written; the watcher then keeps the hand-off file until it can.
+ * reads the file first publishes the lasting archive instead, written from the payload it
+ * just read as the watcher does: a run can publish a later payload (a paused run that is
+ * then stopped), so an archive already at that path may describe an earlier one. Undefined
+ * only when the archive cannot be written; the watcher then keeps the hand-off file until it can.
  */
 function archiveWaitResultPayload(resultsDir: string, runId: string, payload: Record<string, unknown>): string | undefined {
-	const archivePath = completionArchivePath(resultsDir, runId);
-	if (fs.existsSync(archivePath)) return archivePath;
 	try {
 		return writeCompletionArchive(resultsDir, runId, payload, Date.now());
 	} catch {

@@ -35,25 +35,35 @@ describe("workflow wait completion projection", () => {
 		assert.equal(collectWaitCompletions([{ ...terminal[0]!, sessionId: "sibling" }], state, resultsDir), undefined);
 	});
 
-	it("references the watcher's archive as written while the hand-off file is still present", (t) => {
-		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-existing-archive-"));
-		t.after(() => fs.rmSync(resultsDir, { recursive: true, force: true }));
-		const runId = "archived-run";
-		const data = { runId, sessionId: "owner", results: [{ agent: "reviewer", output: "ARCHIVED_FINDING" }] };
-		const resultPath = path.join(resultsDir, `${runId}.json`);
-		writeAsyncResultFile(resultPath, data);
-		const archivePath = writeCompletionArchive(resultsDir, runId, data, 1);
-		const archived = fs.readFileSync(archivePath, "utf8");
-		const terminal: AsyncRunSummary[] = [{ id: runId, sessionId: "owner", asyncDir: resultsDir, mode: "single", state: "complete", startedAt: Date.now(), steps: [] }];
-		const references: string[] = [];
+	for (const firstArchivedBy of ["wait", "watcher"] as const) {
+		it(`names an archive of the payload it read after the ${firstArchivedBy} archived an earlier payload for the run`, (t) => {
+			const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-successive-payloads-"));
+			t.after(() => fs.rmSync(resultsDir, { recursive: true, force: true }));
+			const runId = "paused-then-stopped";
+			const resultPath = path.join(resultsDir, `${runId}.json`);
+			const archivePath = completionArchivePath(resultsDir, runId);
+			const terminal: AsyncRunSummary[] = [{ id: runId, sessionId: "owner", asyncDir: resultsDir, mode: "single", state: "paused", startedAt: Date.now(), steps: [] }];
+			const collect = (): string[] => {
+				const references: string[] = [];
+				collectWaitCompletions(terminal, { currentSessionId: "owner" } as SubagentState, resultsDir, (text) => references.push(text));
+				return references;
+			};
+			// A paused run publishes a result; stopping it later publishes the final one under the same run id.
+			const paused = { runId, sessionId: "owner", state: "paused", results: [{ agent: "reviewer", output: "PAUSED_REPORT" }] };
+			writeAsyncResultFile(resultPath, paused);
+			if (firstArchivedBy === "wait") assert.deepEqual(collect(), [`Result [${runId}]: ${archivePath}`]);
+			else writeCompletionArchive(resultsDir, runId, paused, 1);
+			assert.match(fs.readFileSync(archivePath, "utf8"), /PAUSED_REPORT/);
 
-		const completion = collectWaitCompletions(terminal, { currentSessionId: "owner" } as SubagentState, resultsDir, (text) => references.push(text))?.[0];
-		assert.equal(completion?.archivePath, archivePath);
-		assert.deepEqual(references, [`Result [${runId}]: ${archivePath}`]);
-		assert.equal(fs.readFileSync(archivePath, "utf8"), archived);
-		assert.deepEqual(fs.readdirSync(path.dirname(archivePath)), [path.basename(archivePath)]);
-		assert.equal(fs.existsSync(resultPath), true);
-	});
+			writeAsyncResultFile(resultPath, { runId, sessionId: "owner", state: "stopped", results: [{ agent: "reviewer", output: "FINAL_REPORT" }] });
+			assert.deepEqual(collect(), [`Result [${runId}]: ${archivePath}`]);
+			const archived = fs.readFileSync(archivePath, "utf8");
+			assert.match(archived, /FINAL_REPORT/);
+			assert.doesNotMatch(archived, /PAUSED_REPORT/);
+			assert.deepEqual(fs.readdirSync(path.dirname(archivePath)), [path.basename(archivePath)]);
+			assert.equal(fs.existsSync(resultPath), true);
+		});
+	}
 
 	it("only references an unindexed public fallback owned by the completed run session", (t) => {
 		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-public-fallback-"));
