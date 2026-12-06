@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { nestedRunScope } from "../../src/runs/shared/nested-events.ts";
 import { updateActiveRunIndex } from "../../src/runs/background/active-run-index.ts";
 import { writeAsyncResultFile } from "../../src/runs/background/result-files.ts";
+import { completionArchivePath } from "../../src/runs/background/completion-replay.ts";
 import { createRunFanoutBudget } from "../../src/runs/shared/run-fanout-budget.ts";
 import { waitForSubagents, type SubagentWaitDeps } from "../../src/runs/background/subagent-wait.ts";
 import { recordWaitCompletion } from "../../src/runs/background/wait-completions.ts";
@@ -128,7 +129,9 @@ describe("subagent wait action", () => {
 				assert.equal(polls, alreadyTerminal ? 0 : 1);
 				assert.equal(result.details.completions?.[0]?.runId, runId);
 				assert.equal(result.details.completions?.[0]?.results?.[0]?.artifactPaths?.outputPath, outputPath);
-				assert.ok(textOf(result).includes(resultPath));
+				const archivePath = completionArchivePath(scope.resultsDir, runId);
+				assert.ok(textOf(result).includes(`Result [${runId}]: ${archivePath}`), textOf(result));
+				assert.equal(JSON.parse(fs.readFileSync(archivePath, "utf8")).entries[0].path, outputPath);
 				assert.equal(JSON.parse(fs.readFileSync(resultPath, "utf8")).results[0].output, "PERSONA_EVIDENCE");
 			});
 		}

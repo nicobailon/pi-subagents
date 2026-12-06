@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { writeCompletionReplay } from "../../src/runs/background/completion-replay.ts";
+import { completionArchivePath, writeCompletionArchive, writeCompletionReplay } from "../../src/runs/background/completion-replay.ts";
 import { writeAsyncResultFile } from "../../src/runs/background/result-files.ts";
 import type { SubagentState, WaitCompletion } from "../../src/shared/types.ts";
 import type { AsyncRunSummary } from "../../src/runs/background/async-status.ts";
@@ -24,7 +24,7 @@ describe("workflow wait completion projection", () => {
 		const state = { currentSessionId: "owner" } as SubagentState;
 		const references: string[] = [];
 		assert.equal(collectWaitCompletions(terminal, state, resultsDir, (text) => references.push(text))?.[0]?.runId, runId);
-		assert.deepEqual(references, [`Result [${runId}]: ${resultPath}`]);
+		assert.deepEqual(references, [`Result [${runId}]: ${completionArchivePath(resultsDir, runId)}`]);
 		assert.equal(JSON.parse(fs.readFileSync(resultPath, "utf8")).results[0].output, "NESTED_FINDING");
 		const replay = writeCompletionReplay({ resultsDir, runId, sessionId: "owner", completion: toWaitCompletion(data, runId), data, now: Date.now(), ttlMs: 60_000 });
 		fs.rmSync(resultPath);
@@ -33,6 +33,26 @@ describe("workflow wait completion projection", () => {
 		assert.deepEqual(references, [`Result [${runId}]: ${replay.archivePath}`]);
 		assert.equal(JSON.parse(fs.readFileSync(replay.archivePath, "utf8")).entries[0].text, "NESTED_FINDING");
 		assert.equal(collectWaitCompletions([{ ...terminal[0]!, sessionId: "sibling" }], state, resultsDir), undefined);
+	});
+
+	it("references the watcher's archive as written while the hand-off file is still present", (t) => {
+		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-existing-archive-"));
+		t.after(() => fs.rmSync(resultsDir, { recursive: true, force: true }));
+		const runId = "archived-run";
+		const data = { runId, sessionId: "owner", results: [{ agent: "reviewer", output: "ARCHIVED_FINDING" }] };
+		const resultPath = path.join(resultsDir, `${runId}.json`);
+		writeAsyncResultFile(resultPath, data);
+		const archivePath = writeCompletionArchive(resultsDir, runId, data, 1);
+		const archived = fs.readFileSync(archivePath, "utf8");
+		const terminal: AsyncRunSummary[] = [{ id: runId, sessionId: "owner", asyncDir: resultsDir, mode: "single", state: "complete", startedAt: Date.now(), steps: [] }];
+		const references: string[] = [];
+
+		const completion = collectWaitCompletions(terminal, { currentSessionId: "owner" } as SubagentState, resultsDir, (text) => references.push(text))?.[0];
+		assert.equal(completion?.archivePath, archivePath);
+		assert.deepEqual(references, [`Result [${runId}]: ${archivePath}`]);
+		assert.equal(fs.readFileSync(archivePath, "utf8"), archived);
+		assert.deepEqual(fs.readdirSync(path.dirname(archivePath)), [path.basename(archivePath)]);
+		assert.equal(fs.existsSync(resultPath), true);
 	});
 
 	it("only references an unindexed public fallback owned by the completed run session", (t) => {
@@ -58,7 +78,7 @@ describe("workflow wait completion projection", () => {
 		const ownerReferences: string[] = [];
 		const ownerCompletion = collectWaitCompletions(terminal, state, resultsDir, (text) => ownerReferences.push(text))?.[0];
 		assert.equal(ownerCompletion?.agent, "owner-agent");
-		assert.deepEqual(ownerReferences, [`Result [${runId}]: ${resultPath}`]);
+		assert.deepEqual(ownerReferences, [`Result [${runId}]: ${completionArchivePath(resultsDir, runId)}`]);
 	});
 
 	it("does not surface an in-memory completion after the run id is reused by another session", (t) => {
@@ -143,7 +163,7 @@ describe("workflow wait completion projection", () => {
 		assert.equal(ownerCompletion?.agent, "owner-agent");
 		assert.equal(ownerCompletion?.state, "complete");
 		assert.equal(ownerCompletion?.success, true);
-		assert.deepEqual(ownerReferences, [`Result [${runId}]: ${resultPath}`]);
+		assert.deepEqual(ownerReferences, [`Result [${runId}]: ${completionArchivePath(resultsDir, runId)}`]);
 	});
 
 	it("validates stale indexed public payload ownership with and without memory", (t) => {
@@ -171,7 +191,7 @@ describe("workflow wait completion projection", () => {
 
 				if (payloadOwner === "owner") {
 					assert.equal(completion?.agent, hasMemory ? "memory-owner" : "owner-payload");
-					assert.deepEqual(references, [`Result [${runId}]: ${resultPath}`]);
+					assert.deepEqual(references, [`Result [${runId}]: ${completionArchivePath(resultsDir, runId)}`]);
 				} else {
 					assert.equal(completion?.agent, hasMemory ? "memory-owner" : undefined);
 					assert.deepEqual(references, []);
