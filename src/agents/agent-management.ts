@@ -32,7 +32,7 @@ import { parseFrontmatter, parseUnquotedList } from "./frontmatter.ts";
 import { resolveEffectiveThinking, THINKING_LEVELS, toModelInfo } from "../shared/model-info.ts";
 import { isUnavailableSubagentModel, knownModelProviders, resolveSubagentModelOverride, type ParentModel } from "../runs/shared/model-resolution.ts";
 import { validateToolBudgetConfig } from "../runs/shared/tool-budget.ts";
-import { formatReviewGateLabel, validateAcceptanceInput } from "../runs/shared/acceptance.ts";
+import { formatReviewGateLabel, resolveEffectiveAcceptance, validateAcceptanceInput } from "../runs/shared/acceptance.ts";
 import { CODE_OWNED_EXTERNAL_CLI_ADAPTER_LABEL, isCodeOwnedExternalCliAdapterId, resolveExternalCliRunnerStatus, validateCodeOwnedProfileRunner } from "../runs/shared/external-cli-contract.ts";
 import { resolveExternalCliBinaryAvailability, type ExternalCliBinaryAvailability } from "../runs/shared/external-cli-preflight.ts";
 import type { AcceptanceInput, AgentCapabilitiesSnapshot, AgentCapabilityRow, Details, ExtensionConfig, ToolBudgetConfig } from "../shared/types.ts";
@@ -757,6 +757,19 @@ function formatAgentCapabilitiesLine(agent: AgentConfig, providerNames: Set<stri
 	return `- ${agent.name} (${agentListMetadata(agent, providerNames, externalCliAvailability)}): Description: ${previewDisplayText(agent.description, 240)}; Tools: ${tools}; Model: ${model}; Thinking: ${thinking}${machine}${acceptance ? `; ${acceptance}` : ""}`;
 }
 
+/** The level the host evaluates on a single-agent launch: the declared default can raise the role's inferred level, never lower it. Chain steps and parallel tasks do not apply the declared default. */
+function effectiveAcceptanceLabel(agent: AgentConfig): string | undefined {
+	if (agent.defaultAcceptance === undefined && !agent.acceptanceRole) return undefined;
+	// External runners return before acceptance is evaluated; their prompt carries the instructions but the host checks nothing.
+	if ((agent.runner?.type ?? "pi") !== "pi") return undefined;
+	const effective = resolveEffectiveAcceptance({
+		agentName: agent.name,
+		...(agent.acceptanceRole ? { acceptanceRole: agent.acceptanceRole } : {}),
+		...(agent.defaultAcceptance !== undefined ? { explicit: agent.defaultAcceptance } : {}),
+	});
+	return `Effective acceptance (single launch): ${effective.level}`;
+}
+
 function formatAcceptanceSummary(agent: AgentConfig): string | undefined {
 	const policy = agent.defaultAcceptance;
 	const summary: string[] = [];
@@ -780,6 +793,8 @@ function formatAcceptanceSummary(agent: AgentConfig): string | undefined {
 		summary.push(`Acceptance: ${policy.level ?? "auto"}${modifiers.length > 0 ? ` (${modifiers.join(", ")})` : ""}`);
 	}
 	if (agent.acceptanceRole) summary.push(`Acceptance role: ${agent.acceptanceRole}`);
+	const effective = effectiveAcceptanceLabel(agent);
+	if (effective) summary.push(effective);
 	return summary.length > 0 ? summary.join("; ") : undefined;
 }
 
@@ -954,6 +969,8 @@ function formatAgentDetail(agent: AgentConfig): string {
 	if (agent.defaultTimeoutMs !== undefined) lines.push(`Timeout: ${agent.defaultTimeoutMs}ms`);
 	if (agent.defaultAcceptance !== undefined) lines.push(`Acceptance: ${typeof agent.defaultAcceptance === "object" ? JSON.stringify(agent.defaultAcceptance) : String(agent.defaultAcceptance)}`);
 	if (agent.acceptanceRole) lines.push(`Acceptance role: ${agent.acceptanceRole}`);
+	const effective = effectiveAcceptanceLabel(agent);
+	if (effective) lines.push(effective);
 	if (agent.source === "builtin") lines.push(`Disabled: ${agent.disabled ? "true" : "false"}`);
 	if (agent.extensions !== undefined) lines.push(`Extensions: ${agent.extensions.length ? agent.extensions.join(", ") : "(none)"}`);
 	if (agent.subagentOnlyExtensions !== undefined) lines.push(`Subagent-only extensions: ${agent.subagentOnlyExtensions.length ? agent.subagentOnlyExtensions.join(", ") : "(none)"}`);

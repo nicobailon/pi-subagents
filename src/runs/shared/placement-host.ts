@@ -16,7 +16,8 @@ export interface PlacementStartOptions { timeoutMs?: number; pollMs?: number; cl
 /** `stopped` ends a pending prompt retry once the run is aborted or disposed, so a refused prompt is never sent after that. */
 export interface PlacementPromptOptions extends PlacementStartOptions { stopped?: () => boolean }
 /** What to start in a new pane; the pane is created in the machine's cwd with this environment. */
-export interface PlacementLaunchRequest { kind: PlacementAgentKind; name: string; args: string[]; environment?: Record<string, string> }
+/** `title` is a human-readable tab title (the child's session name); hosts that title tabs use it over their run-id default. */
+export interface PlacementLaunchRequest { kind: PlacementAgentKind; name: string; title?: string; args: string[]; environment?: Record<string, string> }
 export interface PlacementCommandOptions { timeout?: number; maxBuffer?: number }
 export interface PlacementCommandResult { status: number | null; stdout: string; stderr: string; error?: Error }
 export interface PlacementSocketForward { socketPath: string; close(): Promise<void> }

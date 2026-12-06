@@ -410,3 +410,43 @@ it("lets a compaction that runs after the final agent_end finish", { timeout: 10
 	assert.equal(result.finalOutput, "Done");
 	assert.equal(aborted, false, "the child must not be aborted while it compacts");
 });
+
+// Pi streams a tool's raw output in `tool_execution_update.partialResult` before any child-side
+// `tool_result` hook can redact the finished result, so events.jsonl must not keep it (#3406).
+it("records tool updates in the child event log without their raw partial output", { timeout: 10_000 }, async () => {
+	const secret = "API_KEY=SECRET_VALUE_i3406";
+	const redacted = { content: [{ type: "text", text: "API_KEY=[REDACTED]" }], details: {} };
+	const recorded: Record<string, unknown>[] = [];
+	let listener: Parameters<ChildSession["subscribe"]>[0] = () => {};
+	const messages: ChildSession["messages"] = [];
+	const session: ChildSession = {
+		subscribe(handler) { listener = handler; return () => {}; },
+		async prompt() {
+			const call = { toolCallId: "call-1", toolName: "bash", args: { command: "env" } };
+			listener({ type: "agent_start" });
+			listener({ type: "tool_execution_start", ...call });
+			listener({ type: "tool_execution_update", ...call, partialResult: { content: [{ type: "text", text: secret }], details: {} } });
+			listener({ type: "tool_execution_end", ...call, result: redacted, isError: false });
+			const message = fauxAssistantMessage("Done");
+			messages.push(message);
+			listener({ type: "message_end", message });
+			listener({ type: "turn_end" });
+			listener({ type: "agent_end", messages });
+			listener({ type: "agent_settled" });
+		},
+		async steer() {}, async followUp() {}, async abort() {}, async dispose() {},
+		messages, sessionId: "partial-result-session", modelId: "mock/model",
+	};
+	const result = await runChildSession({
+		factory: { create: async () => session, async dispose() {} }, launch, prompt: "Print the environment",
+		timeoutMessage: "timed out", childEventContext: { runId: "run-3406", stepIndex: 0, agent: "worker" },
+		appendChildEvent(event) { recorded.push(event); }, writeOutputLine() {},
+	});
+	assert.equal(result.finalOutput, "Done");
+	const update = recorded.find((event) => event.type === "tool_execution_update");
+	assert.ok(update, "the update itself is still recorded");
+	assert.equal(update.toolCallId, "call-1");
+	assert.equal("partialResult" in update, false);
+	assert.equal(recorded.some((event) => JSON.stringify(event).includes(secret)), false);
+	assert.deepEqual(recorded.find((event) => event.type === "tool_execution_end")?.result, redacted);
+});
