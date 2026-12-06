@@ -153,7 +153,7 @@ describe("registered subagent tools with options", () => {
 			registerFanoutChildSubagentExtension(makePi("fanout"), { fanoutChild: true, depth: 1, fast: false });
 			const ctx = {
 				cwd: ${JSON.stringify(cwd)}, isIdle() { return true; }, hasUI: false,
-				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; }, getBranch() { return []; }, getEntries() { return []; }, buildContextEntries() { return []; } },
+				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; }, getBranch() { return []; }, getEntries() { return []; }, buildContextEntries() { return [{ type: "message", message: { role: "toolResult", details: { taught: ["guide"] } } }]; } },
 				modelRegistry: { getAvailable() { return []; } },
 			};
 			const text = (result) => result.content.map((part) => part.text ?? "").join("\n");
@@ -163,9 +163,7 @@ describe("registered subagent tools with options", () => {
 			assert.match(text(await call({ action: "status", options: { view: "fleet" } })), /No active subagent fleet/);
 			assert.match(text(await call({ action: "status", view: "fleet" })), /No active subagent fleet/);
 			await assert.rejects(call({ action: "status", runId: "missing-run", view: "transcript" }), /Transcript target: run missing-run/);
-			const childFleet = await call({ action: "status", options: { view: "fleet" } }, tools.fanout);
-			assert.equal(childFleet.isError, true);
-			assert.match(text(childFleet), /Child-safe subagent fleet view is unavailable/);
+			await assert.rejects(call({ action: "status", options: { view: "fleet" } }, tools.fanout), /Child-safe subagent fleet view is unavailable/);
 			await assert.rejects(call({ action: "status", id: "missing-run", options: { view: "transcript", lines: 5 } }), /Transcript target: run missing-run/);
 			await assert.rejects(call({ action: "steer", id: "missing-run", message: "focus", options: { mode: "plan" } }), /action='steer' mode must be/);
 			assert.match(text(await call({ action: "schedule.create", workflow: "./flow.js", options: { every: "1h", name: "nightly" } })), /Trigger: every 1h/);

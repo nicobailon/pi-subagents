@@ -92,7 +92,6 @@ if (phase === "old") {
 			assert.match(text, /- global-specialist/);
 			assert.match(text, /- local-specialist/);
 			assert.match(JSON.stringify(listed), /global-specialist/);
-			for (const handler of hooks.get("turn_start")) handler({ turnIndex: 1 }, ctx);
 			const firstRun = await tools.get("subagent").execute("immediate", { agent: "global-specialist", task: "Probe", async: false }, new AbortController().signal, undefined, ctx)
 				.then((result) => JSON.stringify(result), (error) => error.message);
 			assert.match(firstRun, /global-specialist/);

@@ -2823,6 +2823,7 @@ export async function runSubagent(
 			hasCommandController: Boolean(toolCallId && retainsChildCommand(supervisorChannelDir(id, step.agent, flatIndex), toolCallId)),
 			currentToolDurationMs: toolDurationMs,
 			currentPath: target.path,
+			currentToolArgs: target.args,
 		})));
 		return true;
 	};

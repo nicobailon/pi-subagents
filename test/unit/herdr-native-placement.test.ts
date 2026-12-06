@@ -20,12 +20,14 @@ import { formatHerdrMachineRunnerUnsupported, resolveHerdrMachinePlacement } fro
 import { buildRunnerChildLaunch } from "../../src/runs/background/runner-child-launch.ts";
 import { runChildSession } from "../../src/runs/background/run-child-session.ts";
 import { getAgentDir } from "../../src/shared/utils.ts";
-import registerHerdrPiBridge, { resolveRemoteHerdrResources } from "../../src/extension/herdr-pi-bridge.ts";
+import registerHerdrPiBridge, { assertMachineLoadsSubagentOnlyExtensions, resolveRemoteHerdrResources } from "../../src/extension/herdr-pi-bridge.ts";
 import { executeAsyncSingle } from "../../src/runs/background/async-execution.ts";
 import { runSingleStepInner } from "../../src/runs/background/subagent-runner.ts";
 import { runSync } from "../../src/runs/foreground/execution.ts";
 import { DIRS } from "../../src/shared/types.ts";
 import { makeAgent } from "../support/helpers.ts";
+import * as agentsModule from "../../src/agents/agents.ts";
+import { DefaultPackageManager } from "@earendil-works/pi-coding-agent";
 
 const machine = { provider: "herdr" as const, id: "m1", label: "workmac", target: "remote.example", cwd: "/remote/repo" };
 const runtime = { runId: "run", agent: "worker", childIndex: 0, fanoutChild: false, depth: 1, maxDepth: 1, inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false, fast: false };
@@ -95,6 +97,33 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 	});
 
 	it("projects native Git evidence through the detached child result", async () => { const built = buildRunnerChildLaunch({ agent: "worker", task: "inspect", machine, cwd: machine.cwd, tools: ["read"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false }, { cwd: "/local/repo", id: "run-native-result", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {} }); const listeners = new Set<(event: any) => void>(); const placed: ChildSession = { ...child, machineEvidence: { provider: "herdr", machineId: "m1", initial: { head: "a", dirty: false }, final: { head: "b", dirty: true } }, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }, async prompt() { const message = { role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } } }; for (const listener of listeners) listener({ type: "message_end", message }); for (const listener of listeners) listener({ type: "agent_settled" }); } }; const result = await runChildSession({ factory: { async create() { return placed; }, async dispose() {} }, launch: built, prompt: "Task: inspect", appendChildEvent() {}, writeOutputLine() {} }); assert.deepEqual(result.nativeMachine, { provider: "herdr", machineId: "m1", initialGit: { head: "a", dirty: false }, finalGit: { head: "b", dirty: true } }); });
+
+	it("does not transfer a placed child's subagentOnlyExtensions, and still refuses explicit local extension paths", () => {
+		const build = (extra: { subagentOnlyExtensions?: string[]; extensions?: string[] }) => buildRunnerChildLaunch({ agent: "worker", task: "inspect", machine, cwd: machine.cwd, tools: ["read"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false, ...extra }, { cwd: "/local/repo", id: "run-subagent-only", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {} }).session;
+		const placed = build({ subagentOnlyExtensions: ["npm:pi-lens", "/local/only.ts"] });
+		assert.deepEqual(placed.extensionPaths, []);
+		assert.doesNotThrow(() => serializeHerdrPiLaunch(placed));
+		assert.throws(() => serializeHerdrPiLaunch(build({ extensions: ["/local/explicit.ts"] })), /cannot transfer local extension paths/u);
+		const local = buildRunnerChildLaunch({ agent: "worker", task: "inspect", cwd: "/local/repo", tools: ["read"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false, subagentOnlyExtensions: ["npm:pi-lens"] }, { cwd: "/local/repo", id: "run-subagent-only-local", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {} }).session;
+		assert.ok(local.extensionPaths.includes("npm:pi-lens"));
+	});
+
+	it("refuses a placed agent whose subagentOnlyExtensions the machine does not load as packages", () => {
+		const configured = () => new Set(["npm:pi-lens", "git:github.com/org/tools"]);
+		assert.doesNotThrow(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["npm:pi-lens@1.2.3", "git:github.com/org/tools@v2", "https://github.com/org/tools"], configured));
+		assert.throws(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["ssh://git@github.com/org/tools"], configured), /does not load as packages: ssh:\/\/git@github\.com\/org\/tools\. .*Sources are compared only as npm:<name>\[@<version>\], git:<host>\/<owner>\/<repo>\[@<ref>\] or https:\/\/<host>\/<owner>\/<repo>\./u);
+		assert.throws(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["npm:pi-lens", "npm:pi-web-access"], configured), /does not load as packages: npm:pi-web-access\. Install them on the machine/u);
+		assert.throws(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["./local.ts"], configured), /\.\/local\.ts/u);
+		assert.doesNotThrow(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", [], () => { throw new Error("not read"); }));
+	});
+
+	it("reads a package source only in the plain forms whose identity is the one Pi gives it", () => {
+		// getPackageIdentity is private in Pi's types; this compares against Pi's own answer so a Pi change shows up here.
+		const { plainPackageIdentity } = agentsModule;
+		const pi = new DefaultPackageManager({ cwd: os.tmpdir(), agentDir: getAgentDir(), settingsManager: {} as never }) as unknown as { getPackageIdentity(source: string, scope: "user"): string };
+		for (const source of ["npm:pi-lens", "npm:pi-lens@1.2.3", "npm:@scope/pkg@^2.0.0", "npm:a.b_c~d", "git:github.com/a/b", "git:github.com/Org/Repo", "git:github.com/a/b@v1", "git:github.com/a_b/c.d", "git:github.com/a/b.git", "git:gitlab.com/a/b@v1.2", "git:bitbucket.org/a/b", "git:gist.github.com/a/b", "git:git.sr.ht/a/b", "git:codeberg.org/a/b", "git:example.com/A/B@main", "git:my-host.example.co/a/b", "https://github.com/a/b", "https://github.com/a/b.git@v1", "https://gitlab.com/Org/Repo", "https://example.com/a/b"]) assert.equal(plainPackageIdentity(source), pi.getPackageIdentity(source, "user"), source);
+		for (const source of [" npm:pi-lens", "npm: pi-lens", "npm:Pi-Lens", "ssh://git@github.com/a/b", "git://github.com/a/b", "http://github.com/a/b", "git:a/b", "git:github:a/b", "git:GitHub.com/a/b", "git:www.github.com/a/b", "https://www.github.com/a/b", "git:github.com/a/b.git.git", "git:gitlab.com/a/b/c", "git:gitlab.com/a/b@feature/x", "git:git@github.com:a/b", "git:github.com/a/b#v1", "https://127.0.0.1/a/b", "github:a/b", "./local"]) assert.equal(plainPackageIdentity(source), undefined, source);
+	});
 
 	it("keeps native launch data-only and rejects local resources, callbacks, fork files, and nested delegation", () => {
 		const clean = { ...launch(true), systemPrompt: "LOCAL_SECRET_PROMPT /Users/local/private" }; const wire = serializeHerdrPiLaunch(clean);
@@ -228,11 +257,92 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		try { const defaults = resolveRemoteHerdrResources(remote, { agent: "defaults", toolCeiling: ["read"] }, ["read", "bash"]); assert.deepEqual(defaults.tools, ["read"]); assert.ok(defaults.systemPrompt.includes(`[Read from: ${path.join(remote, "remote-only.md")}]`)); assert.doesNotMatch(resolveRemoteHerdrResources(remote, { agent: "defaults", reads: false }, ["read"]).systemPrompt, /remote-only\.md/u); assert.deepEqual(resolveRemoteHerdrResources(remote, { agent: "wide", toolCeiling: ["read"] }, ["read", "bash"]).tools, ["read"]); } finally { fs.rmSync(remote, { recursive: true, force: true }); }
 	});
 
+	it("resolves a remote agent by its exact name before another agent's alias", () => {
+		const remote = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-alias-")); fs.mkdirSync(path.join(remote, ".git")); fs.mkdirSync(path.join(remote, ".pi", "agents"), { recursive: true });
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "coder.md"), "---\nname: coder\ndescription: exact\n---\nEXACT\n");
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "other.md"), "---\nname: other\ndescription: other\naliases: coder\n---\nOTHER\n");
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "dup-a.md"), "---\nname: dup-a\ndescription: dup a\naliases: dup\n---\nA\n");
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "dup-b.md"), "---\nname: dup-b\ndescription: dup b\naliases: dup\n---\nB\n");
+		try { const resolved = resolveRemoteHerdrResources(remote, { agent: "coder" }, ["read"]); assert.equal(resolved.agent, "coder"); assert.match(resolved.systemPrompt, /EXACT/u); assert.doesNotMatch(resolved.systemPrompt, /OTHER/u); assert.throws(() => resolveRemoteHerdrResources(remote, { agent: "dup" }, ["read"]), /not found unambiguously/u); } finally { fs.rmSync(remote, { recursive: true, force: true }); }
+	});
+
 	it("rejects Pi tool modifier entries in the remote agent's tools instead of filtering or activating them", () => {
 		const remote = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-modifiers-")); fs.mkdirSync(path.join(remote, ".git")); fs.mkdirSync(path.join(remote, ".pi", "agents"), { recursive: true });
 		fs.writeFileSync(path.join(remote, ".pi", "agents", "modifier.md"), "---\nname: modifier\ndescription: modifier\ntools: read, +codemode\n---\nModifier\n");
 		const rejected = { message: /^Agent 'modifier' lists Pi tool modifier entry in `tools`: \+codemode\. .*use `excludeTools` to drop one\.$/u };
 		try { assert.throws(() => resolveRemoteHerdrResources(remote, { agent: "modifier", toolCeiling: ["read"] }, ["read", "bash"]), rejected); assert.throws(() => resolveRemoteHerdrResources(remote, { agent: "modifier" }, ["read", "bash"]), rejected); } finally { fs.rmSync(remote, { recursive: true, force: true }); }
+	});
+
+	it("admits a placed agent's subagentOnlyExtensions only when the machine's settings load the package's extensions in full", () => {
+		const remote = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-packages-")); fs.mkdirSync(path.join(remote, ".git")); fs.mkdirSync(path.join(remote, ".pi", "agents"), { recursive: true });
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "lens-worker.md"), "---\nname: lens-worker\ndescription: lens\ntools: read\nsubagentOnlyExtensions: npm:pi-lens\n---\nLens\n");
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "git-worker.md"), "---\nname: git-worker\ndescription: git\ntools: read\nsubagentOnlyExtensions: git:github.com/a/b\n---\nGit\n");
+		const projectSettings = path.join(remote, ".pi", "settings.json"), userSettings = path.join(getAgentDir(), "settings.json"), savedUser = fs.existsSync(userSettings) ? fs.readFileSync(userSettings, "utf8") : undefined;
+		const missing = /Remote agent '(?:lens|git)-worker' lists subagentOnlyExtensions this machine does not load as packages: (?:npm:pi-lens|git:github\.com\/a\/b)\. Install them on the machine/u;
+		const unreadable = /settings\.json lists the package .*, which this check cannot compare with certainty\. Write it as npm:<name>\[@<version>\], git:<host>\/<owner>\/<repo>\[@<ref>\] or https:\/\/<host>\/<owner>\/<repo> there/u;
+		const lens = (extra: Record<string, unknown> = {}) => ({ source: "npm:pi-lens", ...extra });
+		// [case, project packages, user packages, outcome]; the agent is lens-worker (npm:pi-lens), the project is trusted and Pi starts in the fixture root unless the case says otherwise.
+		const cases: [string, unknown[] | undefined, unknown[] | undefined, "admitted" | "refused" | "unreadable", { trusted?: boolean; cwd?: string; agent?: string }?][] = [
+			["project string with a version", ["npm:pi-lens@1.2.3"], undefined, "admitted"],
+			["project object without filters", [lens()], undefined, "admitted"],
+			["user string only", undefined, ["npm:pi-lens"], "admitted"],
+			["project autoload:false over a user string", [lens({ autoload: false })], ["npm:pi-lens"], "admitted"],
+			["project autoload:false with extensions [] over a user string", [lens({ autoload: false, extensions: [] })], ["npm:pi-lens"], "admitted"],
+			["project string over a user extensions []", ["npm:pi-lens"], [lens({ extensions: [] })], "admitted"],
+			["no entry", [], undefined, "refused"],
+			["extensions []", [lens({ extensions: [] })], undefined, "refused"],
+			["extensions with an exclusion", [lens({ extensions: ["!extensions/lens.ts"] })], undefined, "refused"],
+			["project extensions [] over a user string", [lens({ extensions: [] })], ["npm:pi-lens"], "refused"],
+			["project autoload:false delta excluding a file over a user string", [lens({ autoload: false, extensions: ["-extensions/lens.ts"] })], ["npm:pi-lens"], "refused"],
+			["user autoload:false", undefined, [lens({ autoload: false })], "refused"],
+			["user autoload:false with only skills", undefined, [lens({ autoload: false, skills: ["review"] })], "refused"],
+			["project autoload:false with no user entry", [lens({ autoload: false })], undefined, "refused"],
+			["project autoload:false over a user extensions []", [lens({ autoload: false })], [lens({ extensions: [] })], "refused"],
+			["user extensions [] listed before a user string", undefined, [lens({ extensions: [] }), "npm:pi-lens"], "refused"],
+			["project string in an untrusted project", ["npm:pi-lens"], undefined, "refused", { trusted: false }],
+			["project string in a parent directory's settings", ["npm:pi-lens"], undefined, "refused", { cwd: "sub" }],
+			["git agent, user git string with a ref", undefined, ["git:github.com/a/b@v1"], "admitted", { agent: "git-worker" }],
+			["git agent, user https string", undefined, ["https://github.com/a/b.git"], "admitted", { agent: "git-worker" }],
+			["git agent, project https extensions [] over a user git string", [{ source: "https://github.com/a/b", extensions: [] }], ["git:github.com/a/b"], "refused", { agent: "git-worker" }],
+			["local paths next to a user string", undefined, ["./local-ext", "~/other-ext", "/abs/ext", "npm:pi-lens"], "admitted"],
+			["an unreadable source in an untrusted project", [" npm:pi-lens"], ["npm:pi-lens"], "admitted", { trusted: false }],
+			// Pi reads each of these sources as a different package than a plain reading would, or as the same package under another spelling.
+			["user ' npm:pi-lens' with a leading space", undefined, [" npm:pi-lens"], "unreadable"],
+			["user ssh:// extensions [] before a user git string", undefined, [{ source: "ssh://git@github.com/a/b", extensions: [] }, "git:github.com/a/b"], "unreadable", { agent: "git-worker" }],
+			["project ssh:// extensions [] over a user git string", [{ source: "ssh://git@github.com/a/b", extensions: [] }], ["git:github.com/a/b"], "unreadable", { agent: "git-worker" }],
+			["project git:a/b extensions [] over a user https string", [{ source: "git:a/b", extensions: [] }], ["https://github.com/a/b"], "unreadable", { agent: "git-worker" }],
+			["user upper-case host extensions [] before a user git string", undefined, [{ source: "git:GitHub.com/a/b", extensions: [] }, "git:github.com/a/b"], "unreadable", { agent: "git-worker" }],
+		];
+		fs.mkdirSync(path.join(remote, "sub"));
+		try {
+			const outcomes = cases.map(([name, project, user, , options]) => {
+				fs.rmSync(projectSettings, { force: true }); if (project) fs.writeFileSync(projectSettings, JSON.stringify({ packages: project }));
+				fs.mkdirSync(path.dirname(userSettings), { recursive: true }); fs.writeFileSync(userSettings, JSON.stringify(user ? { packages: user } : {}));
+				try { resolveRemoteHerdrResources(options?.cwd ? path.join(remote, options.cwd) : remote, { agent: options?.agent ?? "lens-worker" }, ["read"], options?.trusted ?? true); return [name, "admitted"]; } catch (error) { if (missing.test(String(error))) return [name, "refused"]; assert.match(String(error), unreadable); return [name, "unreadable"]; }
+			});
+			assert.deepEqual(outcomes, cases.map(([name, , , outcome]) => [name, outcome]));
+		} finally { fs.rmSync(remote, { recursive: true, force: true }); if (savedUser === undefined) fs.rmSync(userSettings, { force: true }); else fs.writeFileSync(userSettings, savedUser); }
+	});
+
+	it("counts the machine's project packages for a placed child only when the machine's Pi trusts the project", { skip: process.platform === "win32" }, async () => {
+		const project = fs.mkdtempSync(path.join(os.tmpdir(), "pct-")); fs.mkdirSync(path.join(project, ".git")); fs.mkdirSync(path.join(project, ".pi", "agents"), { recursive: true });
+		fs.writeFileSync(path.join(project, ".pi", "agents", "lens-worker.md"), "---\nname: lens-worker\ndescription: lens\ntools: read\nsubagentOnlyExtensions: npm:pi-lens\n---\nLens\n"); fs.writeFileSync(path.join(project, ".pi", "settings.json"), JSON.stringify({ packages: ["npm:pi-lens"] }));
+		const old = { cwd: process.cwd(), mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV] };
+		// The bridge resolves the agent and the settings in the cwd the machine's Pi started in.
+		const configure = async (runId: string, trusted: boolean) => {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pct-run-")); process.env[HERDR_PI_MODE_ENV] = "1"; process.env[HERDR_PI_RUN_ENV] = runId; process.env[HERDR_PI_RUNTIME_DIR_ENV] = dir; const handlers = new Map<string, Function>(); let bridge: BridgeChannel | undefined;
+			const pi = { registerTool() {}, registerCommand() {}, on(name: string, handler: Function) { handlers.set(name, handler); }, getActiveTools: () => ["read"], setActiveTools() {} };
+			try {
+				registerHerdrPiBridge(pi as never); handlers.get("session_start")?.({}, { sessionManager: { getSessionId: () => "native", getSessionFile: () => "/remote/session" }, isIdle: () => true, hasPendingMessages: () => false, isProjectTrusted: () => trusted, ui: { notify() {} } });
+				bridge = new BridgeChannel(path.join(dir, "bridge.sock"), runId);
+				return await Promise.race([bridge.configure({ agent: "lens-worker", toolCeiling: ["read"] }), bridge.failure]).then((frame) => `configured ${String(frame.agent)}`, (error: Error) => error.message);
+			} finally { bridge?.close(); handlers.get("session_shutdown")?.(); fs.rmSync(dir, { recursive: true, force: true }); }
+		};
+		try {
+			process.chdir(project);
+			assert.equal(await configure("run_trusted01", true), "configured lens-worker");
+			assert.match(await configure("run_untrust01", false), /does not load as packages: npm:pi-lens\./u);
+		} finally { process.chdir(old.cwd); old.mode === undefined ? delete process.env[HERDR_PI_MODE_ENV] : process.env[HERDR_PI_MODE_ENV] = old.mode; old.run === undefined ? delete process.env[HERDR_PI_RUN_ENV] : process.env[HERDR_PI_RUN_ENV] = old.run; old.dir === undefined ? delete process.env[HERDR_PI_RUNTIME_DIR_ENV] : process.env[HERDR_PI_RUNTIME_DIR_ENV] = old.dir; fs.rmSync(project, { recursive: true, force: true }); }
 	});
 
 	it("preserves canonical contact_supervisor progress and structured-interview semantics", { skip: process.platform === "win32" }, async () => {
@@ -407,6 +517,18 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 			assert.doesNotMatch(result.systemPrompt, /REMOTE_OPERATOR_APPEND/u);
 			assert.match(result.systemPrompt, /<active_agent name="worker"\/>/u);
 		} finally { socket?.destroy(); handlers.get("session_shutdown")?.(); old.mode === undefined ? delete process.env[HERDR_PI_MODE_ENV] : process.env[HERDR_PI_MODE_ENV] = old.mode; old.run === undefined ? delete process.env[HERDR_PI_RUN_ENV] : process.env[HERDR_PI_RUN_ENV] = old.run; old.dir === undefined ? delete process.env[HERDR_PI_RUNTIME_DIR_ENV] : process.env[HERDR_PI_RUNTIME_DIR_ENV] = old.dir; fs.rmSync(dir, { recursive: true, force: true }); }
+	});
+
+	it("sends a configure failure's reason to the parent instead of only closing the connection", { skip: process.platform === "win32" }, async () => {
+		// Short prefix: the bridge socket lives under this dir, and macOS caps Unix socket paths at 104 bytes.
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pcf-")); const old = { mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV] }; process.env[HERDR_PI_MODE_ENV] = "1"; process.env[HERDR_PI_RUN_ENV] = "run_cfgfail01"; process.env[HERDR_PI_RUNTIME_DIR_ENV] = dir; const handlers = new Map<string, Function>(); let bridge: BridgeChannel | undefined;
+		const pi = { registerTool() {}, registerCommand() {}, on(name: string, handler: Function) { handlers.set(name, handler); }, getActiveTools: () => ["read"], setActiveTools() {} };
+		try {
+			registerHerdrPiBridge(pi as never); handlers.get("session_start")?.({}, { sessionManager: { getSessionId: () => "native", getSessionFile: () => "/remote/session" }, model: { provider: "p", id: "m" }, isIdle: () => true, hasPendingMessages: () => false });
+			bridge = new BridgeChannel(path.join(dir, "bridge.sock"), "run_cfgfail01");
+			await assert.rejects(Promise.race([bridge.configure({ agent: "no-such-agent-xyz", toolCeiling: ["read"] }), bridge.failure]), /Remote Pi could not configure the child: .*no-such-agent-xyz/u);
+			await assert.rejects(bridge.failure, /could not configure the child/u);
+		} finally { bridge?.close(); handlers.get("session_shutdown")?.(); old.mode === undefined ? delete process.env[HERDR_PI_MODE_ENV] : process.env[HERDR_PI_MODE_ENV] = old.mode; old.run === undefined ? delete process.env[HERDR_PI_RUN_ENV] : process.env[HERDR_PI_RUN_ENV] = old.run; old.dir === undefined ? delete process.env[HERDR_PI_RUNTIME_DIR_ENV] : process.env[HERDR_PI_RUNTIME_DIR_ENV] = old.dir; fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
 	it("forwards a placed child's tool calls to the parent session, keeping oversized args under the frame cap", { skip: process.platform === "win32" }, async () => {

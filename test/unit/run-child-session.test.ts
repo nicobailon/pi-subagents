@@ -6,6 +6,7 @@ import { makeAgentConfigs } from "../support/helpers.ts";
 import { runChildSession } from "../../src/runs/background/run-child-session.ts";
 import type { ChildSession, ChildSessionFactory } from "../../src/runs/shared/child-session.ts";
 import type { InProcessChildLaunch } from "../../src/runs/shared/child-launch.ts";
+import { createStructuredOutputRuntime } from "../../src/runs/shared/structured-output.ts";
 
 const launch = { capture: { finalDrainHeld: () => false }, session: {
 	cwd: process.cwd(), storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: false,
@@ -102,6 +103,53 @@ for (const control of ["stop", "timeout", "interrupt"] as const) {
 		if (control === "timeout") assert.equal(result.timedOut, true);
 		if (control === "interrupt") assert.equal(result.interrupted, true);
 	});
+}
+
+for (const [control, status, register] of [
+	["stop", "stopped", "registerStop"],
+	["timeout", "timedOut", "registerTimeout"],
+	["interrupt", "interrupted", "registerInterrupt"],
+] as const) {
+	for (const mode of ["foreground", "background"] as const) {
+		it(`does not prompt a ${mode} session returned after startup ${control}`, { timeout: 5_000 }, async () => {
+			const controller = new AbortController();
+			let cancel = mode === "foreground" && control !== "timeout" ? () => controller.abort() : undefined;
+			const prompts: string[] = [];
+			let disposals = 0;
+			const session: ChildSession = {
+				subscribe() { return () => {}; },
+				async prompt(text) { prompts.push(text); },
+				async steer() {}, async followUp() {}, async abort() {},
+				async dispose() { disposals++; },
+				messages: [], sessionId: "cancelled-startup", modelId: "mock/model",
+			};
+			const factory: ChildSessionFactory = {
+				create({ signal }) {
+					assert.ok(signal);
+					return new Promise((resolve) => {
+						signal.addEventListener("abort", () => resolve(session), { once: true });
+						cancel?.();
+					});
+				},
+				async dispose() {},
+			};
+			const result = mode === "foreground"
+				? await runSync(process.cwd(), makeAgentConfigs(["worker"]), "worker", "Do not start", {
+					childSessionFactory: factory,
+					structuredOutput: createStructuredOutputRuntime({ type: "object" }),
+					...(control === "stop" ? { signal: controller.signal, abortedAsStopped: true }
+						: control === "interrupt" ? { interruptSignal: controller.signal } : { timeoutMs: 100 }),
+				})
+				: await runChildSession({
+					factory, launch, prompt: "Do not start", appendChildEvent() {}, writeOutputLine() {},
+					[register](handler: (() => void) | undefined) { cancel = handler; },
+				});
+			assert.deepEqual(prompts, []);
+			assert.equal(disposals, 1);
+			assert.equal(result[status], true);
+			assert.equal(result.exitCode, control === "interrupt" ? 0 : 1);
+		});
+	}
 }
 
 it("reports the created child's context window before prompting", { timeout: 10_000 }, async () => {
@@ -361,4 +409,44 @@ it("lets a compaction that runs after the final agent_end finish", { timeout: 10
 	});
 	assert.equal(result.finalOutput, "Done");
 	assert.equal(aborted, false, "the child must not be aborted while it compacts");
+});
+
+// Pi streams a tool's raw output in `tool_execution_update.partialResult` before any child-side
+// `tool_result` hook can redact the finished result, so events.jsonl must not keep it (#3406).
+it("records tool updates in the child event log without their raw partial output", { timeout: 10_000 }, async () => {
+	const secret = "API_KEY=SECRET_VALUE_i3406";
+	const redacted = { content: [{ type: "text", text: "API_KEY=[REDACTED]" }], details: {} };
+	const recorded: Record<string, unknown>[] = [];
+	let listener: Parameters<ChildSession["subscribe"]>[0] = () => {};
+	const messages: ChildSession["messages"] = [];
+	const session: ChildSession = {
+		subscribe(handler) { listener = handler; return () => {}; },
+		async prompt() {
+			const call = { toolCallId: "call-1", toolName: "bash", args: { command: "env" } };
+			listener({ type: "agent_start" });
+			listener({ type: "tool_execution_start", ...call });
+			listener({ type: "tool_execution_update", ...call, partialResult: { content: [{ type: "text", text: secret }], details: {} } });
+			listener({ type: "tool_execution_end", ...call, result: redacted, isError: false });
+			const message = fauxAssistantMessage("Done");
+			messages.push(message);
+			listener({ type: "message_end", message });
+			listener({ type: "turn_end" });
+			listener({ type: "agent_end", messages });
+			listener({ type: "agent_settled" });
+		},
+		async steer() {}, async followUp() {}, async abort() {}, async dispose() {},
+		messages, sessionId: "partial-result-session", modelId: "mock/model",
+	};
+	const result = await runChildSession({
+		factory: { create: async () => session, async dispose() {} }, launch, prompt: "Print the environment",
+		timeoutMessage: "timed out", childEventContext: { runId: "run-3406", stepIndex: 0, agent: "worker" },
+		appendChildEvent(event) { recorded.push(event); }, writeOutputLine() {},
+	});
+	assert.equal(result.finalOutput, "Done");
+	const update = recorded.find((event) => event.type === "tool_execution_update");
+	assert.ok(update, "the update itself is still recorded");
+	assert.equal(update.toolCallId, "call-1");
+	assert.equal("partialResult" in update, false);
+	assert.equal(recorded.some((event) => JSON.stringify(event).includes(secret)), false);
+	assert.deepEqual(recorded.find((event) => event.type === "tool_execution_end")?.result, redacted);
 });

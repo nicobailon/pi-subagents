@@ -8,21 +8,6 @@ type Theme = ExtensionContext["ui"]["theme"];
 
 const GUIDE_AGENTS_SHOWN = 5;
 
-export function withHeldBadge(line: string, held: () => boolean, badge: string): Text {
-	const call = new Text(line, 0, 0);
-	const render = call.render.bind(call);
-	let shown = line;
-	call.render = (width: number) => {
-		const text = held() ? `${line}${badge}` : line;
-		if (shown !== text) {
-			shown = text;
-			call.setText(text);
-		}
-		return render(width);
-	};
-	return call;
-}
-
 function guideBlock(guide: GuideSummary, theme: Theme, oneLine: boolean): string[] {
 	const dim = (text: string) => theme.fg("dim", text);
 	const { tokens, launch, manage, agents } = guide;
@@ -39,10 +24,9 @@ function guideBlock(guide: GuideSummary, theme: Theme, oneLine: boolean): string
 
 export function guideView(details: Details | undefined, theme: Theme, oneLine: boolean): Component | undefined {
 	const guide = details?.guide && !details.guide.attached ? details.guide : undefined;
-	if (!details || (!guide && details.heldLaunch === undefined && !details.guideTopic)) return undefined;
+	if (!details || (!guide && !details.guideTopic)) return undefined;
 	const dim = (text: string) => theme.fg("dim", text);
 	const rows: string[] = [];
-	if (details.heldLaunch !== undefined && !oneLine) rows.push(`${theme.fg("warning", "held · ")}${details.heldLaunch}`);
 	if (guide) rows.push(...guideBlock(guide, theme, oneLine));
 	if (details.guideTopic) {
 		rows.push(dim(`↳ ${details.guideTopic.title}`));
