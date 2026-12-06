@@ -736,7 +736,7 @@ describe("async resume lookup", () => {
 
 			assert.throws(
 				() => resolveAsyncResumeTarget({ id: "run-reviewed-acceptance" }, { asyncDirRoot: asyncRoot, resultsDir }),
-				/achieved status.*acceptance\.review\.required/i,
+				/achieved status.*run a reviewer as its own step/i,
 			);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
