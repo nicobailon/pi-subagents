@@ -1281,7 +1281,7 @@ describe("acceptance gates", () => {
 		assert.match(errors[2] ?? "", /^chain\[0\]\.acceptance is an achieved status/);
 		assert.match(errors[3] ?? "", /^chain\[1\]\.parallel\[0\]\.acceptance\.level is an achieved status/);
 		assert.match(errors[4] ?? "", /^chain\[2\]\.parallel\.acceptance is an achieved status/);
-		assert.match(errors.join("\n"), /acceptance\.review\.required/);
+		assert.match(errors.join("\n"), /run a reviewer as its own step/);
 	});
 
 	it("rejects transport-permitted true acceptance before execution, including nested inputs", () => {
@@ -1464,8 +1464,8 @@ describe("acceptance gates", () => {
 		assert.deepEqual(validateAcceptanceInput({ verify: [{ id: "fractional", command: "npm test", timeoutMs: 1.5 }] }), ["acceptance.verify[0].timeoutMs must be an integer >= 1."]);
 		assert.deepEqual(validateAcceptanceInput(false), []);
 		assert.deepEqual(validateAcceptanceInput("checked"), []);
-		assert.match(validateAcceptanceInput("reviewed").join("\n"), /achieved status.*omit acceptance.*acceptance\.review\.required/i);
-		assert.match(validateAcceptanceInput({ level: "reviewed" }).join("\n"), /achieved status.*omit acceptance.*acceptance\.review\.required/i);
+		assert.match(validateAcceptanceInput("reviewed").join("\n"), /achieved status.*omit acceptance.*run a reviewer as its own step/i);
+		assert.match(validateAcceptanceInput({ level: "reviewed" }).join("\n"), /achieved status.*omit acceptance.*run a reviewer as its own step/i);
 		assert.deepEqual(validateAcceptanceInput({ criteria: ["ship the fix"], review: false, stopRules: ["stay scoped"] }), []);
 		assert.match(validateAcceptanceInput({ criteria: [{ id: "missing-must" }] }).join("\n"), /acceptance\.criteria\[0\]\.must is required/);
 		assert.match(validateAcceptanceInput({ criteria: [

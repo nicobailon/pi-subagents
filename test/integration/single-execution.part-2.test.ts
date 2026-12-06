@@ -4295,7 +4295,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			);
 
 			assert.equal(result.isError, true);
-			assert.match(result.content[0]?.text ?? "", /achieved status.*omit acceptance.*acceptance\.review\.required/i);
+			assert.match(result.content[0]?.text ?? "", /achieved status.*omit acceptance.*run a reviewer as its own step/i);
 		}
 		assert.equal(mockPi.callCount(), 0);
 	});
@@ -4315,7 +4315,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		);
 
 		assert.equal(result.isError, true);
-		assert.match(result.content[0]?.text ?? "", /Cannot append step:.*achieved status.*acceptance\.review\.required/i);
+		assert.match(result.content[0]?.text ?? "", /Cannot append step:.*achieved status.*run a reviewer as its own step/i);
 		assert.equal(mockPi.callCount(), 0);
 	});
 
