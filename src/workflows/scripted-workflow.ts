@@ -1505,7 +1505,13 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 				clearTimeout(assemblyFlushTimer);
 				assemblyFlushTimer = undefined;
 			}
-			childController.abort("error" in outcome ? outcome.error : new Error("Workflow script completed."));
+			const endError = "error" in outcome ? outcome.error : new Error("Workflow script completed.");
+			// A child still running when the script ends is stopped with it. Record it before the result is assembled,
+			// because its own settlement arrives after the final notice and would otherwise be missing from it.
+			for (const key of launches.keys()) {
+				if (!children.has(key) && !stoppedLaunches.has(key)) children.set(key, stoppedChildResult(key, endError.message));
+			}
+			childController.abort(endError);
 			void Promise.allSettled([...steers.values(), ...hostCalls.values()].map(({ promise }) => promise)).then(() => {
 				if (settled) return;
 				settled = true;

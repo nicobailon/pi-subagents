@@ -1542,6 +1542,28 @@ describe("completion notice output size", () => {
 			results: [{ workflowKey: "fix", runId: "child-fix", agent: "worker", success: false, output: "Partial work.", error: "Tool budget exhausted" }],
 		}));
 		assert.match(workflow, /- key=fix run=child-fix status=failed\n(?: {2}.*\n)*? {2}Error: Tool budget exhausted\n/);
+
+		const withStoppedSibling = formatSingleCompletion(buildCompletionDetails({
+			id: "workflow-failed", runId: "workflow-failed", mode: "workflow", agent: "workflow", success: false, state: "failed",
+			summary: "Workflow failed.",
+			results: [
+				{ workflowKey: "fix", runId: "child-fix", agent: "worker", success: false, output: "Partial work.", error: "Tool budget exhausted" },
+				{ workflowKey: "sibling", runId: "child-sibling", agent: "worker", success: false, stopped: true, output: "", error: "Run 'fix' failed: Tool budget exhausted" },
+			],
+		}));
+		assert.match(withStoppedSibling, /^Background task failed: \*\*workflow\*\*/);
+		assert.match(withStoppedSibling, /- key=sibling run=child-sibling status=stopped\n/);
+
+		const raceWinner = formatSingleCompletion(buildCompletionDetails({
+			id: "workflow-race", runId: "workflow-race", mode: "workflow", agent: "workflow", success: true, state: "complete",
+			summary: "Workflow completed.",
+			results: [
+				{ workflowKey: "fast", runId: "child-fast", agent: "worker", success: true, output: "Fast." },
+				{ workflowKey: "slow", runId: "child-slow", agent: "worker", success: false, stopped: true, output: "", error: "Workflow script completed." },
+			],
+		}));
+		assert.match(raceWinner, /^Background task completed: \*\*workflow\*\*/);
+		assert.match(raceWinner, /- key=slow run=child-slow status=stopped\n/);
 	});
 });
 
