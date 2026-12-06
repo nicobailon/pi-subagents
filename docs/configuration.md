@@ -444,7 +444,7 @@ Composite async runs (async chains, parallel tasks, and scripted workflows) stay
 
 Optional hard per-tool-call deadline in milliseconds. When configured, a child that emits `tool_execution_start` but not `tool_execution_end` is terminated with `timedOut: true` and a tool-specific error. The effective value is resolved per child: explicit `subagent` call value, then agent frontmatter, then this config value, then `PI_SUBAGENT_TOOL_TIMEOUT_MS`.
 
-Without a configured value, Pi still applies a five-minute hard timeout to known-fast built-in tools: `read`, `grep`, `find`, `ls`, `edit`, `write`, and `structured_output`. Long-running tools such as `bash`, custom tools, and MCP tools do not get a hard default. They get the normal open-tool attention notice after `activeNoticeAfterMs` and remain bounded by the run-level deadline.
+Without a configured value, Pi still applies a five-minute hard timeout to known-fast built-in tools: `read`, `grep`, `find`, `ls`, `edit`, `write`, and `structured_output`. Long-running tools such as `bash`, custom tools, and MCP tools do not get a hard default. They get the normal open-tool attention notice after [`control.activeNoticeAfterMs`](#control) and remain bounded by the run-level deadline.
 
 The tool timer tracks each active `toolCallId` separately and never extends the run-level deadline: when the remaining run budget is shorter, the ordinary run-level timeout wins. `contact_supervisor`, `intercom`, and `subagent` are exempt because their legitimate purpose can be to wait for a human, supervisor, or background run. Use hard tool timeouts only for wedge protection; an elapsed timeout is not a mutation-safe boundary. Configured values must be positive integers no greater than `2147483647`; invalid or out-of-range values are rejected with a visible error rather than silently ignored.
 
@@ -457,6 +457,35 @@ The tool timer tracks each active `toolCallId` separately and never extends the 
 Global default for the async single-agent `checkpointBeforeDeadlineMs` launch option. When an async single-agent run has a run-level deadline, the runner issues a best-effort "checkpoint and stop" steer to the child this many milliseconds before that deadline: finish the current tool call, report changed files, build/test state, remaining work, and commit/PR state, and start no new work. The steer uses the normal steering lifecycle at the child's next tool boundary, so its receipt (requested, routed, delivered) is visible in run status and events, and the ordinary `timeoutMs` kill still applies if the child does not stop.
 
 An explicit `subagent` call value wins over this default. Choose a value at least as long as the child's longest expected tool call; a steer cannot land inside one. When the deadline leaves less than one second of run time before the checkpoint, the checkpoint is disarmed and the run behaves as if the option were absent. The global config value must be a positive integer no greater than `2147483647`; invalid values fail config loading rather than silently disabling the checkpoint.
+
+## `control`
+
+```json
+{ "control": { "needsAttentionAfterMs": 120000, "activeNoticeAfterMs": 600000 } }
+```
+
+Sets when a child is marked as looking stuck (`needs_attention`) or as long-running (`active_long_running`). A mark shows in run status, the async widget, FleetView, and a foreground run's live progress. Marks are only signals: they never stop, pause, or time out a run. Every field is optional.
+
+| Field | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | `false` turns off these marks and every notice for the run, including the 30-minute check-in described under [`timeoutMs`](#timeoutms). |
+| `needsAttentionAfterMs` | `60000` | A child that has finished its first model response, has no tool open, and shows no activity for this long is marked `needs_attention`. The default grows with the child's thinking level (see below). |
+| `activeNoticeAfterMs` | `240000` | Once a child has run this long, it is marked `active_long_running`. A single tool call open this long marks the child `needs_attention`, once per call; `contact_supervisor`, `intercom`, and `subagent` calls are exempt, because they may be waiting on purpose. |
+| `activeNoticeAfterTurns` | off | Also mark the child `active_long_running` once it has finished this many model responses. |
+| `activeNoticeAfterTokens` | off | Also mark the child `active_long_running` once it has used this many tokens in total. |
+| `failedToolAttemptsBeforeAttention` | `3` | Mark the child `needs_attention` after this many failed file-changing tool calls in a row, such as `edit`, `write`, or a bash command that writes files. A successful file-changing call, or more than five minutes between failures, starts the count again. |
+| `notifyOn` | both | Which marks are passed on to `notifyChannels`: `active_long_running`, `needs_attention`. A mark left out still shows in status but sends nothing; without `active_long_running`, the 30-minute check-in is not sent either. `[]` sends none. |
+| `notifyChannels` | `event`, `async`, `intercom` | Where passed-on marks go. `event` posts the parent notices described below. `intercom` also sends `needs_attention` marks to the supervisor when the [intercom bridge](#intercombridge) is active. `async` does nothing on its own: with only `async`, a background run still writes the event to its `events.jsonl`, but no notice is sent. `[]` sends nothing. |
+
+A child is marked `active_long_running` at most once, by whichever of the time, turn, or token thresholds is reached first.
+
+Only a background run, including a child of a background workflow, posts notices in the parent session, and only for two things: a `needs_attention` mark and the 30-minute check-in. Each notice wakes the parent. An `active_long_running` mark posts nothing. A foreground run posts no notices: its marks show in its live progress and status.
+
+When `needsAttentionAfterMs` is not set anywhere, the 60-second default is multiplied by the child's thinking level: ×2 at `medium`, ×5 at `high`, and ×10 at `xhigh` or `max`, so an `xhigh` child gets 10 minutes. Other levels keep 60 seconds. Setting `needsAttentionAfterMs`, in this file or on a call, turns this scaling off: the value you set applies at every thinking level.
+
+A call's `options.control` (see [tool-reference.md](tool-reference.md#execution-parameters)) overrides these values one field at a time; fields it leaves out come from this file, then from the defaults above. A workflow's top-level `control` applies to every `runs.run` and `runs.all` child, and a child's own `control` overrides it one field at a time. In this file, a number that is not a positive integer is ignored and the default applies. `disabledFeatures: ["control-overrides"]` removes the per-call option, and this file still applies.
+
+There is no `control` field in agent frontmatter or `subagents.agentOverrides`. To use different values for one agent's runs, pass `control` on the calls that launch that agent, or launch them from a workflow whose top-level `control` sets the values.
 
 ## `globalConcurrencyLimit`
 

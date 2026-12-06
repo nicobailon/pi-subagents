@@ -263,12 +263,12 @@ describe("runSync error handling", { skip: !piAvailable ? "pi packages not avail
 			],
 		});
 		const agents = makeAgentConfigs(["slow"]);
-		const controlEvents: Array<{ type?: string; reason?: string; currentTool?: string; message?: string }> = [];
+		const controlEvents: Array<{ type?: string; reason?: string; currentTool?: string; currentToolArgs?: string; message?: string }> = [];
 
 		const result = await runSync(tempDir, agents, "slow", "Wait", {
 			runId: "foreground-overlap-attention",
 			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 100, notifyOn: ["needs_attention"] },
-			onControlEvent: (event: { type?: string; reason?: string; currentTool?: string; message?: string }) => controlEvents.push(event),
+			onControlEvent: (event: { type?: string; reason?: string; currentTool?: string; currentToolArgs?: string; message?: string }) => controlEvents.push(event),
 		});
 
 		const attention = controlEvents.find((event) => event.reason === "tool_open_threshold");
@@ -276,6 +276,7 @@ describe("runSync error handling", { skip: !piAvailable ? "pi packages not avail
 		assert.equal(attention?.type, "needs_attention");
 		assert.equal(attention?.currentTool, "bash");
 		assert.match(attention?.message ?? "", /tool 'bash' open/);
+		assert.equal(attention?.currentToolArgs, "sleep 2");
 	});
 
 	it("still emits open-tool attention when the child's command state cannot be read", async () => {

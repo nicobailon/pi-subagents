@@ -1189,9 +1189,9 @@ setTimeout(() => process.exit(90), 15000).unref();
 
 	it("notifies once for each distinct long-open background command", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ steps: [
-			{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-first", toolName: "bash", args: { command: "sleep 2" } }] },
+			{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-first", toolName: "bash", args: { command: "make test" } }] },
 			{ delay: 2200, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-first", toolName: "bash" }, events.toolResult("bash", "done")] },
-			{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-second", toolName: "bash", args: { command: "sleep 2" } }] },
+			{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-second", toolName: "bash", args: { command: "gh run watch 42" } }] },
 			{ delay: 2200, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-second", toolName: "bash" }, events.toolResult("bash", "done"), events.assistantMessage("Done")] },
 		] });
 		const id = `async-sequential-attention-${Date.now().toString(36)}`;
@@ -1207,6 +1207,8 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const rows = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 		const attention = rows.filter((row) => row.type === "subagent.control" && row.event?.reason === "tool_open_threshold");
 		assert.deepEqual(attention.map((row) => row.event.toolCallId), ["bash-first", "bash-second"]);
+		// Each notice names the command its call is running.
+		assert.deepEqual(attention.map((row) => row.noticeText.match(/^Running: (.*)$/m)?.[1]), ["make test", "gh run watch 42"]);
 		// The mock child has no native command controller, so the notice must not offer command controls.
 		for (const row of attention) assert.doesNotMatch(row.noticeText, /"action":"command\.(status|yield|cancel)"/);
 	});

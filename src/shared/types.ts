@@ -393,6 +393,8 @@ export interface ControlEvent {
 	hasCommandController?: boolean;
 	currentToolDurationMs?: number;
 	currentPath?: string;
+	/** Bounded, display-safe preview of the open tool call's arguments; the bash open-tool notice shows it as the running command. */
+	currentToolArgs?: string;
 	elapsedMs?: number;
 	recentFailureSummary?: string;
 	workflowKey?: string;

@@ -61,10 +61,23 @@ export default function (pi: ExtensionAPI) {
 						if (references.length !== (model.id === "arm-a" ? 2 : 1)) throw new Error(`Missing result references for ${model.id}: ${waits.map(textOf).join("\n")}`);
 						output.content = references.map((reference, index) => call("read", { path: reference }, index));
 					} else {
+						// A wait reply names each run's completion archive, which lists saved child output by path
+						// rather than inline; read those paths before judging the findings, as a model would.
+						const readPaths = new Set(reads.map((message) => callArgs.get(message.toolCallId)?.path));
+						const archivedPaths = reads.flatMap((message) => {
+							try {
+								const archive = JSON.parse(textOf(message)) as { entries?: Array<{ path?: unknown }> };
+								return (archive.entries ?? []).flatMap((entry) => typeof entry.path === "string" ? [entry.path] : []);
+							} catch {
+								return [];
+							}
+						});
+						const unread = [...new Set(archivedPaths)].filter((file) => !readPaths.has(file));
 						const evidence = reads.map(textOf).join("\n");
 						const expected = model.id === "reviewer" ? ["CONSUMED_arm-a: PERSONA_EVIDENCE", "CONSUMED_arm-b: PERSONA_EVIDENCE"] : ["PERSONA_EVIDENCE"];
-						if (!expected.every((value) => evidence.includes(value))) throw new Error(`Missing consumed findings for ${model.id}: ${evidence.slice(0, 4000)}`);
-						output.content = [{ type: "text", text: `CONSUMED_${model.id}: PERSONA_EVIDENCE` }];
+						if (unread.length) output.content = unread.map((file, index) => call("read", { path: file }, index));
+						else if (!expected.every((value) => evidence.includes(value))) throw new Error(`Missing consumed findings for ${model.id}: ${evidence.slice(0, 4000)}`);
+						else output.content = [{ type: "text", text: `CONSUMED_${model.id}: PERSONA_EVIDENCE` }];
 					}
 					output.stopReason = output.content.some((part) => part.type === "toolCall") ? "toolUse" : "stop";
 					fs.appendFileSync(process.env.PI_SUBAGENTS_NATIVE_WAIT_AUDIT!, JSON.stringify({ model: model.id, content: output.content }) + "\n");
