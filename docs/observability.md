@@ -59,8 +59,14 @@ To inspect one background child in text, use `subagent({ action: "status", id: "
 In Pi fullscreen mode with mouse dispatch, left-click
 anywhere on the async widget's header row to fold it into a live one-line status
 summary. Click again to restore the usual layout. No knowledge of extension commands
-or keyboard shortcuts is needed. The summary counts the widget's tracked runs,
-including workflow parents and children, rather than unique agents.
+or keyboard shortcuts is needed. The summary reports what the unfolded header
+reports: the running agents (a workflow contributes its active tasks, and a child run
+stays part of its parent), then queued, failed, stopped, paused and done runs. Failed,
+stopped, paused, partial and rejected runs are counted once each: a workflow with child
+runs counts through its children, so a workflow that failed because its child failed is
+one failure, and the workflow counts itself only when no child shares its state. These
+counts stay visible while other runs are still active, so folding the card or a
+workflow row above them cannot hide a failure.
 
 Folding stays in effect across progress updates and does not change Pi's global
 expand setting, run execution, or completion notifications. Set
@@ -279,7 +285,7 @@ The `subagent:process-terminal` event and RPC `ping.capabilities.processTerminal
 
 ### Child session events
 
-Both launch paths subscribe to the child session's event stream directly; there is no stdout protocol. The `events.jsonl` artifact mirrors those events with `message_update` dropped, and the transcript records them with `message_update` projected the same way pi's JSON mode prints it. `agent_end.willRetry` defers completion until the child settles, and `agent_settled` is the terminal watermark; a child whose run does not settle shortly after its terminal event is aborted and finished without it.
+Both launch paths subscribe to the child session's event stream directly; there is no stdout protocol. The `events.jsonl` artifact mirrors those events with `message_update` dropped and each `tool_execution_update` kept without its streamed `partialResult`, and the transcript records them with `message_update` projected the same way pi's JSON mode prints it. `agent_end.willRetry` defers completion until the child settles, and `agent_settled` is the terminal watermark; a child whose run does not settle shortly after its terminal event is aborted and finished without it.
 
 ### Completion notification diagnostics
 
@@ -355,6 +361,6 @@ Intercom delivery events:
 - `subagent:control-intercom`
 - `subagent:result-intercom`
 
-`src/extension/index.ts` registers the notification handler that consumes `subagent:async-complete`. Control/attention events are surfaced as visible parent notices and persisted for async runs. Native supervisor requests are delivered only to the exact parent session that spawned the child.
+`src/extension/index.ts` registers the notification handler that consumes `subagent:async-complete`. A background run's `needs_attention` events and its 30-minute check-in are posted as parent notices; other control events show only in status views (see [`control`](configuration.md#control)). Control events are persisted for async runs. Native supervisor requests are delivered only to the exact parent session that spawned the child.
 
 `pi.events` is in-process only. It does not reach separate Pi processes or child subagents; use the file lifecycle artifacts or `pi-intercom` for cross-process coordination.

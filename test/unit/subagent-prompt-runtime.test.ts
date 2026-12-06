@@ -197,8 +197,10 @@ it("a child's subagent wait discovers nested personas and agent_end drains the s
 		assert.deepEqual(held, [true, false]);
 		const terminal = await wait.execute("collect", { action: "wait", id: runId }, undefined, undefined, ctx);
 		assert.equal(terminal.details.completions?.[0]?.runId, runId);
-		assert.ok(terminal.content.some((part: { text?: string }) => part.text?.includes(resultPath)), "model receives a readable result reference, not details alone");
-		assert.equal(JSON.parse(fs.readFileSync(resultPath, "utf8")).results[0].output, "PERSONA_EVIDENCE");
+		const reference = terminal.content.map((part: { text?: string }) => part.text?.match(/Result \[[^\]]+\]: (.+)$/m)?.[1]).find(Boolean);
+		assert.ok(reference && fs.existsSync(reference), "model receives a readable result reference, not details alone");
+		assert.notEqual(reference, resultPath, "the reference is the lasting archive, not the hand-off file the watcher deletes");
+		assert.match(fs.readFileSync(reference, "utf8"), /PERSONA_EVIDENCE/);
 	} finally {
 		fs.rmSync(asyncRoot, { recursive: true, force: true });
 		fs.rmSync(path.dirname(resultPath), { recursive: true, force: true });
