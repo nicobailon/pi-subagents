@@ -513,7 +513,14 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 				if (text) writeOutputText(text);
 				if (event.message.role === "user" && text) {
 					const matched = takeMatchingAcceptedSteer(acceptedSteers, text);
-					if (matched) {
+					// Pi drains a queued steer into the transcript after an abort, then stops without a turn that could act on it (#3408).
+					if (matched && (timedOut || stopped)) {
+						input.onSteerOutcome?.(matched.request, {
+							state: "failed",
+							failureKind: "unconsumed",
+							message: `child ${timedOut ? "timed out" : "was stopped"} before acting on ${matched.request.mode === "follow_up" ? "follow-up" : "steering"}`,
+						});
+					} else if (matched) {
 						input.onSteerOutcome?.(matched.request, {
 							state: "delivered",
 							deliveryStatus: "delivered",
