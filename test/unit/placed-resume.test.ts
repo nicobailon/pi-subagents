@@ -9,6 +9,7 @@ import { buildRunnerChildLaunch } from "../../src/runs/background/runner-child-l
 import { closePlacedRunPanes, openPlacedRunPanes, paneConfirmedGone, type PlacedRunPaneRecord } from "../../src/runs/shared/placed-run-panes.ts";
 import { revivedChildLabel } from "../../src/runs/foreground/subagent-executor.ts";
 import type { PlacementPaneHost, PlacementSockets } from "../../src/runs/shared/placement-host.ts";
+import { localMachineAccess } from "../../src/runs/shared/local-machine-access.ts";
 
 const runtime = { runId: "run", agent: "worker", childIndex: 0, fanoutChild: false, depth: 1, maxDepth: 1, inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false, fast: false };
 const rexLocal = { provider: "rex" as const, id: "local" as const, session: "session:s1", cwd: "/repo" };
@@ -166,3 +167,64 @@ describe("confirming a pane is gone after a failed close", () => {
 	});
 });
 
+describe("closing a recorded pane reconnects the way its owner did", { skip: process.platform === "win32" ? "Rex placement is POSIX-only" : undefined }, () => {
+	/** Logs every call; `block close` marks the block gone, so a later `block inspect` exits 3. */
+	const FAKE_REX = `#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_REX_DIR/calls"
+while [ $# -gt 0 ]; do case "$1" in --autostart=*) shift;; -S) shift 2;; *) break;; esac; done
+case "$1 $2" in
+  "session inspect") printf '{"session_id":"%s"}\\n' "$3"; exit 0;;
+  "block inspect") [ -f "$FAKE_REX_DIR/closed-$5" ] && exit 3; exit 0;;
+  "block close") : > "$FAKE_REX_DIR/closed-$5"; exit 0;;
+esac
+exit 1
+`;
+	const setup = () => {
+		const dir = tempDir();
+		fs.writeFileSync(path.join(dir, "rex"), FAKE_REX, { mode: 0o755 });
+		const journalDir = path.join(dir, "journal");
+		fs.mkdirSync(journalDir);
+		return { dir, journalDir, calls: () => { try { return fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n"); } catch { return []; } } };
+	};
+	const record = (journalDir: string, machine: object, session: string | null, paneId: string) => fs.writeFileSync(path.join(journalDir, "r_1.json"), JSON.stringify({ version: 1, identity: { runId: "r_1", machineId: "gpu", target: "gpu.example", session, workspaceId: session ?? "none", tabId: "window:w1", paneId, terminalId: paneId, agentName: "pi-r", nativeSessionId: "native", cwd: "/repo", runtimeDir: "/tmp/rt" }, machine, sourceRunId: "run-a", state: "ready", updatedAt: 1 }));
+	// The SSH transport to the Rex machine runs here instead, finding the fake rex through REX_BIN_DIR, as in rex-ssh-machine.test.ts.
+	const sshAccess = (dir: string) => localMachineAccess({ env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, REX_BIN_DIR: dir, FAKE_REX_DIR: dir } });
+
+	it("Rex SSH: closes the pane in the Rex session recorded at launch", async () => {
+		const { dir, journalDir, calls } = setup();
+		try {
+			record(journalDir, rexSsh, "session:remote-1", "block:r1");
+			const result = await closePlacedRunPanes({ sourceRunId: "run-a" }, { journalDir, sshAccess: sshAccess(dir) });
+			assert.deepEqual(result, { closed: 1, failures: [] });
+			assert.ok(calls().includes("--autostart=false session inspect session:remote-1 --json"), calls().join("\n"));
+			assert.ok(calls().includes("--autostart=false block close -s session:remote-1 block:r1"), calls().join("\n"));
+			assert.equal(JSON.parse(fs.readFileSync(path.join(journalDir, "r_1.json"), "utf8")).state, "closed");
+		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+	});
+
+	it("Rex SSH: a record without a session still fails closed and leaves the pane open", async () => {
+		const { dir, journalDir, calls } = setup();
+		try {
+			record(journalDir, rexSsh, null, "block:r1");
+			const result = await closePlacedRunPanes({ sourceRunId: "run-a" }, { journalDir, sshAccess: sshAccess(dir) });
+			assert.equal(result.closed, 0);
+			assert.match(result.failures[0] ?? "", /Rex machine 'gpu' has no recorded session; a placed run never picks one by label after launch\./u);
+			assert.deepEqual(calls().filter((call) => call.includes("block close") || call.includes(" ls")), [], "no session is picked by label");
+			assert.equal(openPlacedRunPanes({ sourceRunId: "run-a" }, journalDir).length, 1);
+		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+	});
+
+	it("Rex on this machine: the machine reference carries the session", async () => {
+		const { dir, journalDir, calls } = setup();
+		const previous = { REX_BIN_DIR: process.env.REX_BIN_DIR, FAKE_REX_DIR: process.env.FAKE_REX_DIR };
+		Object.assign(process.env, { REX_BIN_DIR: dir, FAKE_REX_DIR: dir });
+		try {
+			record(journalDir, rexLocal, rexLocal.session, "block:l1");
+			assert.deepEqual(await closePlacedRunPanes({ sourceRunId: "run-a" }, { journalDir }), { closed: 1, failures: [] });
+			assert.ok(calls().includes("--autostart=false block close -s session:s1 block:l1"), calls().join("\n"));
+		} finally {
+			for (const [name, value] of Object.entries(previous)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});

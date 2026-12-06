@@ -72,14 +72,32 @@ describe("resuming a pane-placed child", { skip: !available ? "pi packages not a
 	};
 
 	/** The journal record a revival's pane writes (PlacedRunOwner.journal): its own run id, on the source's transcript. */
-	const recordPane = (runId: string, paneId: string, sessionFile: string) => {
+	const recordPane = (runId: string, paneId: string, sessionFile: string, onMachine?: { machine: object; session: string }) => {
 		const journalDir = placedRunJournalDir();
 		fs.mkdirSync(journalDir, { recursive: true });
 		const file = path.join(journalDir, `${runId}_pane.json`);
 		journalFiles.push(file);
-		fs.writeFileSync(file, JSON.stringify({ version: 1, identity: { runId: `${runId}_pane`, machineId: "local", target: "local", session: REX_SESSION, workspaceId: REX_SESSION, tabId: "window:w1", paneId, terminalId: paneId, agentName: `pi-${runId}`, nativeSessionId: "native", cwd: tempDir, runtimeDir: "/tmp/rt" }, machine: { provider: "rex", id: "local", session: REX_SESSION, cwd: tempDir }, sourceRunId: runId, sessionFile, state: "ready", updatedAt: 1 }));
+		const session = onMachine?.session ?? REX_SESSION;
+		fs.writeFileSync(file, JSON.stringify({ version: 1, identity: { runId: `${runId}_pane`, machineId: "local", target: "local", session, workspaceId: session, tabId: "window:w1", paneId, terminalId: paneId, agentName: `pi-${runId}`, nativeSessionId: "native", cwd: tempDir, runtimeDir: "/tmp/rt" }, machine: onMachine?.machine ?? { provider: "rex", id: "local", session: REX_SESSION, cwd: tempDir }, sourceRunId: runId, sessionFile, state: "ready", updatedAt: 1 }));
 		return file;
 	};
+
+	it("dismiss and resume reconnect to a Rex SSH child's pane with the session recorded at launch", { timeout: 30_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const { sourceId, sessionFile, ctx } = await launchSource("rex-ssh");
+		// The target has characters ssh rejects before any network use, so the reconnect gets past the session and
+		// stops at the SSH step; without the recorded session it stopped before that, at "has no recorded session".
+		const machine = { provider: "rex", id: "gpu", target: "no such host!", cwd: "/repo" };
+		recordPane(sourceId, "block:r1", sessionFile, { machine, session: "session:remote-1" });
+		const executor = makeAsyncExecutor([makeAgent("worker")]);
+		const dismissed = await executor.execute("rex-ssh-dismiss", { action: "dismiss", id: sourceId }, new AbortController().signal, undefined, ctx);
+		const resumed = await executor.execute("rex-ssh-resume", { action: "resume", id: sourceId, message: "Again", acceptance: false }, new AbortController().signal, undefined, ctx);
+		for (const [caller, result] of [["dismiss", dismissed], ["resume", resumed]] as const) {
+			assert.equal(result.isError, true, caller);
+			const text = result.content[0]?.text ?? "";
+			assert.doesNotMatch(text, /has no recorded session/u, `${caller}: ${text}`);
+			assert.match(text, /pane block:r1: (The Rex CLI was not found on gpu|Could not look for the Rex CLI on gpu)/u, `${caller}: ${text}`);
+		}
+	});
 
 	it("refuses to resume while a revival holds the transcript, and leaves that revival's pane open", { timeout: 30_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const { sourceId, sessionFile, ctx } = await launchSource("lease-held");

@@ -3,7 +3,7 @@ import * as path from "node:path";
 import type { PlacementMachineReference } from "../../shared/types.ts";
 import type { HerdrRunIdentity } from "./herdr-placed-run.ts";
 import { placedRunJournalDir } from "./placed-run-owner.ts";
-import type { PlacementPaneHost, PlacementSockets } from "./placement-host.ts";
+import type { PlacementMachineAccess, PlacementPaneHost, PlacementSockets } from "./placement-host.ts";
 
 /** A pane a placed run recorded (PlacedRunOwner.journal). */
 export interface PlacedRunPaneRecord {
@@ -58,8 +58,14 @@ export function openPlacedRunPanes(match: PlacedRunPaneMatch, journalDir = place
 
 type Host = PlacementPaneHost<PlacementSockets>;
 
-async function hostFor(machine: PlacementMachineReference): Promise<Host | undefined> {
-	if (machine.provider === "rex") return (await import("./rex-pane-host.ts")).rexPaneHost as unknown as Host;
+/**
+ * The pane host that reconnects to a recorded pane the way its owner connected. Herdr and Herdr Core need only the
+ * machine reference the record holds; a Rex SSH machine also needs the Rex session recorded at launch (identity.session).
+ * `sshAccess` replaces the SSH transport to a Rex machine, as RexPlacedRunOwner.create's option does.
+ */
+async function hostFor(record: PlacedRunPaneRecord, options: { sshAccess?: PlacementMachineAccess } = {}): Promise<Host | undefined> {
+	const { machine } = record;
+	if (machine.provider === "rex") return (await import("./rex-pane-host.ts")).recordedRexPaneHost(record.identity.session, options) as unknown as Host;
 	if (machine.provider === "herdr") return (await import("./herdr-pane-host.ts")).herdrPaneHost as unknown as Host;
 	if (machine.provider === "herdr-core") return (await import("./herdr-core-host.ts")).herdrCoreHost as unknown as Host;
 	return undefined;
@@ -89,11 +95,11 @@ export async function paneConfirmedGone(host: Host, connection: PlacementSockets
  * A pane the user already closed counts as closed. Each closed pane is marked closed in its journal record.
  * Throws when the journal cannot be read.
  */
-export async function closePlacedRunPanes(match: PlacedRunPaneMatch, deps: { journalDir?: string; hostFor?: (machine: PlacementMachineReference) => Promise<Host | undefined>; confirmGone?: typeof paneConfirmedGone } = {}): Promise<{ closed: number; failures: string[] }> {
+export async function closePlacedRunPanes(match: PlacedRunPaneMatch, deps: { journalDir?: string; hostFor?: (record: PlacedRunPaneRecord) => Promise<Host | undefined>; sshAccess?: PlacementMachineAccess; confirmGone?: typeof paneConfirmedGone } = {}): Promise<{ closed: number; failures: string[] }> {
 	const failures: string[] = []; let closed = 0;
 	for (const record of openPlacedRunPanes(match, deps.journalDir)) {
 		try {
-			const host = await (deps.hostFor ?? hostFor)(record.machine);
+			const host = await (deps.hostFor ? deps.hostFor(record) : hostFor(record, deps.sshAccess ? { sshAccess: deps.sshAccess } : {}));
 			if (!host) throw new Error(`no pane host for machine provider '${record.machine.provider}'`);
 			const connection = await host.connect(record.machine);
 			try {
