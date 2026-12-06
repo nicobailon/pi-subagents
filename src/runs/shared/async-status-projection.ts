@@ -604,6 +604,27 @@ function projectWorkflowGraphRow(node: WorkflowGraphSnapshot["nodes"][number], p
 	};
 }
 
+/**
+ * Child run id -> the workflow run whose `workflowChildren` lists it. A reload stops a workflow run and
+ * continues it as a new one, while the child keeps the stopped run's id, so the run that lists a child is
+ * the authority for the card it belongs under.
+ */
+export function workflowChildOwners(jobs: Iterable<AsyncJobState>): Map<string, string> {
+	const owners = new Map<string, string>();
+	for (const job of jobs) {
+		if (job.mode !== "workflow") continue;
+		for (const child of job.workflowChildren?.children ?? []) {
+			if (typeof child.runId === "string" && child.runId) owners.set(child.runId, job.asyncId);
+		}
+	}
+	return owners;
+}
+
+/** The workflow run a delegated run belongs to: the run that lists it, else the id it was launched under. */
+export function workflowOwnerRunId(runId: string, parentWorkflowRunId: string | undefined, owners: ReadonlyMap<string, string>): string | undefined {
+	return owners.get(runId) ?? parentWorkflowRunId;
+}
+
 /** Project authoritative workflow facts into compact rows, annotated by preflight hints. */
 export function projectAsyncWorkflowRows(
 	steps: readonly AsyncJobStep[] | undefined,
