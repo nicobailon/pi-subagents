@@ -1851,8 +1851,23 @@ export interface HerdrCoreLocalMachineReference {
 	cwd: string;
 }
 
+/** A remote Herdr Core machine (`hc machine ls`), reached through this Pi's own core with `terminal.run { on }`. `id` is the hc machine id and `on` its name, which prefixes every terminal address there (`<on>/tN`). `target` is the machine's ssh target, used for the bridge runtime directory and socket forward; `host` is the hostname hc reported for it. `socket` and `parentTerminal` are this Pi's own core socket and terminal. `cwd` is the directory on that machine; `piBinary` is the Pi executable there (from user settings, or found at launch). */
+export interface HerdrCoreRemoteMachineReference {
+	provider: "herdr-core";
+	id: string;
+	on: string;
+	target: string;
+	host?: string;
+	socket: string;
+	parentTerminal: string;
+	cwd: string;
+	piBinary?: string;
+}
+
+export type HerdrCoreMachineReference = HerdrCoreLocalMachineReference | HerdrCoreRemoteMachineReference;
+
 /** Where a placed native Pi child runs. A reference without `target` is on this machine. */
-export type PlacementMachineReference = HerdrMachineReference | HerdrLocalMachineReference | HerdrCoreLocalMachineReference | RexMachineReference;
+export type PlacementMachineReference = HerdrMachineReference | HerdrLocalMachineReference | HerdrCoreMachineReference | RexMachineReference;
 
 export interface ExternalCliMachineStatus extends HerdrMachineReference {
 	remoteGit?: HerdrRemoteGitStatus;
