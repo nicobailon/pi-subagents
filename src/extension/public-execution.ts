@@ -58,7 +58,6 @@ export type PublicSubagentExecutionNormalization<T> =
 	| { ok: false; error: string; mode: PublicSubagentExecutionMode };
 
 const RAW_SCRIPT_FORMS = "workflow: true or a workflow script path";
-const REMOVED_WORKFLOW_SCRIPT = `workflowScript was removed; pass the script source as ${toolCall("subagent_workflow", { script: FILL_IN })}, write it in one \`\`\`js workflow block in this reply and call ${toolCall("subagent_workflow")}, or pass a script file as ${toolCall("subagent_workflow", { file: "./path/to/script.js" })}.`;
 const REMOVED_WORKFLOW_SCRIPT_PATH = `workflowScriptPath was removed; pass the script file as ${toolCall("subagent_workflow", { file: "./path/to/script.js" })}.`;
 
 /** A workflow value containing "/" or "\" is a script path; named workflow resource names contain neither. */
@@ -68,16 +67,6 @@ export function isWorkflowScriptPath(workflow: string): boolean {
 
 export function isWorkflowScriptText(workflow: string): boolean {
 	return /[\r\n]/.test(workflow.trim());
-}
-
-/**
- * Model tool calls supply script text through workflow: true (the reply block), a script path, or options.script,
- * which flattenSubagentToolOptions lowers to workflowScript, the internal carrier for every other launch path too.
- */
-export function removedModelWorkflowFieldError(params: object): string | undefined {
-	if (Object.hasOwn(params, "workflowScript")) return REMOVED_WORKFLOW_SCRIPT;
-	if (Object.hasOwn(params, "workflowScriptPath")) return REMOVED_WORKFLOW_SCRIPT_PATH;
-	return undefined;
 }
 
 export function validateWorkflowCapacityOverrides(params: PublicSubagentExecutionParams): string | undefined {

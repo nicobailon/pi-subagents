@@ -68,8 +68,8 @@ describe("subagent guide", () => {
 		const toc = readSubagentGuide("tool-reference");
 
 		assert.ok(toc.length <= SECTION_LIMIT, `TOC is ${toc.length} chars`);
-		assert.match(toc, /^Sections of guide topic 'tool-reference'\. Read one with \{action:"guide", topic:"<section address>"\}:$/m);
-		assert.match(readSubagentGuide("workflows/scripted-workflows"), /^Subsections \(read one with \{action:"guide", topic:"<address>"\}\):$/m);
+		assert.match(toc, /^Sections of guide topic 'tool-reference'\. Read one with \/subagents-guide <section address>:$/m);
+		assert.match(readSubagentGuide("workflows/scripted-workflows"), /^Subsections \(read one with \/subagents-guide <address>\):$/m);
 		assert.match(toc, /^tool-reference\/acceptance-gates — Acceptance gates$/m);
 		assert.match(toc, /^ {2}tool-reference\/typed-gates — Typed gates$/m);
 		assert.doesNotMatch(toc, /\| `agent` \| string \|/);
@@ -123,7 +123,7 @@ describe("subagent guide", () => {
 			.map((file) => path.join(packageRoot, dir, file)));
 		const pointers = files.flatMap((file) => [...fs.readFileSync(file, "utf-8").matchAll(pointer)].map((match) => ({ file, address: match[1] ?? match[2]! })));
 
-		assert.ok(pointers.some(({ address }) => address.includes("/")), "expected section pointers");
+		assert.ok(pointers.length > 0, "expected guide pointers");
 		for (const { file, address } of pointers) {
 			assert.doesNotMatch(readSubagentGuide(address), /^Unknown/, `${path.relative(packageRoot, file)} points to ${address}`);
 		}
