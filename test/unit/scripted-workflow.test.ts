@@ -3236,7 +3236,7 @@ describe("scripted workflow runtime", () => {
 			}),
 			(error: unknown) => error instanceof WorkflowScriptError
 				&& error.message.includes("'first', 'second'")
-				&& error.partial.children.length === 0,
+				&& error.partial.children.map((child) => `${child.key}:${child.stopped}`).join() === "first:true,second:true",
 		);
 	});
 

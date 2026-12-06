@@ -18,7 +18,7 @@ function detailRows(lines: string[]): string[] {
 }
 
 // Each mount resets the layout session that widgets share, so finish one widget before mounting the next.
-function mountWidget(layout: AsyncWidgetLayout, initiallyCollapsed = false, shownJobs: AsyncJobState[] = jobs) {
+function mountWidget(layout: AsyncWidgetLayout, initiallyCollapsed = false, shown: AsyncJobState[] = jobs) {
 	let widget: Widget | undefined;
 	let expanded = false;
 	const ctx = {
@@ -31,7 +31,7 @@ function mountWidget(layout: AsyncWidgetLayout, initiallyCollapsed = false, show
 	// SAFETY: the TUI path only reads hasUI, mode, and the supplied widget/expansion methods.
 	const tuiContext = ctx as never;
 	renderWidget(tuiContext, []);
-	renderWidget(tuiContext, shownJobs, initiallyCollapsed, layout);
+	renderWidget(tuiContext, shown, initiallyCollapsed, layout);
 	return {
 		lines: () => widget!.render(120).map((line) => line.trimEnd()),
 		click: () => assert.deepEqual(widget!.handleMouse(click), { handled: true }),
@@ -161,6 +161,29 @@ describe("async widget layout", () => {
 			assert.match(header, /^ \S Async agents · 2 agents running, 1 queued$/);
 			assert.match(fold, /^ \S subagents \(2 agents running \d+s, 1 queued\)$/);
 		});
+	});
+
+	it("keeps a running child under the workflow run that resumed its stopped parent", () => {
+		const reloaded: AsyncJobState[] = [
+			{
+				asyncId: "workflow-after-reload", asyncDir: "/tmp/workflow-after-reload", status: "running", mode: "workflow",
+				startedAt: 2_000 - 40_000, updatedAt: 2_000,
+				workflow: { reusedFrom: "workflow-before-reload" },
+				workflowChildren: {
+					version: 1, parentToolCallId: "call-1", workflowRunId: "workflow-after-reload", inventoryComplete: false, workflowState: "running",
+					children: [{ childId: "review", runId: "child-review", agent: "reviewer" }],
+				},
+				steps: [{ agent: "reviewer", workflowKey: "review", runId: "child-review", status: "running", description: "R446 review" }],
+			},
+			{
+				asyncId: "child-review", asyncDir: "/tmp/child-review", status: "running", mode: "single",
+				parentWorkflowRunId: "workflow-before-reload", workflowKey: "review", startedAt: 2_000 - 175_000, updatedAt: 2_000,
+				agents: ["reviewer"], description: "R446 review", turnCount: 24, toolCount: 32,
+			},
+		];
+		const lines = mountWidget("adaptive", false, reloaded).lines();
+		assert.ok(lines.some((line) => /^ {3}└─ review .*reviewer/.test(line)), `the child is a row under one card:\n${lines.join("\n")}`);
+		assert.equal(lines.filter((line) => line.includes("32 tool uses")).length, 1, lines.join("\n"));
 	});
 
 	it("shows the detailed layout while Pi's expand key is on, in both layouts", () => {
