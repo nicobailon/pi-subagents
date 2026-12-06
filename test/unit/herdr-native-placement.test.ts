@@ -427,6 +427,18 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		} finally { socket?.destroy(); handlers.get("session_shutdown")?.(); old.mode === undefined ? delete process.env[HERDR_PI_MODE_ENV] : process.env[HERDR_PI_MODE_ENV] = old.mode; old.run === undefined ? delete process.env[HERDR_PI_RUN_ENV] : process.env[HERDR_PI_RUN_ENV] = old.run; old.dir === undefined ? delete process.env[HERDR_PI_RUNTIME_DIR_ENV] : process.env[HERDR_PI_RUNTIME_DIR_ENV] = old.dir; fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
+	it("sends a configure failure's reason to the parent instead of only closing the connection", { skip: process.platform === "win32" }, async () => {
+		// Short prefix: the bridge socket lives under this dir, and macOS caps Unix socket paths at 104 bytes.
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pcf-")); const old = { mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV] }; process.env[HERDR_PI_MODE_ENV] = "1"; process.env[HERDR_PI_RUN_ENV] = "run_cfgfail01"; process.env[HERDR_PI_RUNTIME_DIR_ENV] = dir; const handlers = new Map<string, Function>(); let bridge: BridgeChannel | undefined;
+		const pi = { registerTool() {}, registerCommand() {}, on(name: string, handler: Function) { handlers.set(name, handler); }, getActiveTools: () => ["read"], setActiveTools() {} };
+		try {
+			registerHerdrPiBridge(pi as never); handlers.get("session_start")?.({}, { sessionManager: { getSessionId: () => "native", getSessionFile: () => "/remote/session" }, model: { provider: "p", id: "m" }, isIdle: () => true, hasPendingMessages: () => false });
+			bridge = new BridgeChannel(path.join(dir, "bridge.sock"), "run_cfgfail01");
+			await assert.rejects(Promise.race([bridge.configure({ agent: "no-such-agent-xyz", toolCeiling: ["read"] }), bridge.failure]), /Remote Pi could not configure the child: .*no-such-agent-xyz/u);
+			await assert.rejects(bridge.failure, /could not configure the child/u);
+		} finally { bridge?.close(); handlers.get("session_shutdown")?.(); old.mode === undefined ? delete process.env[HERDR_PI_MODE_ENV] : process.env[HERDR_PI_MODE_ENV] = old.mode; old.run === undefined ? delete process.env[HERDR_PI_RUN_ENV] : process.env[HERDR_PI_RUN_ENV] = old.run; old.dir === undefined ? delete process.env[HERDR_PI_RUNTIME_DIR_ENV] : process.env[HERDR_PI_RUNTIME_DIR_ENV] = old.dir; fs.rmSync(dir, { recursive: true, force: true }); }
+	});
+
 	it("forwards a placed child's tool calls to the parent session, keeping oversized args under the frame cap", { skip: process.platform === "win32" }, async () => {
 		// Short prefix: the bridge socket lives under this dir, and macOS caps Unix socket paths at 104 bytes.
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pte-")); const old = { mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV] }; process.env[HERDR_PI_MODE_ENV] = "1"; process.env[HERDR_PI_RUN_ENV] = "run_toolevt01"; process.env[HERDR_PI_RUNTIME_DIR_ENV] = dir; const handlers = new Map<string, Function>(); let bridge: BridgeChannel | undefined; let session: HerdrPiSession | undefined;

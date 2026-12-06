@@ -192,12 +192,15 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 		for (const record of journal) socket.write(encodeHerdrPiFrame(record));
 		socket.on("data", (chunk: Buffer) => {
 			total += chunk.byteLength; if (total > HERDR_PI_MAX_FRAME_BYTES * 32) { socket.destroy(new Error("Bridge byte budget exceeded.")); return; }
+			// The configure request a failure answers: its message then reaches the parent instead of a lost connection.
+			let configuring: string | undefined;
 			try {
 				for (const frame of decoder.push(chunk)) {
 					if (frame.runId !== runId) throw new Error("Bridge run identity mismatch.");
 					if (frame.type === "supervisor-delivered" && typeof frame.requestId === "string") { const entry = supervisor.get(frame.requestId); if (!entry || entry.reason !== "progress_update") throw new Error("Unknown supervisor delivery acknowledgement."); supervisor.delete(frame.requestId); entry.resolve("delivered"); continue; }
 					if (frame.type === "configure") {
 						if (configured || typeof frame.requestId !== "string" || !frame.resources || typeof frame.resources !== "object") throw new Error("Invalid or duplicate bridge configuration.");
+						configuring = frame.requestId;
 						const resources = frame.resources as { agent?: unknown; skills?: unknown; toolCeiling?: unknown; reads?: unknown; acceptancePrompt?: unknown };
 						const invalidSkills = resources.skills !== undefined && (!Array.isArray(resources.skills) || resources.skills.some((name) => typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name)));
 						const invalidReads = resources.reads !== undefined && resources.reads !== false && (!Array.isArray(resources.reads) || resources.reads.some((name) => typeof name !== "string"));
@@ -211,6 +214,7 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 						if (resolved.tools.includes(WATCHDOG_DIFF_TOOL_NAME) && !pi.getAllTools().some((tool) => tool.name === WATCHDOG_DIFF_TOOL_NAME)) pi.registerTool(createWatchdogDiffTool(captureWatchdogDiffBaseline(process.cwd()), { workingTreeAtLaunch: true }));
 						pi.setActiveTools(resolved.tools); const acknowledged = context ? pi.getActiveTools() : []; const missing = resolved.tools.filter((tool) => !acknowledged.includes(tool)), extra = acknowledged.filter((tool) => !resolved.tools.includes(tool));
 						if (missing.length || extra.length) throw new Error(`Remote Pi did not apply the resolved active-tool set exactly (${[...(missing.length ? [`not available: ${missing.join(", ")}`] : []), ...(extra.length ? [`unexpected: ${extra.join(", ")}`] : [])].join("; ")}).`);
+						configuring = undefined;
 						configured = true; send({ type: "configured", requestId: frame.requestId, nativeSessionId, agent: resolved.agent, skills: resolved.skills, model: context?.model?.provider && context.model.id ? `${context.model.provider}/${context.model.id}` : undefined, thinkingLevel: pi.getThinkingLevel?.(), tools: acknowledged }); continue;
 					}
 					if (frame.type !== "prepare" || typeof frame.requestId !== "string" || pending.has(frame.requestId) || !configured) throw new Error("Invalid, duplicate, or unconfigured bridge request.");
@@ -221,7 +225,12 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 					pending.set(frame.requestId, { operation: operation as PendingRequest["operation"], ...(text !== undefined ? { text } : {}), ...(typeof frame.supervisorId === "string" ? { supervisorId: frame.supervisorId } : {}), ...(error !== undefined ? { error } : {}) });
 					send({ type: "prepared", requestId: frame.requestId, nativeSessionId });
 				}
-			} catch (error) { context?.ui?.notify(`pi-subagents bridge: ${(error as Error).message}`, "error"); socket.destroy(error as Error); }
+			} catch (error) {
+				context?.ui?.notify(`pi-subagents bridge: ${(error as Error).message}`, "error");
+				// end() flushes the frame before the socket closes; it is not journaled, so a reconnect does not replay it.
+				if (configuring !== undefined) socket.end(encodeHerdrPiFrame({ protocol: HERDR_PI_PROTOCOL, runId, type: "configure-failed", requestId: configuring, message: (error as Error).message.slice(0, 4096) }));
+				else socket.destroy(error as Error);
+			}
 		});
 		// Without a listener, a protocol error or peer reset is an uncaught exception that ends the child Pi.
 		socket.on("error", () => {});
