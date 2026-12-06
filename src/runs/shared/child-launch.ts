@@ -74,6 +74,8 @@ export interface BuildInProcessChildLaunchInput {
 	sessionEnabled: boolean;
 	sessionDir?: string;
 	sessionFile?: string;
+	/** `sessionFile` is this child's own saved session, restored by a resume or an abort-recovery retry, not a fork. */
+	restoresOwnSession?: boolean;
 	/** Model reference with the thinking suffix already applied. */
 	model?: string;
 	systemPromptMode?: "append" | "replace";
@@ -333,6 +335,7 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		...(input.projectTrusted !== undefined ? { projectTrusted: input.projectTrusted } : {}),
 		...(input.machine ? { remoteResources: { agent: input.childAgentName, ...(input.remoteSkillNames ? { skills: input.remoteSkillNames } : {}), ...(input.remoteReads !== undefined ? { reads: input.remoteReads } : {}), ...(toolPlan.explicitToolAllowlist ? { toolCeiling: [...toolPlan.effectiveToolAllowlist] } : toolPlan.capabilityCeiling?.allowedTools ? { toolCeiling: [...toolPlan.capabilityCeiling.allowedTools] } : {}), ...(input.acceptancePrompt ? { acceptancePrompt: input.acceptancePrompt } : {}) } } : {}),
 		storage: childStorage(input),
+		...(input.restoresOwnSession ? { restoresOwnSession: true } : {}),
 		...(input.parentSessionFile ? { parentSessionFile: input.parentSessionFile } : {}),
 		...(input.model ? { model: input.model } : {}),
 		...(toolPlan.explicitToolAllowlist ? { tools: toolPlan.effectiveToolAllowlist } : {}),

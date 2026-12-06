@@ -6,6 +6,9 @@ import type { HerdrRunIdentity, HerdrRunSnapshot } from "./herdr-placed-run.ts";
 import type { PlacementCommandOptions, PlacementLaunchRequest, PlacementMachineAccess, PlacementOwnedPane, PlacementPaneHost, PlacementSockets, PlacementStartOptions } from "./placement-host.ts";
 import { getAgentDir } from "../../shared/utils.ts";
 
+/** Where placed runs record their panes. */
+export function placedRunJournalDir(): string { return path.join(getAgentDir(), "pi-subagents", "herdr-run-journal"); }
+
 export interface PlacedBridgeManifest { socketPath: string; nativeSessionId: string; packageVersion: string; protocol: number }
 /** Prints `$1/manifest.json` when it is a regular file, never through a symlink. */
 export const PLACED_MANIFEST_READ_SCRIPT = 'p="$1/manifest.json"; test -f "$p" && test ! -L "$p" && cat "$p"';
@@ -49,7 +52,8 @@ export class PlacedRunOwner<C extends PlacementSockets, M extends PlacementMachi
 		const argv = [request.kind, ...request.args]; this.agentName = request.name; this.startedArgv = argv;
 		const { owned, terminalId } = await this.host.launch(this.connection, this.machine, this.runId, this.runtimeDir, request, async (pane) => { this.owned = pane; await onPane(pane); }, options); this.terminalId = terminalId; return { owned, terminalId, argv };
 	}
-	journal(identity: HerdrRunIdentity): void { this.identity = identity; this.#snapshot = { ...this.#snapshot, identity }; const journalDir = path.join(getAgentDir(), "pi-subagents", "herdr-run-journal"); fs.mkdirSync(journalDir, { recursive: true, mode: 0o700 }); fs.writeFileSync(path.join(journalDir, `${this.runId}.json`), JSON.stringify({ version: 1, identity, state: "ready", updatedAt: Date.now() }), { mode: 0o600, flag: "wx" }); }
+	/** Records the pane, the machine and the subagent run it belongs to, so a finished run's pane can be found and closed later (placed-run-panes.ts). */
+	journal(identity: HerdrRunIdentity, sourceRunId?: string, sessionFile?: string): void { this.identity = identity; this.#snapshot = { ...this.#snapshot, identity }; const journalDir = placedRunJournalDir(); fs.mkdirSync(journalDir, { recursive: true, mode: 0o700 }); fs.writeFileSync(path.join(journalDir, `${this.runId}.json`), JSON.stringify({ version: 1, identity, machine: this.machine, ...(sourceRunId ? { sourceRunId } : {}), ...(sessionFile ? { sessionFile } : {}), state: "ready", updatedAt: Date.now() }), { mode: 0o600, flag: "wx" }); }
 	get snapshot(): HerdrRunSnapshot { return this.#snapshot; }
 	runRemote(command: string, options: PlacementCommandOptions = {}) { return this.access.run(command, options); }
 	async replaceConnection(input: { connection: C; unsubscribe: () => void; paneId: string; state: HerdrRunSnapshot["state"] }): Promise<void> { const oldConnection = this.connection, oldUnsubscribe = this.#unsubscribe; this.connection = input.connection; this.#unsubscribe = input.unsubscribe; if (this.identity) this.identity = { ...this.identity, paneId: input.paneId }; this.#snapshot = { connection: "connected", state: input.state, identity: this.identity, revision: this.#snapshot.revision + 1 }; oldUnsubscribe(); await oldConnection.close(); }

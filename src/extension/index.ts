@@ -467,6 +467,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		widgetEnabled: asyncWidgetEnabled,
 		widgetCollapsed: asyncWidgetCollapsed,
 		widgetLayout: asyncWidgetLayout,
+		fleetCommand: slashCommandsEnabled,
 		onJobTerminal: (job) => {
 			holdOwedResult(job);
 			refreshResultDelivery();

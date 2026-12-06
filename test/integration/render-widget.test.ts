@@ -8,7 +8,7 @@ const { buildWidgetLines, clearLegacyResultAnimationTimer, compactTaskText, proj
 	clearLegacyResultAnimationTimer: (context: { state: { subagentResultAnimationTimer?: ReturnType<typeof setInterval> } }) => void;
 	compactTaskText: (task: string | undefined, label?: string) => string | undefined;
 	projectAsyncLane: (job: Record<string, unknown>, selectedStep?: Record<string, unknown>, sessionCwd?: string) => { label?: string; role: string; phase?: string; state: string; gate?: string; next?: string; output?: string; workspace?: string; workspaceIsSessionDir?: true; ref: string; chips: string[] } | undefined;
-	renderWidget: (ctx: Record<string, unknown>, jobs: Array<Record<string, unknown>>) => void;
+	renderWidget: (ctx: Record<string, unknown>, jobs: Array<Record<string, unknown>>, initiallyCollapsed?: boolean, layout?: string, fleetCommand?: boolean) => void;
 	widgetRenderKey: (job: Record<string, unknown>, expanded?: boolean) => string;
 };
 
@@ -1948,6 +1948,45 @@ describe("subagent async widget rendering", () => {
 			assert.doesNotMatch(text, /subagents \(1 agent running/);
 		});
 		resetWidgetLayout();
+	});
+
+	it("points the expanded card's cut-off line to /subagents-fleet only when that command exists", () => {
+		const agents = Array.from({ length: 12 }, (_, index) => `reviewer${index}`);
+		const job = {
+			asyncId: "run-expanded-cutoff",
+			asyncDir: "/tmp/run-expanded-cutoff",
+			status: "running",
+			mode: "parallel",
+			agents,
+			activeParallelGroup: true,
+			runningSteps: agents.length,
+			completedSteps: 0,
+			stepsTotal: agents.length,
+			steps: agents.map((agent, index) => ({ index, agent, status: "running", currentTool: "read" })),
+		};
+		const render = (fleetCommand: boolean | undefined, width: number): string[] => {
+			resetWidgetLayout();
+			return withStdoutSize(20, width, () => {
+				const ui = createUiContext();
+				ui.ctx.ui.getToolsExpanded = () => true;
+				renderWidget(ui.ctx as never, [job], false, "adaptive", fleetCommand);
+				return renderWidgetLines(ui.widgets.at(-1), width);
+			});
+		};
+		try {
+			const withFleet = render(true, 120);
+			assert.match(withFleet.at(-1) ?? "", /… \d+ live-detail lines hidden · see \/subagents-fleet/);
+			const withoutFleet = render(undefined, 120);
+			assert.match(withoutFleet.at(-1) ?? "", /… \d+ live-detail lines hidden/);
+			assert.doesNotMatch(withoutFleet.join("\n"), /subagents-fleet/);
+			for (const width of [40, 20]) {
+				const narrow = render(true, width);
+				assert.match(narrow.at(-1) ?? "", /… \d+ live-det/);
+				for (const line of narrow) assert.ok(visibleWidth(line) <= width, `line wider than ${width}: ${line}`);
+			}
+		} finally {
+			resetWidgetLayout();
+		}
 	});
 
 	it("updates component expansion state without reinstalling the widget", () => {
