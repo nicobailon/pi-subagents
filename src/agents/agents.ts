@@ -957,6 +957,34 @@ function getUserAgentSettingsPath(): string {
 	return path.join(getAgentDir(), "settings.json");
 }
 
+/** A package source's identity, ignoring the version or ref: `npm:<name>` or `git:<host>/<path>`. */
+export function packageSourceIdentity(source: string): string | undefined {
+	const trimmed = source.trim();
+	if (trimmed.startsWith("npm:")) {
+		const name = parseNpmPackageName(trimmed);
+		return name ? `npm:${name}` : undefined;
+	}
+	const git = trimmed.startsWith("git:") ? parseGitPackagePath(trimmed) : /^https?:\/\//i.test(trimmed) ? parseGitPackagePath(`git:${trimmed}`) : undefined;
+	return git ? `git:${git.host}/${git.repoPath}` : undefined;
+}
+
+/** The identities of the packages this machine's Pi loads: user settings plus the project's settings for `cwd`. */
+export function configuredPackageIdentities(cwd: string): Set<string> {
+	const files = [path.join(getAgentDir(), "settings.json"), getProjectAgentSettingsPath(cwd)];
+	const identities = new Set<string>();
+	for (const file of files) {
+		if (!file) continue;
+		const packages = (readSettingsFileStrict(file) as { packages?: unknown }).packages;
+		if (!Array.isArray(packages)) continue;
+		for (const entry of packages) {
+			const source = typeof entry === "string" ? entry : typeof entry === "object" && entry !== null && "source" in entry && typeof entry.source === "string" ? entry.source : undefined;
+			const identity = source ? packageSourceIdentity(source) : undefined;
+			if (identity) identities.add(identity);
+		}
+	}
+	return identities;
+}
+
 function getProjectAgentSettingsPath(cwd: string): string | null {
 	const projectRoot = findConfiguredProjectRoot(cwd);
 	return projectRoot ? path.join(getProjectConfigDir(projectRoot), "settings.json") : null;

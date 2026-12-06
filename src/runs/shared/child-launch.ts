@@ -205,7 +205,9 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		excludeTools: input.excludeTools,
 		allowNestedSubagents: input.allowNestedSubagents,
 		extensions: input.extensions,
-		subagentOnlyExtensions: input.subagentOnlyExtensions,
+		// A placed child runs the machine's own Pi, which resolves the same agent and loads its
+		// subagentOnlyExtensions from the machine's configured packages; nothing is transferred.
+		subagentOnlyExtensions: input.machine ? undefined : input.subagentOnlyExtensions,
 		requiredExtensions,
 		mcpDirectTools: input.mcpDirectTools,
 		builtinMcpTools: input.builtinMcpTools,

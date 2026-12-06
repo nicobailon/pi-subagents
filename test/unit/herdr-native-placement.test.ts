@@ -20,7 +20,7 @@ import { formatHerdrMachineRunnerUnsupported, resolveHerdrMachinePlacement } fro
 import { buildRunnerChildLaunch } from "../../src/runs/background/runner-child-launch.ts";
 import { runChildSession } from "../../src/runs/background/run-child-session.ts";
 import { getAgentDir } from "../../src/shared/utils.ts";
-import registerHerdrPiBridge, { resolveRemoteHerdrResources } from "../../src/extension/herdr-pi-bridge.ts";
+import registerHerdrPiBridge, { assertMachineLoadsSubagentOnlyExtensions, resolveRemoteHerdrResources } from "../../src/extension/herdr-pi-bridge.ts";
 import { executeAsyncSingle } from "../../src/runs/background/async-execution.ts";
 import { runSingleStepInner } from "../../src/runs/background/subagent-runner.ts";
 import { runSync } from "../../src/runs/foreground/execution.ts";
@@ -95,6 +95,24 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 	});
 
 	it("projects native Git evidence through the detached child result", async () => { const built = buildRunnerChildLaunch({ agent: "worker", task: "inspect", machine, cwd: machine.cwd, tools: ["read"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false }, { cwd: "/local/repo", id: "run-native-result", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {} }); const listeners = new Set<(event: any) => void>(); const placed: ChildSession = { ...child, machineEvidence: { provider: "herdr", machineId: "m1", initial: { head: "a", dirty: false }, final: { head: "b", dirty: true } }, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }, async prompt() { const message = { role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } } }; for (const listener of listeners) listener({ type: "message_end", message }); for (const listener of listeners) listener({ type: "agent_settled" }); } }; const result = await runChildSession({ factory: { async create() { return placed; }, async dispose() {} }, launch: built, prompt: "Task: inspect", appendChildEvent() {}, writeOutputLine() {} }); assert.deepEqual(result.nativeMachine, { provider: "herdr", machineId: "m1", initialGit: { head: "a", dirty: false }, finalGit: { head: "b", dirty: true } }); });
+
+	it("does not transfer a placed child's subagentOnlyExtensions, and still refuses explicit local extension paths", () => {
+		const build = (extra: { subagentOnlyExtensions?: string[]; extensions?: string[] }) => buildRunnerChildLaunch({ agent: "worker", task: "inspect", machine, cwd: machine.cwd, tools: ["read"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false, ...extra }, { cwd: "/local/repo", id: "run-subagent-only", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {} }).session;
+		const placed = build({ subagentOnlyExtensions: ["npm:pi-lens", "/local/only.ts"] });
+		assert.deepEqual(placed.extensionPaths, []);
+		assert.doesNotThrow(() => serializeHerdrPiLaunch(placed));
+		assert.throws(() => serializeHerdrPiLaunch(build({ extensions: ["/local/explicit.ts"] })), /cannot transfer local extension paths/u);
+		const local = buildRunnerChildLaunch({ agent: "worker", task: "inspect", cwd: "/local/repo", tools: ["read"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false, subagentOnlyExtensions: ["npm:pi-lens"] }, { cwd: "/local/repo", id: "run-subagent-only-local", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {} }).session;
+		assert.ok(local.extensionPaths.includes("npm:pi-lens"));
+	});
+
+	it("refuses a placed agent whose subagentOnlyExtensions the machine does not load as packages", () => {
+		const configured = () => new Set(["npm:pi-lens", "git:github.com/org/tools"]);
+		assert.doesNotThrow(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["npm:pi-lens@1.2.3", "git:github.com/org/tools@v2", "https://github.com/org/tools"], "/remote", configured));
+		assert.throws(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["npm:pi-lens", "npm:pi-web-access"], "/remote", configured), /does not load as packages: npm:pi-web-access\. Install them on the machine/u);
+		assert.throws(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", ["./local.ts"], "/remote", configured), /\.\/local\.ts/u);
+		assert.doesNotThrow(() => assertMachineLoadsSubagentOnlyExtensions("reviewer", [], "/remote", () => { throw new Error("not read"); }));
+	});
 
 	it("keeps native launch data-only and rejects local resources, callbacks, fork files, and nested delegation", () => {
 		const clean = { ...launch(true), systemPrompt: "LOCAL_SECRET_PROMPT /Users/local/private" }; const wire = serializeHerdrPiLaunch(clean);
