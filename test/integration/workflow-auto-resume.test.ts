@@ -251,7 +251,7 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		const fresh = await startRuntime("new", `session-${nonce}-new`, { previousSessionFile: sessionFileFor(oldSession) });
 		assert.equal(readStatusFile(inheritedId)?.workflow?.stopCause, "owner-exited", "the new session reconciled the run it inherited");
 		assert.deepEqual(claimFiles(inheritedId), []);
-		assert.deepEqual(nextSteps(await oneNotice(fresh.sent, inheritedId)), [`Resume by hand: subagent({ action: "resume", id: "${inheritedId}" })`], "its notice says how to resume it by hand");
+		assert.deepEqual(nextSteps(await oneNotice(fresh.sent, inheritedId)), [`Resume by hand: subagent_resume({id:"${inheritedId}"})`], "its notice says how to resume it by hand");
 		await fresh.shutDown("quit");
 
 		writeConfig({ autoResume: false });
@@ -263,7 +263,7 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		// Its Pi exited; the session that owns it delivers its notice once, with the way to resume it by hand.
 		const offNotice = await oneNotice(off.sent, offId);
 		assert.match(offNotice, new RegExp(`that ran workflow ${offId} exited before the workflow finished`));
-		assert.deepEqual(nextSteps(offNotice), [`Resume by hand: subagent({ action: "resume", id: "${offId}" })`]);
+		assert.deepEqual(nextSteps(offNotice), [`Resume by hand: subagent_resume({id:"${offId}"})`]);
 		assert.equal(noticesFor(off.sent, offId).length, 1, "still one notice");
 		await off.shutDown("quit");
 		// The same runs are resumed once their own session reopens with the setting on.
@@ -286,7 +286,7 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		// A one-shot print run (`pi -c -p`) has no UI; it would wait on the resumed workflow at turn settle.
 		const headless = await startRuntime("startup", sessionId, { ui: false });
 		assert.equal(readStatusFile(sourceId)?.workflow?.stopCause, "owner-exited");
-		assert.deepEqual(nextSteps(await oneNotice(headless.sent, sourceId)), [`Resume by hand: subagent({ action: "resume", id: "${sourceId}" })`]);
+		assert.deepEqual(nextSteps(await oneNotice(headless.sent, sourceId)), [`Resume by hand: subagent_resume({id:"${sourceId}"})`]);
 		assert.deepEqual(claimFiles(sourceId), []);
 		assert.deepEqual(resumedRuns(sourceId), []);
 		await headless.shutDown("quit");

@@ -79,7 +79,7 @@ describe("result intercom formatter", () => {
 				children: [{ agent: "worker", status: "completed", summary: "done", sessionPath }],
 			});
 
-			assert.match(payload.message, /Revive: subagent\(\{ action: "resume", id: "run-single", message: "\.\.\." \}\)/);
+			assert.match(payload.message, /Revive: subagent_resume\(\{id:"run-single", message:"\.\.\."\}\)/);
 			assert.doesNotMatch(payload.message, /unsupported for multi-child/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
@@ -105,7 +105,7 @@ describe("result intercom formatter", () => {
 				],
 			});
 
-			assert.match(payload.message, /Revive child: subagent\(\{ action: "resume", id: "run-multi", message: "\.\.\.", options: \{ index: 0 \} \}\)/);
+			assert.match(payload.message, /Revive child: subagent_resume\(\{id:"run-multi", message:"\.\.\.", index:0\}\)/);
 			assert.doesNotMatch(payload.message, /unsupported for multi-child/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });

@@ -142,7 +142,7 @@ describe("workflow resume claim", () => {
 	});
 
 	it("describes what happens next to the run in the notice-line order", () => {
-		const byHand = 'Resume by hand: subagent({ action: "resume", id: "source" })';
+		const byHand = 'Resume by hand: subagent_resume({id:"source"})';
 		const relaunch = 'Relaunch it by hand with options: { reuseFrom: "source" }.';
 		const describe = (setUp: (asyncDir: string) => void) => {
 			let line = "";

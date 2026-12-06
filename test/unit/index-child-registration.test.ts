@@ -1458,7 +1458,7 @@ describe("subagent extension child mode", () => {
 				expect(await subagent("subagent_steer", { id: live, message: "check", index: 5 }), /Index 5 is out of range/, "steer");
 				const inherited = await subagent("subagent_status", { id: done });
 				expect(inherited, /Owner: inherited from session '.*a\.jsonl' \(replaced in this process\)\./, "owner line");
-				expect(inherited, new RegExp('Revive: subagent\\(\\{ action: "resume", id: "' + done), "revive hint");
+				expect(inherited, new RegExp('Revive: subagent_resume\\(\\{id:"' + done), "revive hint");
 				expect(await subagent("subagent_status", { id: otherDone }), notOwned, "other session status");
 				expect(await subagent("subagent_stop", { ids: [otherLive] }), /was not found in the active session/, "other session stop");
 				expect(await subagent("subagent_stop", { ids: [live] }), /Stop requested for async run/, "stop");
@@ -1467,7 +1467,7 @@ describe("subagent extension child mode", () => {
 				const reopened = makePi();
 				const ctxA = ctxFor(a);
 				await emit(reopened, "session_start", { reason: "startup" }, ctxA);
-				expect(await call(reopened.tools.get("subagent_status"), { id: done }, ctxA), new RegExp('Revive: subagent\\(\\{ action: "resume", id: "' + done), "reopened session owns its run");
+				expect(await call(reopened.tools.get("subagent_status"), { id: done }, ctxA), new RegExp('Revive: subagent_resume\\(\\{id:"' + done), "reopened session owns its run");
 				expect(await subagent("subagent_status", { id: done }), notOwned, "successor gives up the reopened session's run");
 				// The successor stops tracking the reopened session's running run on its next liveness sweep.
 				for (let i = 0; i < 80 && liveness.get("b.jsonl")?.isActive(); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1487,7 +1487,7 @@ describe("subagent extension child mode", () => {
 				const reopenedY = makePi();
 				const ctxY = ctxFor(y);
 				await emit(reopenedY, "session_start", { reason: "startup" }, ctxY);
-				expect(await call(pz.tools.get("subagent_status"), { id: chainDone }, ctxZ), new RegExp('Revive: subagent\\(\\{ action: "resume", id: "' + chainDone), "latest successor keeps the earliest session's run");
+				expect(await call(pz.tools.get("subagent_status"), { id: chainDone }, ctxZ), new RegExp('Revive: subagent_resume\\(\\{id:"' + chainDone), "latest successor keeps the earliest session's run");
 				expect(await call(reopenedY.tools.get("subagent_status"), { id: chainDone }, ctxY), notOwned, "reopened middle session gives up what it had inherited");
 				await emit(reopenedY, "session_shutdown", { reason: "quit" });
 				await emit(pz, "session_shutdown", { reason: "quit" });

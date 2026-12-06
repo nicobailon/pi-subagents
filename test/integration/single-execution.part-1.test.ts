@@ -1016,9 +1016,9 @@ Answer only from the supplied synthetic text.
 		const text = result.content.map((part) => part.type === "text" ? part.text : "").join("\n");
 		assert.equal(result.details.results[0]?.detachedReason, "user request");
 		assert.match(text, /Detached at user request/);
-		assert.match(text, /subagent\(\{ action: "wait", id: "[^"]+", nonBlocking: true \}\)/);
+		assert.match(text, /subagent_wait\(\{id:"[^"]+", nonBlocking:true\}\)/);
 		assert.doesNotMatch(text, /intercom coordination|supervisor request|Wait with subagent/);
-		assert.doesNotMatch(text, /subagent\(\{ action: "wait", id: "[^"]+" \}\)/);
+		assert.doesNotMatch(text, /subagent_wait\(\{id:"[^"]+"\}\)/);
 
 		let terminalChild = state.foregroundRuns?.get(control.runId)?.children[0];
 		for (let attempt = 0; attempt < 250 && terminalChild?.status !== "completed"; attempt++) {
@@ -1770,13 +1770,13 @@ Answer only from the supplied synthetic text.
 		// Seen live: a model put the script itself in the workflow string.
 		const scriptText = await executor.executePublic("script-text", { workflow: "return 1", async: false }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
 		assert.equal(scriptText.isError, true);
-		assert.match(scriptText.content[0]?.text ?? "", /write it in one ```js workflow block in the same reply and call subagent\(\{ workflow: true \}\)/);
-		assert.match(missing.content[0]?.text ?? "", /pass it as options\.script/);
+		assert.match(scriptText.content[0]?.text ?? "", /write it in one ```js workflow block in the same reply and call subagent_workflow\(\{\}\)/);
+		assert.match(missing.content[0]?.text ?? "", /pass it as subagent_workflow\(\{script\}\)/);
 
 		const multiLine = `const r = await runs.run("scan", { agent: "echo", task: "Read /Users/someone/repo/src/index.ts" });\nreturn r.output;`;
 		const multiLineText = await executor.executePublic("multi-line-script-text", { workflow: multiLine, async: false }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
 		assert.equal(multiLineText.isError, true);
-		assert.match(multiLineText.content[0]?.text ?? "", /line breaks, so it is script text, not a file path.*pass it as options\.script/);
+		assert.match(multiLineText.content[0]?.text ?? "", /line breaks, so it is script text, not a file path.*pass it as subagent_workflow\(\{script\}\)/);
 		assert.doesNotMatch(multiLineText.content[0]?.text ?? "", /Failed to read workflow script|ENOENT|ENAMETOOLONG/);
 
 		const resourceCtx = makeMinimalCtx(tempDir);

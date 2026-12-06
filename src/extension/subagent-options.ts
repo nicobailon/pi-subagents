@@ -28,7 +28,7 @@ function checkTopLevelFields(params: Record<string, unknown>, disabled: Disabled
 			const suggestion = closestMatch(key, [...new Set([...Object.keys(modelFields), ...Object.keys(FLAT_FIELDS)])]);
 			return `unknown field '${key}'.${suggestion ? ` Did you mean '${suggestion}'?` : ""}`;
 		});
-		throw new Error(`subagent: ${hints.join(" ")} Launch fields: ${LAUNCH_FIELDS}. Every field: subagent({action:"guide", topic:"tool-reference/parameter-reference"}).`);
+		throw new Error(`subagent: ${hints.join(" ")} Launch fields: ${LAUNCH_FIELDS}. Every field: docs/tool-reference.md.`);
 	}
 	const errors = Object.entries(params).filter(([key]) => key !== "action").flatMap(([key, value]) => {
 		const validator = fieldValidator(modelFields[key] ?? FLAT_FIELDS[key]!);

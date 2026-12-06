@@ -123,7 +123,7 @@ describe("agent management config parsing", () => {
 
 		const full = readText(handleManagementAction("list", { agentScope: "project" }, ctx));
 		assert.equal(full.split("\n").filter((line) => line.startsWith("- ")).length, 30);
-		assert.match(full, /^\+\d+ more; narrow with \{action:"list", options:\{search:"<term>"\}\}$/m);
+		assert.match(full, /^\+\d+ more; narrow with subagent_agents\(\{search:"<term>"\}\)$/m);
 
 		const odd = readText(handleManagementAction("list", { agentScope: "project", search: "ODD" }, ctx));
 		const oddRows = odd.split("\n").filter((line) => line.startsWith("- "));

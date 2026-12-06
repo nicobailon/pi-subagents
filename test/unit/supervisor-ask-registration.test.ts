@@ -505,7 +505,7 @@ describe("supervisor ask registration", () => {
 			const status = JSON.stringify({ runId, sessionId: runtime.sessionFile, state: "running", mode: "single", pid: process.pid, startedAt: Date.now(), steps: [{ agent: "worker", status: "running" }] });
 			fs.writeFileSync(path.join(root, "status.json"), status);
 			await assert.rejects(runtime.call("subagent_steer", { id: path.basename(root), message: "After the decision, inspect docs." }), (error: Error) => {
-				assert.ok(error.message.includes(`"replyTo":"${requestId}"`), error.message);
+				assert.ok(error.message.includes(`subagent_reply({replyTo:"${requestId}"`), error.message);
 				assert.match(error.message, /not delivered or queued/);
 				return true;
 			});
@@ -552,7 +552,7 @@ describe("supervisor ask registration", () => {
 				assert.equal(result.isError, true);
 				assert.match(text(result), /not delivered or queued/);
 				assert.match(text(result), /ambiguous/);
-				for (const id of [first, second]) assert.ok(text(result).includes(`"replyTo":"${id}"`));
+				for (const id of [first, second]) assert.ok(text(result).includes(`subagent_reply({replyTo:"${id}"`));
 				assert.equal(result.details?.steering, undefined);
 			}
 			assert.deepEqual(fs.readdirSync(root), ["status.json"]);

@@ -1,5 +1,6 @@
 import { normalizeWorktreeBaseRef } from "../runs/shared/worktree.ts";
 import { REQUIRE_LAUNCHER_SCOPE_ERROR } from "../runs/shared/runner-launcher.ts";
+import { FILL_IN, toolCall } from "../shared/tool-call.ts";
 
 export interface PublicSubagentExecutionParams {
 	action?: unknown;
@@ -57,8 +58,8 @@ export type PublicSubagentExecutionNormalization<T> =
 	| { ok: false; error: string; mode: PublicSubagentExecutionMode };
 
 const RAW_SCRIPT_FORMS = "workflow: true or a workflow script path";
-const REMOVED_WORKFLOW_SCRIPT = "workflowScript was removed; write the script in one ```js workflow block in this reply and call subagent({ workflow: true }), or pass a script file as workflow: \"./path/to/script.js\".";
-const REMOVED_WORKFLOW_SCRIPT_PATH = "workflowScriptPath was removed; pass the script file as workflow: \"./path/to/script.js\" (a workflow value containing '/' is a path).";
+const REMOVED_WORKFLOW_SCRIPT = `workflowScript was removed; pass the script source as ${toolCall("subagent_workflow", { script: FILL_IN })}, write it in one \`\`\`js workflow block in this reply and call ${toolCall("subagent_workflow")}, or pass a script file as ${toolCall("subagent_workflow", { file: "./path/to/script.js" })}.`;
+const REMOVED_WORKFLOW_SCRIPT_PATH = `workflowScriptPath was removed; pass the script file as ${toolCall("subagent_workflow", { file: "./path/to/script.js" })}.`;
 
 /** A workflow value containing "/" or "\" is a script path; named workflow resource names contain neither. */
 export function isWorkflowScriptPath(workflow: string): boolean {

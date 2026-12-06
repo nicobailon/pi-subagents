@@ -17,9 +17,9 @@ import { validateDisabledFeatures } from "../shared/disabled-features.ts";
 const FAIL_CLOSED_CONFIG_KEYS = ["worktreeProvider", "worktreeBranchPrefix", "modelResponseAliases", "modelExclusions", "checkpointBeforeDeadlineMs", "disabledFeatures", "scheduledRuns", "authorityPolicy", "permissions", "toolBudget", "runnerLaunchers", "globalConcurrencyLimit"];
 
 const REMOVED_CONFIG_KEYS: Record<string, string> = {
-	toolActivation: "the subagent tool is now always declared, small and unchanging; remove the key",
-	toolDescriptionMode: "the subagent tool description is now fixed; remove the key",
-	waitTool: 'waiting is subagent({action:"wait"}); remove the key',
+	toolActivation: "subagent and the subagent_* tools are fixed: the core ones are always declared, the rare ones load through tool search; remove the key",
+	toolDescriptionMode: "the subagent tool descriptions are fixed; remove the key",
+	waitTool: "waiting is subagent_wait; remove the key",
 };
 
 const ARTIFACT_DIR_PREFERENCES = new Set<ArtifactDirPreference>(["project", "session", "temp"]);
