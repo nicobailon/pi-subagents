@@ -6,6 +6,7 @@ import { makeAgentConfigs } from "../support/helpers.ts";
 import { runChildSession } from "../../src/runs/background/run-child-session.ts";
 import type { ChildSession, ChildSessionFactory } from "../../src/runs/shared/child-session.ts";
 import type { InProcessChildLaunch } from "../../src/runs/shared/child-launch.ts";
+import { createStructuredOutputRuntime } from "../../src/runs/shared/structured-output.ts";
 
 const launch = { capture: { finalDrainHeld: () => false }, session: {
 	cwd: process.cwd(), storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: false,
@@ -102,6 +103,53 @@ for (const control of ["stop", "timeout", "interrupt"] as const) {
 		if (control === "timeout") assert.equal(result.timedOut, true);
 		if (control === "interrupt") assert.equal(result.interrupted, true);
 	});
+}
+
+for (const [control, status, register] of [
+	["stop", "stopped", "registerStop"],
+	["timeout", "timedOut", "registerTimeout"],
+	["interrupt", "interrupted", "registerInterrupt"],
+] as const) {
+	for (const mode of ["foreground", "background"] as const) {
+		it(`does not prompt a ${mode} session returned after startup ${control}`, { timeout: 5_000 }, async () => {
+			const controller = new AbortController();
+			let cancel = mode === "foreground" && control !== "timeout" ? () => controller.abort() : undefined;
+			const prompts: string[] = [];
+			let disposals = 0;
+			const session: ChildSession = {
+				subscribe() { return () => {}; },
+				async prompt(text) { prompts.push(text); },
+				async steer() {}, async followUp() {}, async abort() {},
+				async dispose() { disposals++; },
+				messages: [], sessionId: "cancelled-startup", modelId: "mock/model",
+			};
+			const factory: ChildSessionFactory = {
+				create({ signal }) {
+					assert.ok(signal);
+					return new Promise((resolve) => {
+						signal.addEventListener("abort", () => resolve(session), { once: true });
+						cancel?.();
+					});
+				},
+				async dispose() {},
+			};
+			const result = mode === "foreground"
+				? await runSync(process.cwd(), makeAgentConfigs(["worker"]), "worker", "Do not start", {
+					childSessionFactory: factory,
+					structuredOutput: createStructuredOutputRuntime({ type: "object" }),
+					...(control === "stop" ? { signal: controller.signal, abortedAsStopped: true }
+						: control === "interrupt" ? { interruptSignal: controller.signal } : { timeoutMs: 100 }),
+				})
+				: await runChildSession({
+					factory, launch, prompt: "Do not start", appendChildEvent() {}, writeOutputLine() {},
+					[register](handler: (() => void) | undefined) { cancel = handler; },
+				});
+			assert.deepEqual(prompts, []);
+			assert.equal(disposals, 1);
+			assert.equal(result[status], true);
+			assert.equal(result.exitCode, control === "interrupt" ? 0 : 1);
+		});
+	}
 }
 
 it("reports the created child's context window before prompting", { timeout: 10_000 }, async () => {
