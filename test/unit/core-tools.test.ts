@@ -249,18 +249,18 @@ describe("the parent session's subagent tools", () => {
 			["subagent", { workflow: "parallel", args: { tasks: [{ agent: "probe", task: "a" }] } }],
 			"done",
 		];
-		const withoutSearch = await startParent([...refused]);
-		await withoutSearch.prompt("go");
-		const [unknown, action, rare, packed, workflow] = results(withoutSearch);
+		const withSearch = await startParent([...refused], { extensions: [createToolSearchExtension()] });
+		await withSearch.prompt("go");
+		const [unknown, action, rare, packed, workflow] = results(withSearch);
 		assert.match(unknown!.text, /bogus/);
-		assert.equal(action!.text, 'subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have tools of their own: find them with tool_search, by what you want to do (for example "schedule").');
-		for (const reply of [rare!, packed!]) assert.match(reply.text, /^subagent: 'schedule\.create' is done by subagent_schedule, a tool this session loads through Pi's tool_search, and tool_search is not registered here\. Start Pi with -e builtin:tool-search/);
+		assert.equal(action!.text, 'subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have tools of their own, such as subagent_schedule. If they are not in your tool list, find them with tool_search, by what you want to do (for example "schedule").');
+		for (const reply of [rare!, packed!]) assert.equal(reply.text, action!.text, "a rare action gets the same text as any other");
 		assert.equal(workflow!.text, "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.");
 		assert.ok([unknown, action, rare, packed, workflow].every((reply) => reply!.isError));
 
-		const withSearch = await startParent([...refused], { extensions: [createToolSearchExtension()] });
-		await withSearch.prompt("go");
-		assert.equal(results(withSearch)[2]!.text, action!.text, "with tool_search the rare action gets the same text as any other");
+		const withoutSearch = await startParent([...refused]);
+		await withoutSearch.prompt("go");
+		assert.deepEqual(results(withoutSearch).map((reply) => reply.text), results(withSearch).map((reply) => reply.text), "without tool_search the texts are the same");
 		assert.equal(mockPi.callCount(), 0, "nothing launched");
 	});
 

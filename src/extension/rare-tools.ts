@@ -180,27 +180,16 @@ function front(family: Family): Front {
 	};
 }
 
-/** The rare tool that took over an old action, if one did. */
-export function rareToolFor(action: string): string | undefined {
-	return FAMILIES.find((family) => Object.values(family.actions).includes(action))?.name;
-}
-
-/**
- * Without Pi's tool_search (Pi started with --no-extensions, or settings removing the built-in) a rare
- * tool can't be loaded, so a call in the old shape gets told how to reach it instead.
- */
-export function unreachableRareToolText(action: string): string | undefined {
-	const tool = rareToolFor(action);
-	if (!tool) return undefined;
-	return `subagent: '${action}' is done by ${tool}, a tool this session loads through Pi's tool_search, and tool_search is not registered here. Start Pi with -e builtin:tool-search (or remove the -builtin:tool-search entry from settings), or call it from a codemode script, whose searchTools() finds it too.`;
-}
-
 /** The rare tools this session's config keeps. */
 export function rareFronts(disabled: DisabledFeatureSurface | undefined): Front[] {
 	return FAMILIES.filter((family) => !family.feature || !disabled?.features.has(family.feature)).map(front);
 }
 
-/** Registers the rare tools and turns on tool_search, which finds them, in every session that has any. */
+/**
+ * Registers the rare tools and turns on tool_search, which finds them, in every session that has any.
+ * Without Pi's tool_search (Pi started with --no-extensions, or settings removing the built-in) nothing
+ * could load them, so the session declares them all from the start instead.
+ */
 export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: DisabledFeatureSurface | undefined): string[] {
 	const names = registerFronts(pi, rareFronts(disabled), deps);
 	if (names.length === 0) return names;
@@ -208,8 +197,10 @@ export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: D
 		// A stand-in ExtensionAPI (the package's own test doubles) may answer with no tool list at all.
 		const registered: ReturnType<ExtensionAPI["getAllTools"]> | undefined = pi.getAllTools();
 		const active: string[] | undefined = pi.getActiveTools();
-		if (!registered?.some((tool) => tool.name === "tool_search") || !active || active.includes("tool_search")) return;
-		pi.setActiveTools([...active, "tool_search"]);
+		if (!registered || !active) return;
+		const wanted = registered.some((tool) => tool.name === "tool_search") ? ["tool_search"] : names;
+		const missing = wanted.filter((name) => !active.includes(name));
+		if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
 	});
 	return names;
 }

@@ -17,7 +17,7 @@ Every session declares these, plus `contact_supervisor`. The descriptions are wh
 | Tool | Description |
 |------|-------------|
 | [`subagent`](#subagent) | Start child agents: one with agent and task, several in parallel with tasks. A background run wakes you when it finishes. |
-| [`subagent_agents`](#subagent_agents) | List the agents you can launch, or describe one. Schedules, missions, worktree cleanup, agent files, lanes, watchdog, panes, spawn budgets, child commands and dismissing runs have tools of their own: find them with tool_search. |
+| [`subagent_agents`](#subagent_agents) | List the agents you can launch, or describe one. Schedules, missions, worktree cleanup, agent files, lanes, watchdog, panes, spawn budgets, child commands and dismissing runs have tools of their own: find them with tool_search if not listed. |
 | [`subagent_status`](#subagent_status) | Show runs and child questions, or one run by id or prefix. |
 | [`subagent_steer`](#subagent_steer) | Redirect a running run; a finished run takes subagent_resume. |
 | [`subagent_resume`](#subagent_resume) | Continue a finished or paused run; use the new id it returns from then on. Without message it relaunches a stopped workflow. |
@@ -107,7 +107,7 @@ A codemode script gets `{ runIds: string[], background: boolean, text: string }`
 
 `subagent` refuses calls in 0.90's shape before anything runs:
 
-- With `action`: `subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have tools of their own: find them with tool_search, by what you want to do (for example "schedule").`
+- With `action`: `subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have tools of their own, such as subagent_schedule. If they are not in your tool list, find them with tool_search, by what you want to do (for example "schedule").` The text is the same whether or not Pi has tool search.
 - With `workflow` or `args`: `subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.` When workflow scripts are turned off, `subagent_workflow` is not there, so the text ends `…pass tasks:[{agent, task}], or steps in order as options.chain.` instead.
 - Any other unknown field gets Pi's own validation error.
 
@@ -130,7 +130,7 @@ subagent_agents({ agent: "scout" })
 
 A list shows at most 30 agents, then a `+N more` line that points at `search`. For agents that run on Pi, a description includes the acceptance level a single launch enforces. An agent the capability ceiling does not allow stays visible in a separate section instead of being hidden.
 
-The description ends with a sentence that names the [rarely used tools](#rarely-used-tools) and says to find them with `tool_search`; without it, models in tests used `git worktree` or wrote agent files by hand instead of searching.
+The description ends with a sentence that names the [rarely used tools](#rarely-used-tools) and says to find them with `tool_search` when they are not in the tool list; without it, models in tests used `git worktree` or wrote agent files by hand instead of searching.
 
 ### `subagent_status`
 
@@ -299,7 +299,7 @@ subagent_workflow({ file: "./workflows/review.js", validate: true })
 
 These tools are not declared up front. When a parent session starts, pi-subagents turns on Pi's `tool_search` if Pi registered it and at least one of these tools is registered; `tool_search` adds about 267 tokens per request. The model searches by what it wants to do, for example "schedule", and Pi loads the matching tools. One search loads up to eight of these tools at once: about 2,800 tokens once per session on Claude (about 1,100 on GPT), read from the prompt cache afterwards.
 
-They need Pi's built-in tool search, which Pi registers by default. With `--no-extensions`, or a `-builtin:tool-search` entry in Pi's settings, the model cannot reach them, and a `subagent` call that asks for one of these features with `action` or inside `options` gets a message that says so. Load the built-in with `-e builtin:tool-search`, remove that settings entry, or turn on Pi's codemode, whose `searchTools()` also finds them.
+Pi registers its built-in tool search by default. With `--no-extensions`, or a `-builtin:tool-search` entry in Pi's settings, it is not there to load these tools, so pi-subagents declares all of them when the session starts instead. They then work like the nine tools, and cost about 4,100 more tokens per request on Claude, read from the prompt cache after the first. To keep them off the request until they are needed, load the built-in with `-e builtin:tool-search` or remove that settings entry.
 
 They belong to the namespace `subagents`. Only the parent session gets them, and a tool is registered only while its feature is on. Each tool picks its action with `op`; the other fields are flat. `cwd`, where a tool takes it, is the project folder the action works in, and relative paths resolve against it; it defaults to the session's folder.
 

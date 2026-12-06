@@ -4,7 +4,6 @@ import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts
 import type { DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { closestMatch } from "../shared/edit-distance.ts";
 import type { Details } from "../shared/types.ts";
-import { unreachableRareToolText } from "./rare-tools.ts";
 import { defined, scriptPath, type Front } from "./typed-tools.ts";
 
 // The nine tools a session launches and manages child agents with. A fork child sends its parent's
@@ -69,14 +68,14 @@ function launchResult(result: AgentToolResult<Details>): Record<string, unknown>
 		text: result.content.map((part) => part.type === "text" ? part.text : "").join("\n"),
 	};
 }
-const RARE_TOOLS_HINT = ' Schedules, missions, worktrees, agent files and the rest have tools of their own: find them with tool_search, by what you want to do (for example "schedule").';
+const RARE_TOOLS_HINT = ' Schedules, missions, worktrees, agent files and the rest have tools of their own, such as subagent_schedule. If they are not in your tool list, find them with tool_search, by what you want to do (for example "schedule").';
 const WORKFLOW_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.";
 const STRUCTURED_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}], or steps in order as options.chain.";
 
 export interface CoreToolOptions {
 	disabled?: DisabledFeatureSurface;
-	/** The parent's rare tools, which tool_search loads when Pi registered it; children have none. */
-	rareTools?: { searchable(): boolean };
+	/** Whether this session has the rare tools (subagent_schedule and the rest); children have none. */
+	rareTools?: boolean;
 }
 
 const WAIT: Front = {
@@ -103,10 +102,7 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 		prepare: (params) => {
 			const packed = typeof params.options === "object" && params.options !== null ? (params.options as Record<string, unknown>).action : undefined;
 			const action = params.action ?? packed;
-			if (action !== undefined) {
-				const unreachable = typeof action === "string" && options.rareTools && !options.rareTools.searchable() ? unreachableRareToolText(action.trim()) : undefined;
-				throw new Error(unreachable ?? `${ACTION_REFUSAL}${options.rareTools ? RARE_TOOLS_HINT : ""}`);
-			}
+			if (action !== undefined) throw new Error(`${ACTION_REFUSAL}${options.rareTools ? RARE_TOOLS_HINT : ""}`);
 			if (params.workflow !== undefined || params.args !== undefined) throw new Error(scripts ? WORKFLOW_REFUSAL : STRUCTURED_REFUSAL);
 		},
 		call: ({ tasks, agent, task, options: rawOptions, output, ...rest }) => {
@@ -126,7 +122,7 @@ const WORKFLOW: Front = {
 	parameters: strict({
 		script: str(),
 		file: str(),
-		name: str("review, run-ci, or a workflow an extension registered"),
+		name: str("review, run-ci or one an extension registered"),
 		args: object(),
 		cwd: str(),
 		worktree: bool(),
@@ -161,7 +157,7 @@ export function coreFronts(options: CoreToolOptions = {}): Front[] {
 		launchFront(options, scripts),
 		{
 			name: "subagent_agents",
-			description: "List the agents you can launch, or describe one. Schedules, missions, worktree cleanup, agent files, lanes, watchdog, panes, spawn budgets, child commands and dismissing runs have tools of their own: find them with tool_search.",
+			description: "List the agents you can launch, or describe one. Schedules, missions, worktree cleanup, agent files, lanes, watchdog, panes, spawn budgets, child commands and dismissing runs have tools of their own: find them with tool_search if not listed.",
 			parameters: strict({ agent: str(), search: str(), agentScope: Type.Optional(Type.String({ enum: ["user", "project", "both"] })), cwd: str() }),
 			exposure: "direct",
 			call: ({ agent, ...rest }) => defined({ action: agent === undefined ? "list" : "get", agent, ...rest }),

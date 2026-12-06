@@ -7,7 +7,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, type
 import { createCodemodeExtension, createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession, type ExtensionAPI, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import registerSubagentExtension from "../../src/extension/index.ts";
 import { Value } from "typebox/value";
-import { rareFronts, unreachableRareToolText } from "../../src/extension/rare-tools.ts";
+import { rareFronts } from "../../src/extension/rare-tools.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
 import { registerFronts } from "../../src/extension/typed-tools.ts";
 import { resolveDisabledFeatureSurface, type SubagentFeature } from "../../src/shared/disabled-features.ts";
@@ -172,12 +172,6 @@ it("declare the fields a model could send the old subagent tool for their action
 	for (const [name, params] of accepted) assert.ok(Value.Check(fronts.get(name)!.parameters, params), `${name} ${JSON.stringify(params)}`);
 });
 
-it("an old rare action names its tool and how to reach it when Pi's tool_search is not registered", () => {
-	assert.match(unreachableRareToolText("schedule.create")!, /^subagent: 'schedule\.create' is done by subagent_schedule, .*tool_search is not registered here\. Start Pi with -e builtin:tool-search .*searchTools\(\)/);
-	assert.match(unreachableRareToolText("mission.close")!, /subagent_mission/);
-	assert.equal(unreachableRareToolText("status"), undefined, "a core action is not a rare tool's");
-});
-
 describe("rare tools", () => {
 	it("are found by tool_search, which pi-subagents turns on, and a found schedule tool creates a schedule", { timeout: 60_000 }, async () => {
 		const { requests, results } = await runSession({
@@ -195,6 +189,18 @@ describe("rare tools", () => {
 		assert.equal(created?.isError, false, created?.text);
 		assert.deepEqual(created!.schedules?.map((schedule) => [(schedule.target as Record<string, unknown>).baseRef, schedule.timeoutMs]), [["refs/heads/main", 600000]]);
 		assert.match(listed!.text, /nightly/);
+	});
+
+	it("are declared from the start and work when Pi has no tool_search, so nothing has to load them", { timeout: 60_000 }, async () => {
+		const { requests, results } = await runSession({
+			steps: [["subagent_schedule", { op: "create", id: "nightly-direct", file: "nightly.js", every: "day", at: "09:00", timezone: "UTC" }]],
+		});
+		const first = declared(requests[0]!);
+		assert.ok(!first.includes("tool_search"), first.join(", "));
+		for (const front of rareFronts(undefined)) assert.ok(first.includes(front.name), `${front.name} is declared: ${first.join(", ")}`);
+		const [created] = results;
+		assert.equal(created?.isError, false, created?.text);
+		assert.match(created!.text, /^Created schedule nightly-direct\./);
 	});
 
 	it("are registered only when their feature is on", { timeout: 60_000 }, async () => {

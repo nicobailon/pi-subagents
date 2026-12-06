@@ -779,8 +779,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		return new Text(`${theme.fg("toolTitle", theme.bold(tool))}${fields.length ? `${gap}${theme.fg("accent", fields.join(" "))}` : ""}${asyncLabel}${preflight}`, 0, 0);
 	};
 	const toolDeps: FrontDeps = { flatten: flattenToolCall, run: runTool, authorityPolicy: config.authorityPolicy, renderResult: renderToolResult, renderCall: renderToolCall };
-	const rareTools = { searchable: () => pi.getAllTools().some((candidate) => candidate.name === "tool_search") };
-	registerFronts(pi, coreFronts({ disabled: disabledFeatures, rareTools }), {
+	registerFronts(pi, coreFronts({ disabled: disabledFeatures, rareTools: true }), {
 		...toolDeps,
 		facts: (tool, request, result, ctx) => tool === "subagent" ? launchFacts(request, result, launchFactsFor(request, result, ctx)) : [],
 	});
