@@ -273,12 +273,14 @@ describe("subagent control attention state", () => {
 			currentTool: "bash",
 			currentToolDurationMs: 240_000,
 			currentPath: "scripts/run-tests.sh",
+			currentToolArgs: "make test",
 		});
 
 		const message = formatControlNoticeMessage(event, "subagent-worker-78f659a3");
 
 		assert.match(message, /worker has had tool 'bash' open for 240s/);
 		assert.match(message, /Facts: tool bash 240s \| path scripts\/run-tests\.sh/);
+		assert.match(message, /\nRunning: make test\n/);
 		assert.match(message, /Inspect the running command and recent output/);
 		assert.match(message, /A queued steer does not cancel an in-flight bash call/);
 		assert.match(message, /dev server or watch command/);
@@ -287,6 +289,19 @@ describe("subagent control attention state", () => {
 		assert.match(message, /Transcript: subagent\(\{ action: "status", id: "78f659a3", options: \{ view: "transcript" \} \}\)/);
 		assert.doesNotMatch(message, /live async nudge|live nested nudge|Interrupt:|Direct intercom target:/);
 		assert.match(formatControlIntercomMessage(event), /A queued steer does not cancel an in-flight bash call/);
+	});
+
+	it("caps the running-command line of an open-bash notice at one short line", () => {
+		const longCommand = `npm test -- ${"--grep slow-case ".repeat(20)}\nrm -rf build`;
+		const event = buildControlEvent({
+			to: "needs_attention", runId: "78f659a3", agent: "worker",
+			reason: "tool_open_threshold", currentTool: "bash", currentToolArgs: longCommand,
+		});
+		const line = formatControlNoticeMessage(event).split("\n").find((entry) => entry.startsWith("Running: "));
+		assert.ok(line, "the notice names the running command");
+		assert.equal(line.length, "Running: ".length + 60);
+		assert.match(line, /^Running: npm test -- --grep slow-case .*\.\.\.$/);
+		assert.doesNotMatch(formatControlNoticeMessage(buildControlEvent({ ...event, currentToolArgs: undefined })), /Running:/);
 	});
 
 	it("only suggests command controls when the child has a command controller", () => {

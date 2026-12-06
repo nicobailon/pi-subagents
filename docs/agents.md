@@ -284,7 +284,7 @@ For this machine you don't need a saved machine: run Pi inside Herdr, Rex or Her
 }
 ```
 
-`machines.<label-or-id>.env` is rejected. No local API key, vendor environment, expanded prompt resource, extension path, or callback is copied. Remote runs use the machine's own credentials and managed model registry. Bounded probes and ownership checks use a fixed machine-owned PATH without sourcing shell profiles.
+`machines.<label-or-id>.env` is rejected. No local API key, vendor environment, expanded prompt resource, extension path, or callback is copied. Remote runs use the machine's own credentials and managed model registry. A placed native Pi child takes its agent's `subagentOnlyExtensions` from the machine: they are not copied. The machine's settings (its user settings, plus the project's `.pi/settings.json` in the machine's cwd when the project is trusted) must load each one as a package with no `extensions` filter and without `autoload: false` (`pi install <source>` there), or the child refuses to start and the parent's error names the missing ones. Sources are compared only in the forms `npm:<name>[@<version>]`, `git:<host>/<owner>/<repo>[@<ref>]` and `https://<host>/<owner>/<repo>[@<ref>]`, in the agent and in the machine's `packages`; a `packages` entry in any other spelling (local paths aside) refuses the child, naming the entry. This reads the settings only; it does not confirm the package is installed. Explicit `extensions` paths are still refused for a placed child. Bounded probes and ownership checks use a fixed machine-owned PATH without sourcing shell profiles.
 
 Placed external profiles are one-shot and stop-only: they cannot steer, resume, or claim a Pi supervisor. Their result is always `partial` and begins `[best-effort/unverified]`, because only bounded sanitized terminal snapshots are exposed; no vendor-private transcript, database, JSONL, or blob is used as authoritative settlement evidence. Reconnect observes the same pane and process without redispatching the prompt.
 
@@ -292,7 +292,7 @@ pi-subagents never clones, pulls, or checks out on the machine. Generic `externa
 
 ## Running a Pi child on this machine (Rex, Herdr or Herdr Core)
 
-`machine: "local"` runs a native Pi child in the terminal this Pi runs in. Inside Rex, that is a background tab in your Rex session, labeled `subagent-<run id tail>`. Inside a Herdr pane (`HERDR_ENV=1` and `HERDR_PANE_ID` set), it is a background tab with the same label in your own Herdr session, reached over the local Herdr socket with no saved machine and no SSH. Inside a Herdr Core terminal (`HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` set), it is a headless child terminal parented to this Pi's terminal, which the Herdr app shows in its agent tree; use `terminal.peek` to look at it without changing the layout, or `terminal.keep` to give it a tab or split. Children without `machine: "local"` stay in-process or use the normal background runner; Herdr Core placement is never automatic.
+`machine: "local"` runs a native Pi child in the terminal this Pi runs in. Inside Rex, that is a background tab in your Rex session, titled with the child's session name (its agent and launch `label`, or the start of its task) and the run id tail, such as `delegate: fix login retry · 89abcdef`. Inside a Herdr pane (`HERDR_ENV=1` and `HERDR_PANE_ID` set), it is a background tab labeled `subagent-<run id tail>` in your own Herdr session, reached over the local Herdr socket with no saved machine and no SSH. Inside a Herdr Core terminal (`HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` set), it is a headless child terminal parented to this Pi's terminal, which the Herdr app shows in its agent tree; use `terminal.peek` to look at it without changing the layout, or `terminal.keep` to give it a tab or split. Children without `machine: "local"` stay in-process or use the normal background runner; Herdr Core placement is never automatic.
 
 When more than one is set, Herdr wins, then Herdr Core, then Rex: a Herdr pane or Herdr Core terminal started inside a Rex tab inherits `REX_SESSION`, and the terminal this Pi is drawn in wins. Outside all three, or when the Rex, Herdr or Herdr Core server does not confirm this Pi's session, pane or terminal, the launch fails before anything starts. `local` is reserved and never looks in the Herdr catalog. It works wherever `machine` works: frontmatter, settings overrides, the `subagent` tool, workflow `runs.run`, chain, parallel, and dynamic-fanout steps.
 
@@ -394,7 +394,7 @@ Some sandboxes, such as nono's broker mode, start the runner in a separate proce
 
 ## Parent discovery
 
-Every enabled agent appears in the guide, the `subagent` tool's first reply in a session, with a short summary from its description; an `<agent>-writer` variant shares its base agent's line. A launch that names an unknown or disabled agent fails with the available agents, and `subagent({ action: "list" })` lists them.
+Every enabled agent appears in the guide (`subagent({ action: "guide" })`) with a short summary from its description; an `<agent>-writer` variant shares its base agent's line. The reply to a session's first launch also names its other agents. A launch that names an unknown or disabled agent fails with the available agents, and `subagent({ action: "list" })` lists them.
 
 ## Prompt assembly
 
@@ -490,7 +490,7 @@ Field notes:
 | `launcher` | Name of a [`runnerLaunchers`](configuration.md#runnerlaunchers) entry that wraps this agent's background runner, such as a sandbox command. Names only; the command itself is defined in user config. See [Sandboxing background children with a launcher](#sandboxing-background-children-with-a-launcher). |
 | `timeoutMs` | Positive integer default runtime deadline in milliseconds for single-agent launches. Foreground launches use 30 minutes when neither the call nor agent provides a timeout; explicit `timeoutMs`/`maxRuntimeMs` and agent defaults win. |
 | `toolTimeoutMs` | Optional positive integer hard per-tool-call deadline in milliseconds. An explicit call value wins, then this agent default, global `toolTimeoutMs`, and `PI_SUBAGENT_TOOL_TIMEOUT_MS`. When omitted, known-fast built-in tools get a five-minute default; long-running tools get attention notices but no hard default. It does not extend the run-level deadline; `contact_supervisor`, `intercom`, and `subagent` are exempt. |
-| `acceptance` | Acceptance default for single-agent launches. Use a scalar level such as `checked` or an inline/block YAML map such as `{ level: "none", reason: "lightweight lookup" }`. Explicit call values win; chain and parallel acceptance remains task/step configuration. |
+| `acceptance` | Default for single-agent launches: a level such as `checked`, or a YAML map such as `{ level: "none", reason: "lightweight lookup" }`. Explicit call values win; chains and parallel tasks ignore it. It counts as explicit: it can raise the `acceptanceRole` level but lower it only with `level: "none"`, and a failed gate fails the run. |
 | `acceptanceRole` | Optional `read-only` or `writer` role for automatic acceptance inference. When omitted, automatic acceptance uses lightweight attestation; task wording and agent names do not escalate it. This does not grant or revoke tools. With `output`, a `read-only` child is told to return the artifact in its final reply for the runtime to save, instead of writing the file itself. |
 | `mutationTools` | Comma-separated extension tool names treated as mutating activity for runtime diagnostics, long-running-tool status, and timeout recovery. This is diagnostic only and never determines successful completion. List and load each tool through `tools` and its extension provider as usual. |
 | `interactive` | Parsed for compatibility but not currently enforced. |
@@ -640,6 +640,8 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const api = createRequire(`${PI_SUBAGENTS}/package.json`).resolve("pi-subagents/required-child-extensions");
 			const { registerRequiredChildExtensions } = await import(api);
+			// Pi can send session_start twice for one session, so drop the earlier registration first.
+			registration?.dispose();
 			registration = registerRequiredChildExtensions({ sessionId: ctx.sessionManager.getSessionId(), extensions: [{ id: "guard", path: GUARD }] });
 			failure = undefined;
 		} catch (error) {
@@ -656,7 +658,7 @@ export default function (pi: ExtensionAPI) {
 - It fails closed. A guard file that is missing or fails to load when a child starts stops that launch. If the registration itself fails, for example because a path is wrong, Pi shows the extension error at startup and the file refuses every `subagent` tool call until you fix the path and restart Pi; launches from slash commands are not covered by that block.
 - A background child, which also loads ambient extensions, loads the guard file once, not a second copy.
 - A parent session can have only one registration, and a second one throws. To require several guards, list them all in `extensions`. If a guard package registers itself, don't add this file.
-- A guard package can call `registerRequiredChildExtensions` from its own `session_start` handler instead, so its users need no extra file.
+- A guard package can call `registerRequiredChildExtensions` from its own `session_start` handler instead, so its users need no extra file. Like this file, it should dispose its earlier registration before it registers again: Pi can send `session_start` twice for the same session, for example after a new, switched, forked or cloned session in RPC mode.
 - Children on external CLI runners or other machines can't load the guard. Add `requireForAllRunners: true` to the registration to refuse those launches.
 
 ## Skills

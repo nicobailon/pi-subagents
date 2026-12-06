@@ -14,6 +14,8 @@ const CONTROL_EVENT_TYPES: ControlEventType[] = ["active_long_running", "needs_a
 const CONTROL_NOTIFICATION_CHANNELS: ControlNotificationChannel[] = ["event", "async", "intercom"];
 const DEFAULT_NOTIFY_ON: ControlEventType[] = ["active_long_running", "needs_attention"];
 export const CHECK_IN_INTERVAL_MS = 30 * 60_000;
+// Matches the 60-character command preview the runners store for an open tool call, so a notice grows by at most one short line.
+const CONTROL_TOOL_ARGS_PREVIEW_CHARS = 60;
 
 export const DEFAULT_CONTROL_CONFIG: ResolvedControlConfig = {
 	enabled: true,
@@ -143,6 +145,7 @@ export function buildControlEvent(input: {
 	hasCommandController?: boolean;
 	currentToolDurationMs?: number;
 	currentPath?: string;
+	currentToolArgs?: string;
 	elapsedMs?: number;
 	recentFailureSummary?: string;
 	workflowKey?: string;
@@ -177,6 +180,7 @@ export function buildControlEvent(input: {
 		...(input.hasCommandController !== undefined ? { hasCommandController: input.hasCommandController } : {}),
 		...(input.currentToolDurationMs !== undefined ? { currentToolDurationMs: input.currentToolDurationMs } : {}),
 		...(input.currentPath ? { currentPath: input.currentPath } : {}),
+		...(input.currentToolArgs ? { currentToolArgs: previewDisplayText(input.currentToolArgs, CONTROL_TOOL_ARGS_PREVIEW_CHARS) } : {}),
 		...(elapsedMs !== undefined ? { elapsedMs } : {}),
 		...(input.recentFailureSummary ? { recentFailureSummary: input.recentFailureSummary } : {}),
 		...(input.workflowKey ? { workflowKey: input.workflowKey } : {}),
@@ -261,6 +265,7 @@ export function formatControlNoticeMessage(event: ControlEvent, childIntercomTar
 		const command = (label: string, action: string) => `${label}: subagent(${JSON.stringify({ action, id: runTarget, options: { ...(event.index !== undefined ? { index: event.index } : {}), toolCallId: event.toolCallId } })})`;
 		return lines([
 			...head("Subagent needs attention"),
+			event.currentToolArgs ? `Running: ${event.currentToolArgs}` : undefined,
 			"Hint: Inspect the running command and recent output before nudging. A queued steer does not cancel an in-flight bash call. A dev server or watch command may intentionally never return. Elapsed time alone does not prove the command is stuck.",
 			"Recovery: For a local Pi child explicitly granted subagent_command, yield a needed persistent command or cancel the exact incorrect command, then steer the child. Query command.status to confirm the result. If command controls are unavailable, inspect partial changes and interruption scope before interrupt/resume; interrupt is run-scoped and may affect siblings.",
 			...(event.toolCallId && event.hasCommandController ? [command("Command", "command.status"), command("Yield", "command.yield"), command("Cancel", "command.cancel")] : []),

@@ -11,7 +11,18 @@ import { isWorkflowScriptPath } from "./public-execution.ts";
 import { readReplyWorkflowScript } from "./reply-workflow-script.ts";
 import { isBlankValue, liftArgsFields, prepareSubagentToolArguments } from "./subagent-options.ts";
 
-export const SUBAGENT_TOOL_DESCRIPTION = "Delegate work to child agents and manage their runs. Call subagent({}) first for the guide: agents, fields, all actions.";
+export const SUBAGENT_TOOL_DESCRIPTION = `Delegate work to child agents and manage their runs.
+subagent({agent:"scout", task}) reads and reports; subagent({agent:"worker", task}) makes changes. A child starts cold: put the goal, paths and what to return in task.
+Several at once: subagent({workflow:"parallel", args:{tasks:[{agent, task}]}}).
+More: {action:"list"} shows all agents; {action:"guide"} covers fields, steps in order and managing runs.`;
+
+/** The description with the parallel launch this session accepts: without workflow scripts it is `tasks`, as in the guide. */
+export function subagentToolDescription(disabled?: DisabledFeatureSurface): string {
+	return disabled?.features.has("workflow-scripts")
+		? SUBAGENT_TOOL_DESCRIPTION.replace(/^Several at once: .*$/m, "Several at once: subagent({tasks:[{agent, task}]}).")
+		: SUBAGENT_TOOL_DESCRIPTION;
+}
+
 export const SUBAGENT_TOOL_PARAMETERS = Type.Unsafe<Record<string, unknown>>({ type: "object", properties: { args: { type: "object", additionalProperties: true } }, additionalProperties: true });
 
 const TRUE_VALUED_FIELDS = new Set(["workflow", "async", "worktree", "all", "nonBlocking", "stopOnAttention", "clarify", "share", "fast", "foregroundOnly"]);
@@ -67,6 +78,8 @@ const LAUNCH_GUIDE = `Launch: subagent({agent, task, ...})
 - timeoutMs: hard deadline in ms; with none (call/agent/config) a check-in wakes you every 30 min (no UI: 30-min stop)
 
 Parallel: subagent({workflow:"parallel", args:{tasks:[{agent, task, cwd?, model?, label?}]}, worktree?})
+Steps in order: subagent({workflow:true}) runs the \`\`\`js workflow block written in the same reply:
+const plan = await runs.run("plan", {agent:"scout", task:"…", label:"Plan fix"}); const fix = await runs.run("fix", {agent:"worker", task:"Apply:\\n" + plan.output, label:"Apply fix"}); return fix.output;
 Steps per item, items in parallel: {action:"guide", topic:"workflows/parallel-sequential-lanes"}
 `;
 
@@ -207,39 +220,31 @@ function isLaunchRequest(params: Record<string, unknown>): boolean {
 	return params.action === undefined && (params.agent !== undefined || params.task !== undefined || params.workflow !== undefined || params.workflowScript !== undefined || params.tasks !== undefined || params.chain !== undefined);
 }
 
-function clip(text: string, max: number): string {
-	const flat = text.replace(/\s+/g, " ").trim();
-	if (flat.length <= max) return flat;
-	const cut = flat.lastIndexOf(" ", max);
-	return `${flat.slice(0, cut > 0 ? cut : max)}…`;
+/** The agents a launch names: its agent, tasks, chain steps and parallel steps, and a named workflow's args.tasks. */
+function launchedAgents(request: Record<string, unknown>): Set<string> {
+	const names = new Set<string>();
+	const visit = (value: unknown): void => {
+		if (Array.isArray(value)) for (const item of value) visit(item);
+		else if (typeof value === "object" && value !== null) {
+			const { agent, tasks, parallel } = value as Record<string, unknown>;
+			if (typeof agent === "string") names.add(agent);
+			visit(tasks);
+			visit(parallel);
+		}
+	};
+	visit(request);
+	visit(request.chain);
+	visit(request.args);
+	return names;
 }
 
-function launchPreview(request: Record<string, unknown>): string {
-	const agents = (steps: unknown[]) => steps.map((step) => {
-		const { agent, parallel } = (step ?? {}) as { agent?: unknown; parallel?: unknown };
-		return typeof agent === "string" ? agent : Array.isArray(parallel) ? "parallel step" : "?";
-	});
-	const what = request.workflowScript !== undefined ? "a workflow script"
-		: request.workflow === true ? "a ```js workflow block"
-		: typeof request.workflow === "string" ? `workflow ${request.workflow}`
-		: Array.isArray(request.tasks) ? `${request.tasks.length} in parallel: ${agents(request.tasks).join(", ")}`
-		: Array.isArray(request.chain) ? `a chain: ${agents(request.chain).join(" → ")}`
-		: typeof request.agent === "string" ? request.agent : "a child";
-	const parts = [what];
-	if (typeof request.task === "string" && request.task.trim()) parts.push(`task "${clip(request.task, 48)}"`);
-	if (typeof request.cwd === "string") parts.push(`cwd ${request.cwd}`);
-	if (request.worktree === true) parts.push("in a worktree");
-	if (request.context === "fork") parts.push("forked context");
-	if (typeof request.model === "string") parts.push(`model ${request.model}`);
-	return `Would launch ${parts.join(", ")}.`;
-}
+const OTHER_AGENTS_SHOWN = 8;
 
-function holdText(request: Record<string, unknown>, preview: string, sibling: boolean, workflowHint: boolean): string {
-	const block = request.workflow === true ? " Repeat the call with its ```js workflow block in that reply." : "";
-	const held = sibling
-		? `Not launched yet: the guide came back in another subagent call of this same message. Read it, then call again to launch.${block}`
-		: `Not launched yet: this is the session's first subagent call, so here is the guide. Call again to launch.${block}`;
-	return `${held}\n${preview}${workflowHint ? `\n${BLANK_WORKFLOW_TEXT}` : ""}`;
+function otherAgentsNote(agents: readonly string[], launched: ReadonlySet<string>): string | undefined {
+	const others = agents.filter((name) => !launched.has(name));
+	if (others.length === 0) return undefined;
+	const more = others.length > OTHER_AGENTS_SHOWN ? [`+${others.length - OTHER_AGENTS_SHOWN} more`] : [];
+	return `Other agents here: ${[...others.slice(0, OTHER_AGENTS_SHOWN), ...more].join(", ")}; {action:"list"} describes them.`;
 }
 
 export function nestedSubagentRequest(params: SubagentParamsLike, authorityPolicy: AuthorityPolicyConfig | undefined): SubagentParamsLike | string {
@@ -277,8 +282,6 @@ function taughtInContext(ctx: Pick<ExtensionContext, "sessionManager">): Set<str
 
 export class TaughtState {
 	readonly keys = new Set<string>();
-	private turn = 0;
-	private guideTurn: number | undefined;
 	private stale = true;
 	private sessionCtx: Pick<ExtensionContext, "sessionManager"> | undefined;
 
@@ -291,17 +294,12 @@ export class TaughtState {
 		if (!this.stale) return;
 		this.stale = false;
 		this.keys.clear();
-		this.guideTurn = undefined;
 		if (ctx) this.sessionCtx = ctx;
 		try {
 			if (ctx) for (const key of taughtInContext(ctx)) this.keys.add(key);
 		} catch (error) {
 			if (!isStaleExtensionContextError(error)) throw error;
 		}
-	}
-
-	nextTurn(): void {
-		this.turn++;
 	}
 
 	has(key: string): boolean {
@@ -311,12 +309,7 @@ export class TaughtState {
 	teach(...keys: string[]): string[] {
 		const fresh = keys.filter((key) => !this.keys.has(key));
 		for (const key of fresh) this.keys.add(key);
-		if (fresh.includes("guide")) this.guideTurn = this.turn;
 		return fresh;
-	}
-
-	guideArrivedThisTurn(): boolean {
-		return this.turn > 0 && this.guideTurn === this.turn;
 	}
 }
 
@@ -395,7 +388,7 @@ export function noticeNotes(runs: ReadonlyArray<{ agent: string; status: string 
 	return fresh.length ? { text: fresh.map(([, text]) => text).join("\n"), taught: fresh.map(([key]) => key) } : undefined;
 }
 
-type GuideView = Pick<Details, "guide" | "heldLaunch" | "guideTopic">;
+type GuideView = Pick<Details, "guide" | "guideTopic">;
 
 function guideResult(text: string, taught: string[], view: GuideView = {}, isError = false): AgentToolResult<Details> {
 	return { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}), details: { mode: "management", results: [], ...(taught.length ? { taught } : {}), ...view } };
@@ -422,6 +415,8 @@ interface GuidedSubagentToolDeps {
 	run(id: string, request: SubagentParamsLike, nested: boolean, signal: AbortSignal | undefined, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext): Promise<AgentToolResult<Details>>;
 	authorityPolicy?: AuthorityPolicyConfig;
 	canLaunch?: boolean;
+	/** Features this session turned off; the description names the parallel launch they leave. */
+	disabled?: DisabledFeatureSurface;
 	notes?(request: SubagentParamsLike, result: AgentToolResult<Details>, ctx: ExtensionContext): Promise<TeachingNote[]> | TeachingNote[];
 	renderCall?: ToolDefinition<typeof SUBAGENT_TOOL_PARAMETERS, Details>["renderCall"];
 	renderResult?: ToolDefinition<typeof SUBAGENT_TOOL_PARAMETERS, Details>["renderResult"];
@@ -432,7 +427,6 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 	pi.on("session_start", (_event, ctx) => taught.invalidate(ctx));
 	pi.on("session_tree", (_event, ctx) => taught.invalidate(ctx));
 	pi.on("session_compact", (_event, ctx) => taught.invalidate(ctx));
-	pi.on("turn_start", () => taught.nextTurn());
 	const nestedCallIds = new Set<string>();
 	pi.on("tool_call", (event) => {
 		if (event.toolName === "subagent" && event.parentToolCallId) nestedCallIds.add(event.toolCallId);
@@ -441,7 +435,7 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 		name: "subagent",
 		exposure: "direct",
 		label: "Subagent",
-		description: SUBAGENT_TOOL_DESCRIPTION,
+		description: subagentToolDescription(deps.disabled),
 		parameters: SUBAGENT_TOOL_PARAMETERS,
 		prepareArguments: (args) => prepareSubagentToolArguments(args) as Record<string, unknown>,
 		async execute(id, rawParams, signal, onUpdate, ctx) {
@@ -473,7 +467,8 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 			}
 			const misplaced = typeof params.action === "string" ? misplacedGuideCall(params.action) : undefined;
 			if (misplaced) throw new Error(misplaced);
-			const firstCall = !taught.has("guide");
+			// Before the guide and before the first successful launch: only then does a failure bring the guide.
+			const firstCall = !taught.has("guide") && !taught.has("agents");
 			let request: SubagentParamsLike;
 			let ids: string[] | undefined;
 			try {
@@ -491,15 +486,6 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 			}
 			const record = request as Record<string, unknown>;
 			const workflowHint = () => blankedWorkflowName(record) && (!ctx?.sessionManager || "error" in readReplyWorkflowScript(ctx.sessionManager, id));
-			if (deps.canLaunch !== false && isLaunchRequest(record)) {
-				const preview = launchPreview(record);
-				if (firstCall) {
-					taught.teach("guide");
-					const reply = await deps.guide(ctx);
-					return guideResult(`${holdText(record, preview, false, workflowHint())}\n\n${reply.text}`, ["guide"], { guide: reply.summary, heldLaunch: preview });
-				}
-				if (taught.guideArrivedThisTurn()) return guideResult(holdText(record, preview, true, workflowHint()), [], { heldLaunch: preview });
-			}
 			let result: AgentToolResult<Details>;
 			const rare = request.action ? rareActionTopic(request.action) : undefined;
 			const replyHint = request.action === "reply" && (request.replyTo === undefined || request.message === undefined)
@@ -542,7 +528,7 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 			const notes: string[] = [];
 			const keys: string[] = [];
 			let attachedGuide: GuideSummary | undefined;
-			if (firstCall) {
+			if (firstCall && result.isError) {
 				const fresh = taught.teach("guide");
 				if (fresh.length) {
 					const reply = await deps.guide(ctx);
@@ -562,6 +548,16 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 				if (note.key && !taught.teach(note.key).length) continue;
 				notes.push(note.text);
 				if (note.key) keys.push(note.key);
+			}
+			if (deps.canLaunch !== false && !result.isError && isLaunchRequest(record) && !taught.has("guide") && taught.teach("agents").length) {
+				// The child is already running: a failed agent lookup (unreadable settings) must not replace its launch reply.
+				let agents: readonly string[] = [];
+				try {
+					agents = (await deps.guide(ctx)).summary?.agents ?? [];
+				} catch {}
+				const others = otherAgentsNote(agents, launchedAgents(record));
+				if (others) notes.push(others);
+				keys.push("agents");
 			}
 			const taughtResult = withTeaching(result, notes, keys);
 			if (keys.length === 0) return finalizeToolResult(taughtResult);

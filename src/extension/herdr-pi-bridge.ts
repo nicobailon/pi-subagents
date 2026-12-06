@@ -7,7 +7,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import packageJson from "../../package.json" with { type: "json" };
 import { encodeHerdrPiFrame, HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES, HERDR_PI_MAX_FRAME_BYTES, HERDR_PI_PROTOCOL, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV, HerdrPiFrameDecoder, validateHerdrPiRunId, type HerdrPiFrame } from "../runs/shared/herdr-pi-protocol.ts";
-import { discoverAgents } from "../agents/agents.ts";
+import { configuredPackageIdentities, discoverAgents, plainPackageIdentity, resolveAgentName } from "../agents/agents.ts";
 import { buildSkillInjection, resolveSkills } from "../agents/skills.ts";
 import { buildAgentMemoryInjection } from "../agents/agent-memory.ts";
 import { appendAgentRefinementOverlay } from "../agents/agent-refinements.ts";
@@ -22,6 +22,7 @@ interface BridgeContext {
 	isIdle(): boolean;
 	hasPendingMessages(): boolean;
 	abort(): void;
+	isProjectTrusted?(): boolean;
 	sessionManager?: { getSessionId?(): string; getSessionFile?(): string | undefined };
 	model?: { provider?: string; id?: string };
 	ui?: { notify(message: string, type?: "info" | "warning" | "error"): void };
@@ -64,11 +65,20 @@ function boundedMessage(message: AgentMessage): AgentMessage {
 	return { ...kept, ...(typeof record.errorMessage === "string" ? { errorMessage: record.errorMessage.slice(0, 4096) } : {}), content: [{ type: "text", text: omittedText("This message", Buffer.byteLength(JSON.stringify(message))) }] } as AgentMessage;
 }
 
-export function resolveRemoteHerdrResources(cwd: string, resources: { agent: string; skills?: string[]; toolCeiling?: string[]; reads?: string[] | false }, remoteDefaultTools: string[] = []): { agent: string; skills: string[]; tools: string[]; systemPrompt: string; inheritProjectContext: boolean; inheritGlobalContext: boolean; inheritSkills: boolean } {
+/** The parent does not transfer subagentOnlyExtensions to a placed child, so the machine must already load each one as a configured package. */
+export function assertMachineLoadsSubagentOnlyExtensions(agentName: string, sources: readonly string[], configured: () => Set<string>): void {
+	if (!sources.length) return;
+	const loaded = configured();
+	const missing = sources.filter((source) => { const identity = plainPackageIdentity(source); return identity === undefined || !loaded.has(identity); });
+	if (missing.length) throw new Error(`Remote agent '${agentName}' lists subagentOnlyExtensions this machine does not load as packages: ${missing.join(", ")}. Install them on the machine (pi install <source>), or remove machine placement. Sources are compared only as npm:<name>[@<version>], git:<host>/<owner>/<repo>[@<ref>] or https://<host>/<owner>/<repo>.`);
+}
+
+export function resolveRemoteHerdrResources(cwd: string, resources: { agent: string; skills?: string[]; toolCeiling?: string[]; reads?: string[] | false }, remoteDefaultTools: string[] = [], projectTrusted = false): { agent: string; skills: string[]; tools: string[]; systemPrompt: string; inheritProjectContext: boolean; inheritGlobalContext: boolean; inheritSkills: boolean } {
 	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(resources.agent) || resources.skills?.some((name) => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name)) || resources.toolCeiling?.some((name) => !/^[A-Za-z0-9_-]{1,64}$/u.test(name)) || (resources.reads !== undefined && resources.reads !== false && (!Array.isArray(resources.reads) || resources.reads.some((name) => typeof name !== "string")))) throw new Error("Remote logical resource names are invalid.");
-	const discovered = discoverAgents(cwd, "both").agents.filter((agent) => agent.name === resources.agent || agent.aliases?.includes(resources.agent));
-	if (discovered.length !== 1) throw new Error(`Remote agent '${resources.agent}' was not found unambiguously in ${cwd}.`);
-	const agent = discovered[0]!; const names = resources.skills ?? agent.skills ?? [];
+	const agent = resolveAgentName(resources.agent, discoverAgents(cwd, "both").agents).agent;
+	if (!agent) throw new Error(`Remote agent '${resources.agent}' was not found unambiguously in ${cwd}.`);
+	const names = resources.skills ?? agent.skills ?? [];
+	assertMachineLoadsSubagentOnlyExtensions(agent.name, agent.subagentOnlyExtensions ?? [], () => configuredPackageIdentities(cwd, projectTrusted));
 	const skills = resolveSkills(names, cwd); if (skills.missing.length) throw new Error(`Remote Pi skills not found: ${skills.missing.join(", ")}. Configure them on the saved machine.`);
 	const skillPrompt = buildSkillInjection(skills.resolved);
 	const reads = resources.reads === undefined ? agent.defaultReads ?? false : resources.reads; const readPaths = Array.isArray(reads) ? resolveExistingReadPaths(reads, cwd) : [];
@@ -183,25 +193,29 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 		for (const record of journal) socket.write(encodeHerdrPiFrame(record));
 		socket.on("data", (chunk: Buffer) => {
 			total += chunk.byteLength; if (total > HERDR_PI_MAX_FRAME_BYTES * 32) { socket.destroy(new Error("Bridge byte budget exceeded.")); return; }
+			// The configure request a failure answers: its message then reaches the parent instead of a lost connection.
+			let configuring: string | undefined;
 			try {
 				for (const frame of decoder.push(chunk)) {
 					if (frame.runId !== runId) throw new Error("Bridge run identity mismatch.");
 					if (frame.type === "supervisor-delivered" && typeof frame.requestId === "string") { const entry = supervisor.get(frame.requestId); if (!entry || entry.reason !== "progress_update") throw new Error("Unknown supervisor delivery acknowledgement."); supervisor.delete(frame.requestId); entry.resolve("delivered"); continue; }
 					if (frame.type === "configure") {
 						if (configured || typeof frame.requestId !== "string" || !frame.resources || typeof frame.resources !== "object") throw new Error("Invalid or duplicate bridge configuration.");
+						configuring = frame.requestId;
 						const resources = frame.resources as { agent?: unknown; skills?: unknown; toolCeiling?: unknown; reads?: unknown; acceptancePrompt?: unknown };
 						const invalidSkills = resources.skills !== undefined && (!Array.isArray(resources.skills) || resources.skills.some((name) => typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name)));
 						const invalidReads = resources.reads !== undefined && resources.reads !== false && (!Array.isArray(resources.reads) || resources.reads.some((name) => typeof name !== "string"));
 						if (typeof resources.agent !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(resources.agent) || invalidSkills || invalidReads) throw new Error("Remote logical resource names are invalid.");
 						const acceptancePrompt = resources.acceptancePrompt;
 						if (acceptancePrompt !== undefined && (typeof acceptancePrompt !== "string" || Buffer.byteLength(acceptancePrompt) > HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES)) throw new Error("Bridge acceptance instructions are invalid or too large.");
-						const resolved = resolveRemoteHerdrResources(process.cwd(), { agent: resources.agent, ...(resources.skills ? { skills: resources.skills as string[] } : {}), ...(resources.toolCeiling ? { toolCeiling: resources.toolCeiling as string[] } : {}), ...(resources.reads !== undefined ? { reads: resources.reads as string[] | false } : {}) }, context ? pi.getActiveTools() : []); resolvedContextPolicy = resolved;
+						const resolved = resolveRemoteHerdrResources(process.cwd(), { agent: resources.agent, ...(resources.skills ? { skills: resources.skills as string[] } : {}), ...(resources.toolCeiling ? { toolCeiling: resources.toolCeiling as string[] } : {}), ...(resources.reads !== undefined ? { reads: resources.reads as string[] | false } : {}) }, context ? pi.getActiveTools() : [], context?.isProjectTrusted?.() ?? false); resolvedContextPolicy = resolved;
 						// Appended after the remote agent's own prompt, as a local child's system prompt carries it.
 						resolvedSystemPrompt = acceptancePrompt ? `${resolved.systemPrompt}\n${acceptancePrompt}` : resolved.systemPrompt;
 						// A local child gets watchdog_diff from the prompt runtime, which a placed child never loads.
 						if (resolved.tools.includes(WATCHDOG_DIFF_TOOL_NAME) && !pi.getAllTools().some((tool) => tool.name === WATCHDOG_DIFF_TOOL_NAME)) pi.registerTool(createWatchdogDiffTool(captureWatchdogDiffBaseline(process.cwd()), { workingTreeAtLaunch: true }));
 						pi.setActiveTools(resolved.tools); const acknowledged = context ? pi.getActiveTools() : []; const missing = resolved.tools.filter((tool) => !acknowledged.includes(tool)), extra = acknowledged.filter((tool) => !resolved.tools.includes(tool));
 						if (missing.length || extra.length) throw new Error(`Remote Pi did not apply the resolved active-tool set exactly (${[...(missing.length ? [`not available: ${missing.join(", ")}`] : []), ...(extra.length ? [`unexpected: ${extra.join(", ")}`] : [])].join("; ")}).`);
+						configuring = undefined;
 						configured = true; send({ type: "configured", requestId: frame.requestId, nativeSessionId, agent: resolved.agent, skills: resolved.skills, model: context?.model?.provider && context.model.id ? `${context.model.provider}/${context.model.id}` : undefined, thinkingLevel: pi.getThinkingLevel?.(), tools: acknowledged }); continue;
 					}
 					if (frame.type !== "prepare" || typeof frame.requestId !== "string" || pending.has(frame.requestId) || !configured) throw new Error("Invalid, duplicate, or unconfigured bridge request.");
@@ -212,7 +226,12 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 					pending.set(frame.requestId, { operation: operation as PendingRequest["operation"], ...(text !== undefined ? { text } : {}), ...(typeof frame.supervisorId === "string" ? { supervisorId: frame.supervisorId } : {}), ...(error !== undefined ? { error } : {}) });
 					send({ type: "prepared", requestId: frame.requestId, nativeSessionId });
 				}
-			} catch (error) { context?.ui?.notify(`pi-subagents bridge: ${(error as Error).message}`, "error"); socket.destroy(error as Error); }
+			} catch (error) {
+				context?.ui?.notify(`pi-subagents bridge: ${(error as Error).message}`, "error");
+				// end() flushes the frame before the socket closes; it is not journaled, so a reconnect does not replay it.
+				if (configuring !== undefined) socket.end(encodeHerdrPiFrame({ protocol: HERDR_PI_PROTOCOL, runId, type: "configure-failed", requestId: configuring, message: (error as Error).message.slice(0, 4096) }));
+				else socket.destroy(error as Error);
+			}
 		});
 		// Without a listener, a protocol error or peer reset is an uncaught exception that ends the child Pi.
 		socket.on("error", () => {});

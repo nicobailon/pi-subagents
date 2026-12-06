@@ -43,11 +43,21 @@ it("native reviewer consumes nested persona results via exact, prefix, and aggre
 		const audit = fs.readFileSync(auditPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
 		for (const model of ["reviewer", "arm-a", "arm-b"]) {
 			assert.ok(audit.some((entry) => entry.model === model && entry.content.some((part: { text?: string }) => part.text === `CONSUMED_${model}: PERSONA_EVIDENCE`)), `${model} must actually read and consume its descendants' findings`);
-			const readPaths: string[] = audit.filter((entry) => entry.model === model).flatMap((entry) => entry.content.filter((part: { name?: string }) => part.name === "read").map((part: { arguments: { path: string } }) => part.arguments.path));
-			assert.equal(readPaths.length, model === "arm-a" ? 2 : 1);
-			for (const file of readPaths) {
-				assert.ok(fs.existsSync(file));
+			const readTurns: string[][] = audit.filter((entry) => entry.model === model)
+				.map((entry) => entry.content.filter((part: { name?: string }) => part.name === "read").map((part: { arguments: { path: string } }) => part.arguments.path))
+				.filter((paths: string[]) => paths.length > 0);
+			// First the addresses the wait reply named, then any saved child output those archives list by path.
+			const [referenced = [], ...followUps] = readTurns;
+			assert.equal(referenced.length, model === "arm-a" ? 2 : 1);
+			for (const file of referenced) {
+				assert.ok(fs.existsSync(file), `${model} was given ${file}, which no longer exists`);
+				assert.equal(path.basename(path.dirname(file)), "output-archives", "a wait reply names the lasting completion archive");
 				assert.equal(file.startsWith(path.join(DIRS.results, "nested") + path.sep), model !== "reviewer", "ordinary workflow and nested result namespaces are both exercised");
+			}
+			assert.deepEqual(followUps.map((paths) => paths.length), [model === "arm-b" ? 1 : 2], `${model} reads each child's saved output the archives list`);
+			for (const file of followUps.flat()) {
+				assert.ok(fs.existsSync(file));
+				assert.match(path.basename(file), /_output\.md$/);
 			}
 		}
 	} finally {

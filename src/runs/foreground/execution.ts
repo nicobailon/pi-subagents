@@ -894,7 +894,7 @@ async function runSingleAttempt(
 		const mutatingFailures = createMutatingFailureState();
 		const mutatingFailureWindowMs = 5 * 60_000;
 		const currentToolDurationMs = (now: number) => progress.currentToolStartedAt ? Math.max(0, now - progress.currentToolStartedAt) : undefined;
-		const emitNeedsAttention = (now: number, input: { message?: string; reason?: ControlEvent["reason"]; recentFailureSummary?: string; currentTool?: string; toolCallId?: string; hasCommandController?: boolean; currentPath?: string; currentToolDurationMs?: number } = {}): boolean => {
+		const emitNeedsAttention = (now: number, input: { message?: string; reason?: ControlEvent["reason"]; recentFailureSummary?: string; currentTool?: string; toolCallId?: string; hasCommandController?: boolean; currentPath?: string; currentToolArgs?: string; currentToolDurationMs?: number } = {}): boolean => {
 			if (!controlConfig.enabled) return false;
 			const previous = progress.activityState;
 			progress.activityState = "needs_attention";
@@ -917,6 +917,7 @@ async function runSingleAttempt(
 				hasCommandController: input.hasCommandController,
 				currentToolDurationMs: input.currentToolDurationMs ?? currentToolDurationMs(now),
 				currentPath: input.currentPath ?? progress.currentPath,
+				currentToolArgs: input.currentToolArgs,
 				recentFailureSummary: input.recentFailureSummary,
 				taskPreview: task,
 			});
@@ -984,6 +985,7 @@ async function runSingleAttempt(
 					toolCallId,
 					hasCommandController,
 					currentPath: toolAttentionTarget.path,
+					currentToolArgs: toolAttentionTarget.args,
 					currentToolDurationMs: durationMs,
 				});
 			}
@@ -1500,9 +1502,12 @@ async function runSingleAttempt(
 						abortChild();
 					},
 				});
+				if (startup.signal.aborted) {
+					settle(undefined);
+					return;
+				}
 				messageBaseline = created.messages.length;
-				// A runtime replacement can stop a child that detached while it was still being created.
-				if (!hostStopReason) await created.prompt(`Task: ${task}`);
+				await created.prompt(`Task: ${task}`);
 				// A structured child that finished normally without calling structured_output gets one more turn (#2997).
 				if (options.structuredOutput
 					&& !structuredOutputToolInvoked
