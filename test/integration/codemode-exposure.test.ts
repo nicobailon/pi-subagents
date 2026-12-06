@@ -59,7 +59,7 @@ async function runCodemodeSession(responses: FauxResponseStep[], agents: Record<
 	}
 }
 
-test("a codemode script's launch runs async, and its wait is refused", { timeout: 60_000 }, async () => {
+test("a codemode script's launch runs async, it cannot call subagent_wait, and a foreground launch is refused", { timeout: 60_000 }, async () => {
 	const mockPi = createMockPi();
 	mockPi.install();
 	mockPi.onCall({ output: "probe done", delay: 2_000 });
@@ -68,26 +68,25 @@ test("a codemode script's launch runs async, and its wait is refused", { timeout
 		const messages = await runCodemodeSession([
 			(context) => {
 				declared = getCurrentTools(context.messages).map((tool) => tool.name);
-				return fauxAssistantMessage(fauxToolCall("subagent", {}), { stopReason: "toolUse" });
+				return script(`return await tools.subagent({ agent: "foreground-probe", task: "Probe" });`);
 			},
-			() => script(`return await tools.subagent({ agent: "foreground-probe", task: "Probe" });`),
 			() => script(`const out = [];
-for (const args of [{ action: "wait", all: true }, { agent: "foreground-probe", task: "Probe B", async: false }]) {
-	try { await tools.subagent(args); out.push("ran"); } catch (error) { out.push(String(error.message)); }
-}
+try { await tools.subagent_wait({ all: true }); out.push("ran"); } catch (error) { out.push(String(error.message)); }
+try { await tools.subagent({ agent: "foreground-probe", task: "Probe B", async: false }); out.push("ran"); } catch (error) { out.push(String(error.message)); }
 return JSON.stringify(out);`),
-			() => script(`return await tools.subagent({ action: "status" });`),
+			() => script(`return await tools.subagent_status({});`),
 			() => fauxAssistantMessage("Done."),
 		], { "foreground-probe": "---\nname: foreground-probe\ndescription: Defaults to foreground\nasync: false\n---\nProbe.\n" });
-		assert.ok(declared.includes("subagent") && declared.includes("codemode"), declared.join(", "));
-		const [guide, launched, refused, status] = toolResults(messages);
-		assert.match(guide!.text, /^subagent guide\./);
+		assert.ok(declared.includes("subagent") && declared.includes("subagent_wait") && declared.includes("codemode"), declared.join(", "));
+		const [launched, refused, status] = toolResults(messages);
 		assert.equal(launched?.isError, false, launched?.text);
 		const id = launched!.text.match(/Async: foreground-probe \[([0-9a-f-]+)\]/)?.[1];
 		assert.ok(id, launched!.text);
+		assert.match(refused!.text, /Output:\n\n/, refused!.text);
 		const refusals = JSON.parse(refused!.text.split("Output:\n\n")[1]!) as string[];
-		assert.match(refusals[0]!, /action 'wait' cannot run from a codemode script: the completion notice wakes the session; end the script/);
-		assert.match(refusals[1]!, /must be async: omit async or pass async:true/);
+		assert.match(refusals[0]!, /subagent_wait/, "subagent_wait is model-only, so a script cannot call it");
+		assert.notEqual(refusals[0], "ran");
+		assert.match(refusals[1]!, /^subagent launches from a codemode script must be async: omit async or pass async:true/);
 		assert.equal(mockPi.callCount(), 1, "only the forced-async launch started a child");
 		assert.match(status!.text, new RegExp(`${id} \\| running \\|`));
 	} finally {

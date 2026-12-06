@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type Message } from "@earendil-works/pi-ai";
+import { createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import registerSubagentExtension from "../../src/extension/index.ts";
 import { CHILD_LAUNCH_FACT, coreFronts, launchFacts, waitFront, type CoreToolOptions } from "../../src/extension/core-tools.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
 import { registerFronts } from "../../src/extension/typed-tools.ts";
 import { resolveDisabledFeatureSurface } from "../../src/shared/disabled-features.ts";
 import type { Details } from "../../src/shared/types.ts";
+import { createMockPi } from "../support/mock-pi.ts";
 
 const reply = (details: Partial<Details>, isError = false) => ({ content: [{ type: "text" as const, text: "ok" }], ...(isError ? { isError: true } : {}), details: { mode: "single", results: [], ...details } as Details });
 
@@ -129,5 +136,162 @@ describe("core tool definitions", () => {
 		assert.deepEqual(parent.map((front) => front.name), ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"]);
 		assert.equal(parent.find((front) => front.name === "subagent_wait"), waitFront());
 		assert.equal(JSON.stringify(coreFronts().map(({ name, description, parameters }) => ({ name, description, parameters }))), JSON.stringify(parent.map(({ name, description, parameters }) => ({ name, description, parameters }))));
+	});
+});
+
+type Session = Awaited<ReturnType<typeof createAgentSession>>["session"];
+type Call = [string, Record<string, unknown>];
+type Step = Call | Call[] | string;
+
+const mockPi = createMockPi();
+const priorAgentDir = process.env.PI_CODING_AGENT_DIR;
+const sessions: Session[] = [];
+let root: string;
+let agentDir: string;
+
+const UI_CONTEXT = {
+	...Object.fromEntries(["select", "confirm", "input", "onTerminalInput", "setStatus", "setWorkingMessage", "setWorkingVisible", "setWorkingIndicator", "setHiddenThinkingLabel", "setWidget", "setFooter", "setHeader", "setTitle", "custom", "pasteToEditor", "setEditorText", "getEditorText", "editor", "addAutocompleteProvider", "setEditorComponent", "getEditorComponent", "getAllThemes", "getTheme", "setTheme", "getToolsExpanded", "setToolsExpanded", "notify"].map((name) => [name, () => undefined])),
+	theme: new Proxy({}, { get: () => (...args: unknown[]) => String(args.at(-1) ?? "") }),
+};
+
+async function startParent(steps: Step[], options: { ui?: boolean; extensions?: ExtensionFactory[]; onRequest?: (messages: Message[]) => void } = {}): Promise<Session> {
+	const faux = fauxProvider({ provider: "core-tools", models: [{ id: "local" }], tokensPerSecond: 100_000 });
+	faux.setResponses(Array.from({ length: 40 }, () => (context) => {
+		options.onRequest?.(context.messages as Message[]);
+		const next = steps.shift() ?? "ok";
+		if (typeof next === "string") return fauxAssistantMessage(next);
+		const calls = (Array.isArray(next[0]) ? next : [next]) as Call[];
+		return fauxAssistantMessage(calls.map(([name, args]) => fauxToolCall(name, args)), { stopReason: "toolUse" });
+	}));
+	const settingsManager = SettingsManager.inMemory({});
+	const resourceLoader = new DefaultResourceLoader({
+		cwd: root, agentDir, settingsManager,
+		noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+		extensionFactories: [registerSubagentExtension, ...(options.extensions ?? []), (pi) => pi.registerProvider(faux.provider)],
+	});
+	await resourceLoader.reload();
+	const modelRuntime = await ModelRuntime.create({ authPath: path.join(agentDir, "auth.json"), modelsPath: path.join(agentDir, "models.json"), allowModelNetwork: false });
+	const { session } = await createAgentSession({ cwd: root, agentDir, settingsManager, resourceLoader, modelRuntime, model: faux.getModel("local"), sessionManager: SessionManager.inMemory(root), noTools: "builtin" });
+	await session.bindExtensions(options.ui ? { uiContext: UI_CONTEXT as never } : {});
+	sessions.push(session);
+	return session;
+}
+
+const results = (session: Session) => (session.messages as Array<{ role: string; toolName?: string; isError?: boolean; details?: { timeoutMs?: number }; content?: Array<{ text?: string }> }>)
+	.filter((message) => message.role === "toolResult")
+	.map((message) => ({ tool: message.toolName, isError: message.isError === true, timeoutMs: message.details?.timeoutMs, text: (message.content ?? []).map((part) => part.text ?? "").join("\n") }));
+const notices = (session: Session) => (session.messages as Array<{ role: string; customType?: string; content?: unknown }>)
+	.filter((message) => message.role === "custom" && message.customType === "subagent-notify").map((message) => String(message.content));
+
+describe("the parent session's subagent tools", () => {
+	before(() => {
+		root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-core-tools-"));
+		agentDir = path.join(root, "agent");
+		fs.mkdirSync(path.join(agentDir, "agents"), { recursive: true });
+		fs.writeFileSync(path.join(agentDir, "agents", "probe.md"), "---\nname: probe\ndescription: Probe\ntools: read\ndefaultContext: fresh\n---\nDo the task.\n");
+		fs.writeFileSync(path.join(agentDir, "agents", "timed.md"), "---\nname: timed\ndescription: Timed\ntools: read\ntimeoutMs: 7200000\ndefaultContext: fresh\n---\nDo the task.\n");
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		mockPi.install();
+	});
+
+	after(async () => {
+		for (const session of sessions) {
+			await (session.extensionRunner as unknown as { emit(event: unknown): Promise<void> }).emit({ type: "session_shutdown", reason: "quit" });
+			session.dispose();
+		}
+		mockPi.uninstall();
+		if (priorAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = priorAgentDir;
+		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+	});
+
+	it("refuse unknown fields and the old call shapes with a text naming what replaced them", { timeout: 60_000 }, async () => {
+		const refused: Step[] = [
+			["subagent", { agent: "probe", task: "Inspect", bogus: 1 }],
+			["subagent", { action: "status" }],
+			["subagent", { action: "schedule.create", name: "nightly" }],
+			["subagent", { agent: "probe", task: "Inspect", options: { action: "schedule.create" } }],
+			["subagent", { workflow: "parallel", args: { tasks: [{ agent: "probe", task: "a" }] } }],
+			"done",
+		];
+		const withoutSearch = await startParent([...refused]);
+		await withoutSearch.prompt("go");
+		const [unknown, action, rare, packed, workflow] = results(withoutSearch);
+		assert.match(unknown!.text, /bogus/);
+		assert.equal(action!.text, 'subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have tools of their own: find them with tool_search, by what you want to do (for example "schedule").');
+		for (const reply of [rare!, packed!]) assert.match(reply.text, /^subagent: 'schedule\.create' is done by subagent_schedule, a tool this session loads through Pi's tool_search, and tool_search is not registered here\. Start Pi with -e builtin:tool-search/);
+		assert.equal(workflow!.text, "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.");
+		assert.ok([unknown, action, rare, packed, workflow].every((reply) => reply!.isError));
+
+		const withSearch = await startParent([...refused], { extensions: [createToolSearchExtension()] });
+		await withSearch.prompt("go");
+		assert.equal(results(withSearch)[2]!.text, action!.text, "with tool_search the rare action gets the same text as any other");
+		assert.equal(mockPi.callCount(), 0, "nothing launched");
+	});
+
+	it("launch several children from tasks, and end a foreground reply with how to continue it, with no tips and no notes on the notice", { timeout: 60_000 }, async () => {
+		mockPi.reset();
+		mockPi.onCall({ output: "done" });
+		const steps: Step[] = [
+			["subagent", { tasks: [{ agent: "probe", task: "a" }, { agent: "probe", task: "b" }], async: false }],
+			["subagent", { agent: "probe", task: "Inspect", async: false }],
+			["subagent", { agent: "reviewer", task: "Review" }],
+			"launched",
+		];
+		const session = await startParent(steps);
+		await session.prompt("go");
+		const [parallel, single, background] = results(session);
+		assert.equal(parallel!.isError, false, parallel!.text);
+		const id = /\nRun ([0-9a-f]{8}) is done\. To continue it: subagent_resume\(\{id:"\1", message\}\)$/.exec(single!.text)?.[1];
+		assert.ok(id, single!.text);
+		assert.equal(background!.isError, false, background!.text);
+		for (const reply of results(session)) assert.doesNotMatch(reply.text, /Next:|Other agents here|action:"guide"|subagent guide|\{action:/);
+		const deadline = Date.now() + 30_000;
+		while (notices(session).length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+		await session.waitForIdle();
+		assert.equal(mockPi.callCount(), 4, "two tasks, one foreground run, one background review");
+		const [notice] = notices(session);
+		assert.ok(notice, "the background run's completion notice arrived");
+		assert.doesNotMatch(notice!, /Results are evidence|Reviewer findings|A failed run blocks its lane/);
+	});
+
+	it("give default background launches and resumes no deadline with a UI and 30 minutes without one, and keep an agent's own timeoutMs on resume", { timeout: 120_000 }, async () => {
+		for (const ui of [true, false]) {
+			mockPi.reset();
+			mockPi.onCall({ output: "done" });
+			mockPi.onCall({ output: "slow", delay: 20_000 });
+			const steps: Step[] = [["subagent", { agent: "probe", task: "Inspect", async: false }], ["subagent", { agent: "probe", task: "Background" }], ["subagent", { agent: "timed", task: "Timed", async: false }], "launched"];
+			mockPi.onCall({ output: "done" });
+			const session = await startParent(steps, { ui });
+			await session.prompt("go");
+			const [ran, , timed] = results(session);
+			const id = /\nRun ([0-9a-f]{8}) is done\./.exec(ran!.text)?.[1];
+			const timedId = /\nRun ([0-9a-f]{8}) is done\./.exec(timed!.text)?.[1];
+			assert.ok(id && timedId, `${ran!.text}\n${timed!.text}`);
+			steps.push(["subagent_resume", { id, message: "More" }], ["subagent_resume", { id: timedId, message: "More" }], "resumed");
+			await session.prompt("go");
+			const [, launched, , resumed, resumedTimed] = results(session);
+			assert.deepEqual([launched!.timeoutMs, resumed!.timeoutMs], ui ? [undefined, undefined] : [1_800_000, 1_800_000], results(session).map((reply) => reply.text).join("\n---\n"));
+			assert.equal(resumedTimed!.timeoutMs, 7_200_000, resumedTimed!.text);
+		}
+	});
+
+	it("stop or interrupt a list of ids in one call, one line per entry", { timeout: 90_000 }, async () => {
+		mockPi.reset();
+		mockPi.onCall({ output: "slow", delay: 20_000 });
+		const steps: Step[] = [["subagent", { agent: "probe", task: "Live" }], ["subagent", { agent: "probe", task: "Ended" }]];
+		let live = "";
+		let ended = "";
+		const session = await startParent(steps, {
+			onRequest: (messages) => {
+				if (live || steps.length > 0) return;
+				const texts = messages.filter((message) => message.role === "toolResult").map((message) => (message.content as Array<{ text?: string }>).map((part) => part.text ?? "").join("\n"));
+				[live, ended] = texts.flatMap((text) => /Async: probe \[([^\]]+)\]/.exec(text)?.[1] ?? []);
+				steps.push(["subagent_stop", { ids: [ended] }], ["subagent_wait", { id: ended }], ["subagent_stop", { ids: [live, ended, "x9-missing"] }], ["subagent_stop", { ids: [ended, "x9-missing"], interrupt: true }], "stopped");
+			},
+		});
+		await session.prompt("go");
+		const [stopped, interrupted] = results(session).slice(-2);
+		assert.equal(stopped!.text, `Stop requested for async run ${live}.\nNo running or queued async run was found for '${ended}'.\nNo stoppable async run found for 'x9-missing'.`);
+		assert.equal(interrupted!.text, `No running async run with an interrupt-capable pid was found for '${ended}'.\nNo interrupt-capable run found for 'x9-missing'.`);
 	});
 });

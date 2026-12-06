@@ -87,11 +87,11 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		const notifications: Array<{ text: string; level: string }> = [];
 		const staleSends: SentMessage[] = [];
 		let stale = false;
-		let tool: Tool | undefined;
+		const tools = new Map<string, Tool>();
 		const pi = new Proxy({
 			events: createEventBus(),
 			on(event: string, handler: Handler) { handlers.set(event, [...(handlers.get(event) ?? []), handler]); },
-			registerTool(definition: Tool & { name: string }) { if (definition.name === "subagent") tool = definition; },
+			registerTool(definition: Tool & { name: string }) { tools.set(definition.name, definition); },
 			sendMessage(message: SentMessage["message"], sendOptions?: SentMessage["options"]) {
 				// Pi makes a runtime's pi stale once its session shuts down.
 				if (stale) { staleSends.push({ message, options: sendOptions }); throw new Error("This extension ctx is stale after session replacement or reload."); }
@@ -120,9 +120,9 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		const shutDownNow = (shutdownReason: string) => { stale = true; return Promise.all((handlers.get("session_shutdown") ?? []).map((handler) => handler({ reason: shutdownReason }, ctx))); };
 		options.atSessionStart?.({ shutDownNow });
 		await Promise.all(started);
-		assert.ok(tool, "subagent tool registered");
+		assert.ok(tools.get("subagent_workflow"), "subagent_workflow tool registered");
 		const autoResumeMessages = () => sent.filter((entry) => entry.message.customType === "subagent-auto-resume");
-		return { tool, ctx, sent, notifications, staleSends: () => staleSends, autoResumeMessages, shutDown: async (shutdownReason: string) => { stale = true; for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: shutdownReason }, ctx); } };
+		return { tool: (name: string) => tools.get(name)!, ctx, sent, notifications, staleSends: () => staleSends, autoResumeMessages, shutDown: async (shutdownReason: string) => { stale = true; for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: shutdownReason }, ctx); } };
 	};
 
 	type SavedLaunch = WorkflowLaunch & { scriptDigest: string };
@@ -157,7 +157,7 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		mockPi.onCall({ matchArgIncludes: `Stage three ${nonce}`, output: "stage three done" });
 
 		const first = await startRuntime("startup", sessionId);
-		const launched = await first.tool.execute("auto-reload-launch", { workflow: `./${nonce}.js`, async: true }, new AbortController().signal, undefined, first.ctx);
+		const launched = await first.tool("subagent_workflow").execute("auto-reload-launch", { file: `./${nonce}.js`, async: true }, new AbortController().signal, undefined, first.ctx);
 		const sourceId = launched.details.asyncId;
 		assert.ok(sourceId, launched.content[0]?.text);
 		const stage2RunId = await waitUntil("stage2 to start", () => readStatusFile(sourceId)?.steps?.find((step) => step.workflowKey === "stage2" && step.async === true)?.runId);
@@ -236,7 +236,7 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		const runtime = await startRuntime("startup", sessionId);
 		assert.equal(readStatusFile(forgedId)?.workflow?.stopCause, "owner-exited");
 		assert.match(JSON.parse(fs.readFileSync(path.join(DIRS.async, forgedId, "resume-refused.json"), "utf-8")).reason, /^launch\.json is missing/);
-		await assert.rejects(runtime.tool.execute(`resume-${nonce}`, { action: "resume", id: forgedId }, new AbortController().signal, undefined, runtime.ctx), new RegExp(`^Error: Cannot resume workflow '${forgedId}': launch\\.json is missing`));
+		await assert.rejects(runtime.tool("subagent_resume").execute(`resume-${nonce}`, { id: forgedId }, new AbortController().signal, undefined, runtime.ctx), new RegExp(`^Error: Cannot resume workflow '${forgedId}': launch\\.json is missing`));
 		await runtime.shutDown("quit");
 		await (await startRuntime("startup", sessionId)).shutDown("quit");
 		assert.deepEqual(resumedRuns(forgedId), []);
@@ -308,7 +308,7 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		// Another session relaunches it through options.reuseFrom, which repairs it there.
 		const other = await startRuntime("startup", `session-${nonce}-other`);
 		fs.writeFileSync(path.join(tempDir, `${nonce}.js`), script);
-		const launched = await other.tool.execute("repaired-elsewhere", { workflow: `./${nonce}.js`, async: true, mission: false, reuseFrom: sourceId }, new AbortController().signal, undefined, other.ctx);
+		const launched = await other.tool("subagent_workflow").execute("repaired-elsewhere", { file: `./${nonce}.js`, async: true, options: { mission: false, reuseFrom: sourceId } }, new AbortController().signal, undefined, other.ctx);
 		const relaunchId = launched.details.asyncId;
 		assert.ok(relaunchId, launched.content[0]?.text);
 		assert.equal(readStatusFile(sourceId)?.workflow?.stopCause, "owner-exited");
@@ -392,7 +392,7 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		fs.writeFileSync(path.join(tempDir, `${nonce}.js`), `const held = await runs.run("held", { agent: "echo", task: "Held ${nonce}" }); return held.output;`);
 		mockPi.onCall({ matchArgIncludes: `Held ${nonce}`, waitForPath: release, output: "held done" });
 		const launchHeld = async (runtime: Awaited<ReturnType<typeof startRuntime>>) => {
-			const launched = await runtime.tool.execute(`launch-${nonce}`, { workflow: `./${nonce}.js`, async: true }, new AbortController().signal, undefined, runtime.ctx);
+			const launched = await runtime.tool("subagent_workflow").execute(`launch-${nonce}`, { file: `./${nonce}.js`, async: true }, new AbortController().signal, undefined, runtime.ctx);
 			const runId = launched.details.asyncId;
 			assert.ok(runId, launched.content[0]?.text);
 			await waitUntil("the held child to start", () => readStatusFile(runId)?.steps?.some((step) => step.workflowKey === "held" && step.status === "running"));

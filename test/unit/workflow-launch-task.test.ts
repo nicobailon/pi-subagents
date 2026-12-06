@@ -92,7 +92,7 @@ it("a task a tool_call handler sets on subagent_launch is what the workflow chil
 
 	mockPi.reset();
 	mockPi.onCall({ output: "done" });
-	await callTool(parent, "subagent", { workflow: "parallel", args: { tasks: [{ agent: "probe", task: "/better add a flag" }, { agent: "probe", task: "review the diff" }] }, async: false });
+	await callTool(parent, "subagent", { tasks: [{ agent: "probe", task: "/better add a flag" }, { agent: "probe", task: "review the diff" }], async: false });
 	assert.deepEqual(childPrompts().sort(), ["Task: Deepened: add a flag", "Task: review the diff"]);
 
 	// A background workflow starts its child after the subagent call has returned.
@@ -105,9 +105,9 @@ it("a task a tool_call handler sets on subagent_launch is what the workflow chil
 });
 
 it("a chain step's task is offered after {previous} is filled in, and the change reaches that step", { timeout: 60_000 }, async () => {
-	// A top-level chain is accepted only when workflow scripts are off.
+	// A chain is accepted only when workflow scripts are off.
 	const parent = await startParent({ disabledFeatures: ["workflow-scripts"] });
-	await callTool(parent, "subagent", { async: false, chain: [{ agent: "probe", task: "first step" }, { agent: "probe", task: "/better build on {previous}" }] });
+	await callTool(parent, "subagent", { async: false, options: { chain: [{ agent: "probe", task: "first step" }, { agent: "probe", task: "/better build on {previous}" }] } });
 	const prompts = childPrompts();
 	assert.equal(prompts.length, 2);
 	assert.equal(prompts[0], "Task: first step");

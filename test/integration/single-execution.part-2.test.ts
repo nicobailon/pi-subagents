@@ -861,11 +861,11 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			const startRuntime = async (reason: string) => {
 				const bus = createEventBus();
 				const handlers = new Map<string, Handler[]>();
-				let tool: Tool | undefined;
+				const tools = new Map<string, Tool>();
 				const pi = new Proxy({
 					events: bus,
 					on(event: string, handler: Handler) { handlers.set(event, [...(handlers.get(event) ?? []), handler]); },
-					registerTool(definition: Tool & { name: string }) { if (definition.name === "subagent") tool = definition; },
+					registerTool(definition: Tool & { name: string }) { tools.set(definition.name, definition); },
 					sendMessage() {},
 					getSessionName() { return undefined; },
 				}, { get: (target, prop) => prop in target ? target[prop as keyof typeof target] : () => undefined });
@@ -877,8 +877,8 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 					if (previousChildEnv !== undefined) process.env[SUBAGENT_CHILD_ENV] = previousChildEnv;
 				}
 				for (const handler of handlers.get("session_start") ?? []) await handler({ reason }, ctx);
-				assert.ok(tool, "subagent tool registered");
-				return { bus, tool, shutDown: async (shutdownReason: string) => { for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: shutdownReason }, ctx); } };
+				assert.ok(tools.get("subagent"), "subagent tool registered");
+				return { bus, tool: (name: string) => tools.get(name)!, shutDown: async (shutdownReason: string) => { for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: shutdownReason }, ctx); } };
 			};
 
 			const first = await startRuntime("startup");
@@ -888,11 +888,11 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			let runId: string | undefined;
 			try {
 				if (mode === "single") {
-					const launched = await first.tool.execute("detach-before-replace", { agent: "asker", task: "Ask, then finish", async: false }, new AbortController().signal, undefined, ctx);
+					const launched = await first.tool("subagent").execute("detach-before-replace", { agent: "asker", task: "Ask, then finish", async: false }, new AbortController().signal, undefined, ctx);
 					assert.equal(launched.details.results[0]?.detached, true, launched.content[0]?.text);
 					runId = launched.details.runId;
 				} else {
-					const started = await first.tool.execute("workflow-before-replace", { workflow: "parallel", args: { tasks: [{ agent: "asker", task: "Ask, then finish" }] }, async: true }, new AbortController().signal, undefined, ctx);
+					const started = await first.tool("subagent").execute("workflow-before-replace", { tasks: [{ agent: "asker", task: "Ask, then finish" }], async: true }, new AbortController().signal, undefined, ctx);
 					assert.ok(started.details.asyncDir, started.content[0]?.text);
 					const deadline = Date.now() + 10_000;
 					while ((!detachAccepted || !runId) && Date.now() < deadline) {
@@ -918,7 +918,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			await first.shutDown("reload");
 			const second = await startRuntime("reload");
 			try {
-				const status = await second.tool.execute("status-after-replace", { action: "status", id: runId }, new AbortController().signal, undefined, ctx);
+				const status = await second.tool("subagent_status").execute("status-after-replace", { id: runId }, new AbortController().signal, undefined, ctx);
 				const statusText = status.content[0]?.text ?? "";
 				assert.match(statusText, /asker: Ask, then finish stopped/);
 				assert.match(statusText, /runtime that ran it was replaced/);
@@ -937,7 +937,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 				assert.doesNotMatch(JSON.stringify(child?.session?.messages ?? []), /finished after replacement/);
 
 				mockPi.onCall({ output: "resumed after replacement" });
-				const resumed = await second.tool.execute("resume-after-replace", { action: "resume", id: runId, message: "Continue from where you stopped.", async: true }, new AbortController().signal, undefined, ctx);
+				const resumed = await second.tool("subagent_resume").execute("resume-after-replace", { id: runId, message: "Continue from where you stopped.", options: { async: true } }, new AbortController().signal, undefined, ctx);
 				assert.equal(resumed.isError, undefined, resumed.content[0]?.text);
 				assert.match(resumed.content[0]?.text ?? "", new RegExp(`Revived foreground subagent from ${runId}`));
 				const resultFile = path.join(DIRS.results, `${resumed.details.asyncId}.json`);

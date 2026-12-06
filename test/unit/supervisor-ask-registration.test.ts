@@ -739,7 +739,7 @@ describe("supervisor ask registration", () => {
 				// Exercise the production stale-context clearing path, not direct state assignment.
 				for (const handler of handlers.get("session_before_compact") ?? []) await handler({ reason: "threshold", signal: new AbortController().signal });
 				const live = { cwd: root, hasUI: false, isIdle() { return false; }, ui: ctx.ui, modelRegistry: ctx.modelRegistry, sessionManager: { getSessionId() { return owner; }, getSessionFile() { return sessionFile; }, getEntries() { return []; }, buildContextEntries() { return [{ type: "message", message: { role: "toolResult", details: { taught: ["guide"] } } }]; } } };
-				const tool = tools.get("subagent");
+				const tool = tools.get("subagent_reply");
 				return { call: (params) => tool.execute(randomUUID(), params, undefined, undefined, live), shutdown: async () => { for (const handler of handlers.get("session_shutdown") ?? []) await handler(); } };
 			}
 			function ask(owner) {
@@ -756,16 +756,16 @@ describe("supervisor ask registration", () => {
 				const owner = randomUUID();
 				runtime = await start(owner);
 				const first = ask(owner);
-				assert.match(JSON.stringify(await runtime.call({ action: "reply", replyTo: first, message: "Approved" })), new RegExp(first));
+				assert.match(JSON.stringify(await runtime.call({ replyTo: first, message: "Approved" })), new RegExp(first));
 				await runtime.shutdown();
 				const afterShutdown = ask(owner);
-				await assert.rejects(runtime.call({ action: "reply", replyTo: afterShutdown, message: "No authority" }), /No pending supervisor request found/);
+				await assert.rejects(runtime.call({ replyTo: afterShutdown, message: "No authority" }), /No pending supervisor request found/);
 				runtime = undefined;
 				const replacement = randomUUID();
 				runtime = await start(replacement);
-				await assert.rejects(runtime.call({ action: "reply", replyTo: afterShutdown, message: "Foreign" }), /No pending supervisor request found/);
+				await assert.rejects(runtime.call({ replyTo: afterShutdown, message: "Foreign" }), /No pending supervisor request found/);
 				const next = ask(replacement);
-				assert.match(JSON.stringify(await runtime.call({ action: "reply", replyTo: next, message: "Approved" })), new RegExp(next));
+				assert.match(JSON.stringify(await runtime.call({ replyTo: next, message: "Approved" })), new RegExp(next));
 			} finally {
 				await runtime?.shutdown();
 				// No process or watcher of this script holds these; Windows can briefly hold a just-written file.

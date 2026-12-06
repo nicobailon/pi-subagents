@@ -184,13 +184,14 @@ describe("watchdog turn delta formatter", () => {
 			{ name: "subagent_agents", arguments: {} },
 			{ name: "subagent_status", arguments: { id: "r-1", view: "debug" } },
 			{ name: "subagent_workflow", arguments: { file: "./ci/sweep.js", validate: true } },
+			{ name: "subagent", arguments: { tasks: [{ agent: "scout", task: "a" }, { agent: "scout", task: "b" }] } },
 		].map((call, index) => ({ type: "toolCall", id: `call-${index}`, ...call }));
 		const activity = formatWatchdogOrchestrationActivity({
 			type: "turn_end",
 			message: { content: calls },
 			toolResults: calls.map((call) => ({ role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: `answered ${call.id}` }] })),
 		});
-		for (const id of ["call-0", "call-1", "call-2"]) assert.match(activity, new RegExp(`answered ${id}\\b`));
+		for (const id of ["call-0", "call-1", "call-2", "call-6"]) assert.match(activity, new RegExp(`answered ${id}\\b`));
 		for (const id of ["call-3", "call-4", "call-5"]) assert.doesNotMatch(activity, new RegExp(`answered ${id}\\b`));
 		assert.match(activity, /Tool call: subagent_wait/);
 	});

@@ -184,7 +184,7 @@ export function formatWatchdogOrchestrationActivity(event: unknown): string {
 		if (!call.arguments || typeof call.arguments !== "object") continue;
 		const args = liftArgsFields(call.arguments);
 		const eligible = (call.name === "subagent" && ((typeof args.action === "string" && ["status", "resume", "interrupt", "steer", "stop", "wait", "reply"].includes(args.action))
-			|| (args.action === undefined && (typeof args.agent === "string" || args.workflow !== undefined))))
+			|| (args.action === undefined && (typeof args.agent === "string" || args.workflow !== undefined || Array.isArray(args.tasks)))))
 			|| isOrchestrationActivityTool(call.name, args);
 		if (!eligible) continue;
 		const result = turn.toolResults.find((value) => {

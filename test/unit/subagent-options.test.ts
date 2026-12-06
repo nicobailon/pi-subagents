@@ -136,17 +136,18 @@ describe("subagent tool options", () => {
 });
 
 describe("registered subagent tools with options", () => {
-	it("run management, control, schedule, and launch fields from options or the top level end to end", () => {
+	it("run management, control, schedule, and launch fields through the typed tools end to end", () => {
 		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-options-"));
 		fs.writeFileSync(path.join(cwd, "flow.js"), "return 1;\n");
 		const script = String.raw`
 			import assert from "node:assert/strict";
+			import { validateToolArguments } from "@earendil-works/pi-ai";
 			import registerSubagentExtension from "./index.ts";
 			import registerFanoutChildSubagentExtension from "./src/extension/fanout-child.ts";
 			const tools = {};
 			const makePi = (name) => new Proxy({
 				events: { on() { return () => {}; }, emit() {} },
-				registerTool(tool) { if (tool.name === (name === "fanout" ? "subagent_status" : "subagent")) tools[name] = tool; },
+				registerTool(tool) { tools[name + ":" + tool.name] = tool; },
 				registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
 			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
 			registerSubagentExtension(makePi("parent"));
@@ -157,22 +158,20 @@ describe("registered subagent tools with options", () => {
 				modelRegistry: { getAvailable() { return []; } },
 			};
 			const text = (result) => result.content.map((part) => part.text ?? "").join("\n");
-			const call = (params, tool = tools.parent) => tool.execute("options-e2e", params, new AbortController().signal, undefined, ctx);
+			const call = (tool, params) => tools[tool.includes(":") ? tool : "parent:" + tool].execute("options-e2e", params, new AbortController().signal, undefined, ctx);
 
-			assert.doesNotMatch(text(await call({ action: "status" })), /No active subagent fleet/);
-			assert.match(text(await call({ action: "status", options: { view: "fleet" } })), /No active subagent fleet/);
-			assert.match(text(await call({ action: "status", view: "fleet" })), /No active subagent fleet/);
-			await assert.rejects(call({ action: "status", runId: "missing-run", view: "transcript" }), /Transcript target: run missing-run/);
-			await assert.rejects(call({ view: "fleet" }, tools.fanout), /Child-safe subagent fleet view is unavailable/);
-			await assert.rejects(call({ action: "status", id: "missing-run", options: { view: "transcript", lines: 5 } }), /Transcript target: run missing-run/);
-			await assert.rejects(call({ action: "steer", id: "missing-run", message: "focus", options: { mode: "plan" } }), /action='steer' mode must be/);
-			assert.match(text(await call({ action: "schedule.create", workflow: "./flow.js", options: { every: "1h", name: "nightly" } })), /Trigger: every 1h/);
-			assert.match(text(await call({ action: "validate", options: { script: "return 1;" } })), /"ok":true/);
-			await assert.rejects(call({ workflow: "./flow.js", options: { script: "return 1;" } }), /options\.script replaces workflow/);
-			await assert.rejects(call({ agent: "worker", task: "scan", options: { acceptance: "checked", timeoutMs: 3000000000 } }), /timeoutMs must be a positive integer no larger/);
+			assert.doesNotMatch(text(await call("subagent_status", {})), /No active subagent fleet/);
+			assert.match(text(await call("subagent_status", { view: "fleet" })), /No active subagent fleet/);
+			await assert.rejects(call("subagent_status", { id: "missing-run", view: "transcript" }), /Transcript target: run missing-run/);
+			await assert.rejects(call("fanout:subagent_status", { view: "fleet" }), /Child-safe subagent fleet view is unavailable/);
+			await assert.rejects(call("subagent_status", { id: "missing-run", view: "transcript", lines: 5 }), /Transcript target: run missing-run/);
+			assert.throws(() => validateToolArguments(tools["parent:subagent_steer"], { type: "toolCall", id: "steer", name: "subagent_steer", arguments: { id: "missing-run", message: "focus", mode: "plan" } }), /mode: must be equal to one of the allowed values/);
+			assert.match(text(await call("subagent_schedule", { op: "create", file: "./flow.js", every: "1h", name: "nightly" })), /Trigger: every 1h/);
+			assert.match(text(await call("subagent_workflow", { validate: true, script: "return 1;" })), /"ok":true/);
+			await assert.rejects(call("subagent_workflow", { file: "./flow.js", script: "return 1;" }), /subagent_workflow: pass one of script, file or name/);
+			await assert.rejects(call("subagent", { agent: "worker", task: "scan", timeoutMs: 3000000000, options: { acceptance: "checked" } }), /timeoutMs must be a positive integer no larger/);
 			const theme = { fg(_name, value) { return value; }, bold(value) { return value; } };
-			assert.match(tools.parent.renderCall({ workflow: true, options: { preflight: { version: 1, lanes: [] } } }, theme).text, /preflight/);
-			assert.match(tools.parent.renderCall({ workflow: true, preflight: { version: 1, lanes: [] } }, theme).text, /preflight/);
+			assert.match(tools["parent:subagent_workflow"].renderCall({ options: { preflight: { version: 1, lanes: [] } } }, theme).text, /preflight/);
 		`;
 		const env = { ...process.env };
 		delete env[SUBAGENT_CHILD_ENV];

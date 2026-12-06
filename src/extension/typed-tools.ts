@@ -1,6 +1,7 @@
 import type { TSchema } from "typebox";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, ToolAnnotations, ToolDefinition, ToolExposure, ToolNamespace } from "@earendil-works/pi-coding-agent";
+import type { Component } from "@earendil-works/pi-tui";
 import { authorityConfirmTitle, managementActionAuthority, type AuthorityPolicyConfig } from "../policy/authority.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import type { Details } from "../shared/types.ts";
@@ -32,6 +33,8 @@ export interface FrontDeps {
 	run: Run;
 	authorityPolicy?: AuthorityPolicyConfig;
 	renderResult?: ToolDefinition<TSchema, Details>["renderResult"];
+	/** The call row of each tool, by tool name. */
+	renderCall?(tool: string, args: Record<string, unknown>, theme: Parameters<NonNullable<ToolDefinition<TSchema, Details>["renderCall"]>>[1]): Component;
 	/** Fact lines a successful reply ends with, such as how to continue a finished foreground run. */
 	facts?(tool: string, request: SubagentParamsLike, result: AgentToolResult<Details>, ctx: ExtensionContext): string[] | Promise<string[]>;
 }
@@ -158,6 +161,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 				return finalizeToolResult(result);
 			},
 			...(deps.renderResult ? { renderResult: deps.renderResult } : {}),
+			...(deps.renderCall ? { renderCall: (args: unknown, theme: Parameters<NonNullable<FrontDeps["renderCall"]>>[2]) => deps.renderCall!(front.name, args as Record<string, unknown>, theme) } : {}),
 		};
 		pi.registerTool(tool);
 	}
