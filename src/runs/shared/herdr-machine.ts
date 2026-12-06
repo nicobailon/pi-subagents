@@ -39,10 +39,6 @@ interface MachineSettingsEntry {
 	env?: Record<string, string>;
 	/** User settings only: run this machine's children in Rex panes reached over SSH at `ssh`. */
 	rex?: { ssh: string };
-	/** User settings only: the Pi executable on a Herdr Core machine; by default its login shell's `pi`. */
-	piBinary?: string;
-	/** The configured `cwd` exactly as written; Herdr Core machines use it verbatim. Set together with `cwd`, so a project override replaces both. */
-	rawCwd?: string;
 }
 
 export interface ResolveHerdrMachinePlacementInput {
@@ -187,7 +183,6 @@ function machineSettingsFrom(settings: Record<string, unknown>, keys: readonly s
 	if (record.cwd !== undefined) {
 		if (typeof record.cwd !== "string" || !record.cwd.trim()) throw new Error(`Subagent settings in '${filePath}' have invalid 'machines.${key}.cwd'; expected a non-empty string.`);
 		entry.cwd = validateRemoteCwd(record.cwd, key);
-		entry.rawCwd = record.cwd;
 	}
 	if (record.env !== undefined) {
 		if (!record.env || typeof record.env !== "object" || Array.isArray(record.env) || Object.entries(record.env).some(([name, item]) => !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) || typeof item !== "string")) {
@@ -203,11 +198,6 @@ function machineSettingsFrom(settings: Record<string, unknown>, keys: readonly s
 		if (typeof ssh !== "string") throw new Error(`Subagent settings in '${filePath}' have invalid 'machines.${key}.rex'; expected { "ssh": "<ssh target>" }.`);
 		entry.rex = { ssh: validateTarget(ssh, key) };
 	}
-	if (record.piBinary !== undefined) {
-		// Used verbatim on the machine: an absolute path, never trimmed, so padding is refused rather than rewritten.
-		if (typeof record.piBinary !== "string" || !path.posix.isAbsolute(record.piBinary) || record.piBinary !== record.piBinary.trim() || CONTROL_CHARS.test(record.piBinary)) throw new Error(`Subagent settings in '${filePath}' have invalid 'machines.${key}.piBinary'; expected an absolute path to Pi on that machine, without surrounding whitespace or control characters.`);
-		entry.piBinary = record.piBinary;
-	}
 	return entry;
 }
 
@@ -218,7 +208,6 @@ function readMachineSettings(cwd: string, keys: readonly string[]): MachineSetti
 	const user = machineSettingsFrom(readJsonObject(userPath), keys, userPath);
 	const project = projectPath === userPath ? undefined : machineSettingsFrom(readJsonObject(projectPath), keys, projectPath);
 	if (project?.rex) throw new Error(`Project settings '${projectPath}' set a Rex SSH host in 'machines'. Move the rex entry to your user settings '${userPath}'; only user settings choose which host a task runs on.`);
-	if (project?.piBinary) throw new Error(`Project settings '${projectPath}' set 'machines.*.piBinary'. Move it to your user settings '${userPath}'; only user settings choose which program a task runs.`);
 	if (!user && !project) return undefined;
 	return { ...user, ...project };
 }
@@ -245,21 +234,6 @@ function remoteMachineCwd(stepCwd: string | undefined, root: string | undefined,
 	if (step && isRemoteAbsolute(step)) return step;
 	if (!root) throw new Error(`No root for ${name} in this repo. Set subagents.machines.${name}.cwd in .pi/settings.json or pass an absolute cwd on that machine.`);
 	return step ? path.posix.join(root, step) : root;
-}
-
-/**
- * A Herdr Core machine's cwd, used verbatim: an absolute or `~` step cwd as given, a relative one appended to the root by
- * plain concatenation, so `..` and symlinks are resolved by the remote `cd -P`, never here. Nothing is trimmed or
- * normalized; a path with surrounding whitespace or control characters is refused.
- */
-function verbatimHerdrCoreCwd(stepCwd: string | undefined, root: string | undefined, name: string, requested: string): string {
-	const check = (value: string, what: string) => { if (value !== value.trim() || CONTROL_CHARS.test(value)) throw new Error(`Machine '${requested}' ${what} ${JSON.stringify(value)} has surrounding whitespace or control characters; Herdr Core placement uses the path exactly as written.`); return value; };
-	const step = stepCwd === undefined || stepCwd === "" ? undefined : check(stepCwd, "cwd");
-	if (step && isRemoteAbsolute(step)) return step;
-	if (!root) throw new Error(`No root for ${name} in this repo. Set subagents.machines.${name}.cwd in .pi/settings.json or pass an absolute cwd on that machine.`);
-	check(root, "root");
-	if (!isRemoteAbsolute(root)) throw new Error(`Machine '${requested}' root must be an absolute POSIX path or start with '~': ${JSON.stringify(root)}.`);
-	return step ? `${root.endsWith("/") ? root : `${root}/`}${step}` : root;
 }
 
 export function resolveHerdrMachinePlacement(input: ResolveHerdrMachinePlacementInput): HerdrMachinePlacement {
@@ -322,7 +296,7 @@ function resolveHerdrCoreLocalPlacement(input: { cwd: string; stepCwd?: string; 
 	return { provider: "herdr-core", id: REX_LOCAL_MACHINE, ...parent, cwd: resolveLocalLaunchCwd(input.cwd, input.stepCwd) };
 }
 
-interface HerdrCoreMachineCatalogEntry { id: string; name: string; target: string; host?: string; state: string; via: boolean; temporary: boolean }
+interface HerdrCoreMachineCatalogEntry { id: string; name: string; target: string; state: string; via: boolean; temporary: boolean }
 
 /** `hc machine ls --json`: `{ machines: [...] }`. Entries without an id, name and target are dropped. */
 export function parseHerdrCoreMachineCatalog(json: string): HerdrCoreMachineCatalogEntry[] {
@@ -334,7 +308,7 @@ export function parseHerdrCoreMachineCatalog(json: string): HerdrCoreMachineCata
 		if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
 		const record = entry as Record<string, unknown>;
 		if (typeof record.id !== "string" || !record.id.trim() || typeof record.name !== "string" || !record.name.trim() || typeof record.target !== "string") return [];
-		return [{ id: record.id.trim(), name: record.name.trim(), target: record.target, ...(typeof record.host === "string" && record.host.trim() ? { host: record.host.trim() } : {}), state: typeof record.state === "string" ? record.state : "unknown", via: record.via === true, temporary: record.temporary === true }];
+		return [{ id: record.id.trim(), name: record.name.trim(), target: record.target, state: typeof record.state === "string" ? record.state : "unknown", via: record.via === true, temporary: record.temporary === true }];
 	});
 }
 
@@ -343,9 +317,9 @@ function inHerdrCoreTerminal(env: NodeJS.ProcessEnv): boolean {
 	return Boolean(env.HC_TERMINAL_ID?.trim()) && !(env.HERDR_ENV === "1" && env.HERDR_PANE_ID?.trim());
 }
 
-/** The Herdr Core machine named `requested` (id first, then name), or undefined when hc lists none. */
+/** The Herdr Core machine named `requested` (id first, then name), or undefined when hc lists none or cannot list machines. */
 function findHerdrCoreMachine(requested: string, env: NodeJS.ProcessEnv, hcBin: string | undefined): HerdrCoreMachineCatalogEntry | undefined {
-	const catalog = readHerdrCoreMachineCatalog(requested, env, hcBin);
+	const catalog = readHerdrCoreMachineCatalog(env, hcBin);
 	const byId = catalog.find((entry) => entry.id === requested);
 	if (byId) return byId;
 	const named = catalog.filter((entry) => entry.name === requested);
@@ -353,13 +327,11 @@ function findHerdrCoreMachine(requested: string, env: NodeJS.ProcessEnv, hcBin: 
 	return named[0];
 }
 
-/** `hc machine ls --json`, read once per resolution. A failing hc fails the launch: inside Herdr Core, a name is never rerouted to the Herdr catalog because hc could not answer. */
-function readHerdrCoreMachineCatalog(requested: string, env: NodeJS.ProcessEnv, hcBin: string | undefined): HerdrCoreMachineCatalogEntry[] {
-	const bin = hcBin ?? "hc";
-	const result = spawnSync(bin, ["machine", "ls", "--json"], { env, encoding: "utf-8", maxBuffer: MAX_HERDR_MACHINE_LIST_BYTES, timeout: HERDR_MACHINE_LIST_TIMEOUT_MS, windowsHide: true });
-	if (result.error) throw new Error((result.error as NodeJS.ErrnoException).code === "ENOENT" ? `Machine '${requested}' needs the Herdr Core CLI to look up Herdr Core machines, but '${bin}' was not found on PATH.` : `Failed to run hc machine ls: ${result.error.message}`, { cause: result.error });
-	if (result.status !== 0) throw new Error(`hc machine ls exited with code ${result.status}: ${(result.stderr || result.stdout).trim().slice(0, 512)}`);
-	return parseHerdrCoreMachineCatalog(result.stdout);
+/** `hc machine ls --json`, read once per resolution. An hc that cannot list machines lists none, so the name keeps its Herdr saved-machine meaning. */
+function readHerdrCoreMachineCatalog(env: NodeJS.ProcessEnv, hcBin: string | undefined): HerdrCoreMachineCatalogEntry[] {
+	const result = spawnSync(hcBin ?? "hc", ["machine", "ls", "--json"], { env, encoding: "utf-8", maxBuffer: MAX_HERDR_MACHINE_LIST_BYTES, timeout: HERDR_MACHINE_LIST_TIMEOUT_MS, windowsHide: true });
+	if (result.error || result.status !== 0) return [];
+	try { return parseHerdrCoreMachineCatalog(result.stdout); } catch { return []; }
 }
 
 /** A Herdr Core machine as a placement: connected, direct (not `via` another machine) and not temporary, with an ssh target for the bridge. */
@@ -373,8 +345,8 @@ function resolveHerdrCoreRemotePlacement(input: ResolveHerdrMachinePlacementInpu
 	const parent = confirmHerdrCoreParent(env, input.hcBin, `Machine '${requested}'`);
 	const keys = [...new Set([requested, selected.name, selected.id])];
 	const settings = input.settings ?? readMachineSettings(input.cwd, keys);
-	const cwd = verbatimHerdrCoreCwd(input.stepCwd, settings?.rawCwd ?? settings?.cwd, selected.name, requested);
-	const machine: HerdrCoreRemoteMachineReference = { provider: "herdr-core", id: selected.id, on: selected.name, target: validateTarget(selected.target, requested), ...(selected.host ? { host: selected.host } : {}), ...parent, cwd, ...(settings?.piBinary ? { piBinary: settings.piBinary } : {}) };
+	const cwd = validateRemoteCwd(remoteMachineCwd(input.stepCwd, settings?.cwd, selected.name), requested);
+	const machine: HerdrCoreRemoteMachineReference = { provider: "herdr-core", id: selected.id, on: selected.name, target: validateTarget(selected.target, requested), ...parent, cwd };
 	return { machine };
 }
 
