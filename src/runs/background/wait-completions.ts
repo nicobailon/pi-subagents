@@ -75,7 +75,8 @@ function readWaitResultPayload(candidatePath: string, run: AsyncRunSummary): Rec
 function archiveWaitResultPayload(resultsDir: string, runId: string, payload: Record<string, unknown>): string | undefined {
 	try {
 		return writeCompletionArchive(resultsDir, runId, payload, Date.now());
-	} catch {
+	} catch (error) {
+		console.error(`Failed to archive wait result for '${runId}':`, error);
 		return undefined;
 	}
 }
