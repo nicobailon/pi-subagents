@@ -979,6 +979,47 @@ describe("result watcher", () => {
 		}
 	});
 
+	it("publishes a result address that outlives the watcher consuming the hand-off file", async () => {
+		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-result-watcher-wait-race-"));
+		try {
+			const runId = "wait-before-watcher";
+			const resultPath = path.join(resultsDir, `${runId}.json`);
+			writeIndexedResult(resultPath, {
+				id: runId, runId, sessionId: "session-current", success: true,
+				results: [{ agent: "reviewer", success: true, output: "DURABLE_FINDING" }],
+			});
+			const state = createState();
+			state.currentSessionId = "session-current";
+			const terminal = [{ id: runId, sessionId: "session-current" }] as AsyncRunSummary[];
+
+			// The wait reads the finished run before the watcher has seen its hand-off file.
+			const references: string[] = [];
+			const completion = collectWaitCompletions(terminal, state, resultsDir, (text) => references.push(text))?.[0];
+			assert.equal(completion?.runId, runId);
+			assert.doesNotMatch(JSON.stringify(completion), /DURABLE_FINDING/);
+			assert.equal(references.length, 1);
+			const reference = references[0]!.match(/^Result \[wait-before-watcher\]: (.+)$/)?.[1];
+			assert.ok(reference);
+			assert.equal(fs.existsSync(resultPath), true, "wait must leave the hand-off file to the watcher");
+
+			let deliveries = 0;
+			const watcher = createResultWatcher({ events: { on: () => () => {}, emit() {} } }, state, resultsDir, 60_000, {
+				notifier: { deliver: async () => { deliveries += 1; return true; } },
+			});
+			try {
+				watcher.primeExistingResults();
+				assert.equal(await waitForPredicate(() => deliveries === 1 && !fs.existsSync(resultPath)), true);
+			} finally {
+				watcher.stopResultWatcher();
+			}
+			assert.equal(fs.existsSync(reference), true, `wait reply named ${reference}, which the watcher removed`);
+			assert.match(fs.readFileSync(reference, "utf-8"), /DURABLE_FINDING/);
+			assert.equal(deliveries, 1);
+		} finally {
+			fs.rmSync(resultsDir, { recursive: true, force: true });
+		}
+	});
+
 	it("observes retained-project completions without changing active-session delivery", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-result-watcher-scheduled-"));
 		const resultsDir = path.join(root, "results");
