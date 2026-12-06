@@ -204,7 +204,7 @@ For a simple implementation challenge outside a workflow script, send the challe
 
 ### Guide
 
-`{ action: "guide" }` reads the packaged `README.md` from the installed version. Pass a docs topic to get the intro of its packaged `docs/<topic>.md` and a table of section addresses, then pass `topic: "<topic>/<section>"` (for example `"tool-reference/acceptance-gates"`) to read one section. A section runs from its heading to the next heading at the same or a higher level, and no response is longer than 8,000 characters: a larger section returns its intro and its subsection addresses. The `council` topic returns the packaged `skills/council-mode/SKILL.md` with the references it asks for, so `/council` works when Pi runs with `--no-skills`. Unknown topics list the valid values, unknown sections list the topic's table of contents, and neither changes files. Use `/subagents-guide [topic]` for the slash equivalent.
+`{ action: "guide" }` with no topic returns the tool's guide: the enabled agents, the launch fields, how to run steps in order, and the actions. An action or family name as the topic (for example `topic: "schedule"`) returns that action's fields, and `topic: "overview"` reads the packaged `README.md` from the installed version. Pass a docs topic to get the intro of its packaged `docs/<topic>.md` and a table of section addresses, then pass `topic: "<topic>/<section>"` (for example `"tool-reference/acceptance-gates"`) to read one section. A section runs from its heading to the next heading at the same or a higher level, and no response is longer than 8,000 characters: a larger section returns its intro and its subsection addresses. The `council` topic returns the packaged `skills/council-mode/SKILL.md` with the references it asks for, so `/council` works when Pi runs with `--no-skills`. Unknown topics list the valid values, unknown sections list the topic's table of contents, and neither changes files. Use `/subagents-guide [topic]` for the slash equivalent.
 
 Agent definitions are not loaded into context by default. Management actions let the LLM discover, inspect, create, update, and delete agents at runtime. An unknown action returns safe next steps (`status` and `list`) and may suggest a close non-destructive action. Destructive actions are only named for a near-complete one-character typo, and suggestions never execute an action.
 
@@ -597,3 +597,21 @@ Does an agent that has never seen this tool find the right launch on its own? Th
 Both runs with this tool asked it for the guide first and then made one parallel launch. Both v0.90.0 runs read the skill first, which accounts for most of the difference before the first child. One of them gave all three bugs to a single child; the other gave each child its own worktree and then spent three turns merging their changes back.
 
 The sample is small: two runs per version, one model, and three small bugs that don't touch each other. It shows that an agent finds the parallel launch without help; it doesn't measure larger or coupled work. Children in the v0.90.0 runs also used about twice the tokens each (about 96,000 against 48,000), and the test didn't establish why. Token counts include cached tokens. Measured on 2026-11-27 against `main` at `b8c671ba`.
+
+#### With the launches in the description (2026-12-05)
+
+The table above is the tool as it was at `b8c671ba`, when it returned the guide before the first launch. Since then the description shows how to launch one agent and several at once, and the guide comes only when asked for. This shape was tested in 12 fresh sessions set up as above: three prompts, each run twice on Claude Opus 5.5 (high thinking) and twice on Claude Sonnet 5. One prompt asked why one failing test fails, one asked to fix one bug and have the fix reviewed, and one was the three-bug prompt above.
+
+| | Result |
+|---|---|
+| First launch ran without asking for the guide or the agent list | 12 of 12 runs |
+| Why-does-this-test-fail prompt: a scout launched on the model's first turn | 4 of 4 runs |
+| Fix-and-review prompt: a worker, then a reviewer once the worker had finished | 4 of 4 runs |
+| Three-bug prompt: one parallel launch of three workers, tests passing | 4 of 4 runs |
+| Failed `subagent` calls | 3 in 12 runs |
+| Three-bug prompt on Opus, tokens the parent sent before the first child | about 12,400 (about 12,000 in the table above) |
+| Three-bug prompt on Opus, tokens the parent sent, whole run | about 40,300 (about 39,000 in the table above) |
+
+The three failed calls: a Sonnet run first tried an action that doesn't exist (`action: "dispatch"`) to launch the worker, then launched it correctly; the same run later tried `action: "get"` with a run id to fetch the reviewer's result, but `get` describes an agent, so it read the reviewer's output file instead; and an Opus run put `tasks` next to `workflow` inside `args` rather than in the workflow's own `args`, was rejected before anything launched, and launched correctly with the next call. Instead of reading the guide, the models read the repository first (one or two shell calls), so the parent's tokens before the first child stayed about the same.
+
+The sample is small: two runs per prompt and model, two models, one small fixture with independent bugs, and no project instructions or custom agents. It doesn't measure larger or coupled work, other models, or sessions with many agents. Token counts include cached tokens. Measured against commit `458fe2d6`.

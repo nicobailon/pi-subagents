@@ -392,7 +392,7 @@ Some sandboxes, such as nono's broker mode, start the runner in a separate proce
 
 ## Parent discovery
 
-Every enabled agent appears in the guide, the `subagent` tool's first reply in a session, with a short summary from its description; an `<agent>-writer` variant shares its base agent's line. A launch that names an unknown or disabled agent fails with the available agents, and `subagent({ action: "list" })` lists them.
+Every enabled agent appears in the guide (`subagent({ action: "guide" })`) with a short summary from its description; an `<agent>-writer` variant shares its base agent's line. The reply to a session's first launch also names its other agents. A launch that names an unknown or disabled agent fails with the available agents, and `subagent({ action: "list" })` lists them.
 
 ## Prompt assembly
 
