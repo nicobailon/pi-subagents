@@ -25,6 +25,7 @@ import {
 import { sanitizeDisplayText, truncateDisplayText } from "../shared/display-text.ts";
 import { readStatus } from "../shared/utils.ts";
 import { SubagentFlatParams } from "./schemas.ts";
+import type { SessionSwitchBlockers } from "./session-switch.ts";
 import { disabledFeatureUseError, type DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { isWorkflowScriptText, normalizePublicSubagentExecution } from "./public-execution.ts";
 import { collectSubagentCost, SUBAGENT_COST_REPORT_VERSION } from "../slash/subagent-cost.ts";
@@ -323,6 +324,7 @@ interface RegisterSubagentRpcBridgeOptions {
 	now?: () => number;
 	/** Native live state, projected into the optional public fleet-status capability. */
 	state?: SubagentState;
+	getSessionSwitchBlockers?: (sessionId: string) => SessionSwitchBlockers | undefined;
 	disabledFeatures?: DisabledFeatureSurface;
 }
 
@@ -406,8 +408,7 @@ function normalizeTargetParams(params: unknown, method: SubagentRpcMethod): Pick
 	return normalizeTargetParamsFromRecord(assertRecordParams(params, method));
 }
 
-function normalizeStatusParams(params: unknown): StatusRpcParams {
-	const input = assertRecordParams(params, "status");
+function normalizeStatusParams(input: Record<string, unknown>): StatusRpcParams {
 	const output: StatusRpcParams = normalizeTargetParamsFromRecord(input);
 	if (input.view !== undefined) output.view = input.view as StatusRpcParams["view"];
 	if (input.lines !== undefined) output.lines = input.lines as number;
@@ -423,10 +424,9 @@ function hasStatusTarget(params: StatusRpcParams): boolean {
 		|| params.lines !== undefined;
 }
 
-function canUseInMemoryStatus(state: SubagentState | undefined, sessionId: string | undefined): state is SubagentState {
+function canUseInMemoryStatus(state: SubagentState | undefined, sessionId: string): state is SubagentState {
 	return Boolean(
 		state
-			&& sessionId
 			&& state.currentSessionId === sessionId
 			&& state.statusProjectionSessionId === sessionId
 			&& state.foregroundControls instanceof Map
@@ -455,6 +455,7 @@ function pingData(ctx: ExtensionContext | null, options: RegisterSubagentRpcBrid
 		capabilities: {
 			status: true,
 			statusProjection: { version: 1, untargeted: "in-memory-when-ready", targeted: "executor" },
+			...(options.getSessionSwitchBlockers ? { sessionSwitchBlockers: { version: 1 } } : {}),
 			managementActions: enabledManagementActions(options),
 			fleetStatus: { version: 1 },
 			asyncStatusSnapshot: { kind: ASYNC_STATUS_SNAPSHOT_KIND, version: ASYNC_STATUS_SNAPSHOT_VERSION },
@@ -749,22 +750,33 @@ async function handleRequest(
 		return executeChecked(options, ctx, request.requestId, request.method, spawnParams(request.params, options));
 	}
 	if (request.method === "status") {
-		const statusParams = normalizeStatusParams(request.params);
+		const input = assertRecordParams(request.params, "status");
+		const { includeSessionSwitchBlockers } = input;
+		if (includeSessionSwitchBlockers !== undefined && typeof includeSessionSwitchBlockers !== "boolean") {
+			throw new SubagentRpcError("invalid_params", "RPC status includeSessionSwitchBlockers must be a boolean.");
+		}
+		const statusParams = normalizeStatusParams(input);
+		const targeted = hasStatusTarget(statusParams);
+		if (targeted && includeSessionSwitchBlockers) {
+			throw new SubagentRpcError("invalid_params", "RPC status includeSessionSwitchBlockers requires an untargeted request.");
+		}
 		let sessionId: string | undefined;
-		if (!hasStatusTarget(statusParams)) {
+		if (!targeted) {
 			try {
 				sessionId = resolveCurrentSessionId(ctx.sessionManager);
 			} catch {
 				// Let the executor produce the canonical error when session identity is unavailable.
 			}
-			if (canUseInMemoryStatus(options.state, sessionId)) {
+			if (sessionId && canUseInMemoryStatus(options.state, sessionId)) {
 				const fleet = buildFleetStatus(options.state, fleetKeys, sessionId);
 				const asyncSnapshot = buildAsyncStatusSnapshotForState(options.state, sessionId);
+				const sessionSwitchBlockers = includeSessionSwitchBlockers ? options.getSessionSwitchBlockers?.(sessionId) : undefined;
 				return {
 					text: inMemoryStatusSummary(fleet),
 					details: { mode: "management", results: [] },
 					fleet,
 					asyncSnapshot,
+					...(sessionSwitchBlockers ? { sessionSwitchBlockers } : {}),
 				};
 			}
 		}

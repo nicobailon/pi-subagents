@@ -20,6 +20,15 @@ export type SessionSwitchContext = Pick<ExtensionContext, "mode" | "hasUI"> & {
 	ui: Pick<ExtensionContext["ui"], "select" | "notify">;
 };
 
+export interface SessionSwitchBlockers {
+	version: 1;
+	sessionId: string;
+	activeRunCount: number;
+	hasNestedWork: boolean;
+	hasPendingResults: boolean;
+	hasPendingSupervisorRequest: boolean;
+}
+
 interface SessionSwitchDeps {
 	state: SubagentState;
 	asyncDirRoot: string;
@@ -76,7 +85,20 @@ export function createSessionSwitchGuard(deps: SessionSwitchDeps) {
 		});
 	};
 
+	const collectBlockers = (sessionId: string): SessionSwitchBlockers => ({
+		version: 1,
+		sessionId,
+		activeRunCount: activeRunCount(sessionId),
+		hasNestedWork: hasNestedWork(sessionId),
+		hasPendingResults: deps.hasPendingResults(),
+		hasPendingSupervisorRequest: deps.hasPendingSupervisorRequest(),
+	});
+
 	return {
+		getBlockers(sessionId: string): SessionSwitchBlockers | undefined {
+			if (lifetime.signal.aborted || checking || deps.state.currentSessionId !== sessionId) return;
+			return collectBlockers(sessionId);
+		},
 		async beforeSwitch(reason: SwitchReason, ctx: SessionSwitchContext): Promise<{ cancel: true } | undefined> {
 			if (lifetime.signal.aborted || checking) return { cancel: true };
 			leave = undefined; // A choice belongs to this switch attempt only.
@@ -85,10 +107,10 @@ export function createSessionSwitchGuard(deps: SessionSwitchDeps) {
 			try {
 				const sessionId = deps.state.currentSessionId;
 				if (!sessionId) throw new Error("The current session identity is unavailable.");
-				const runs = activeRunCount(sessionId);
-				const nested = hasNestedWork(sessionId);
-				const results = deps.hasPendingResults();
-				const questions = deps.hasPendingSupervisorRequest();
+				const {
+					activeRunCount: runs, hasNestedWork: nested,
+					hasPendingResults: results, hasPendingSupervisorRequest: questions,
+				} = collectBlockers(sessionId);
 				if (runs === 0 && !nested && !results && !questions) return;
 				const title = [
 					"pi-subagents: switch sessions?",

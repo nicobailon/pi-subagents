@@ -85,6 +85,11 @@ describe("session switch decisions", () => {
 		const f = fixture();
 		f.writeRun("finished", "complete");
 		f.writeRun("foreign", "running", `${f.source}-foreign`);
+		assert.deepEqual(f.guard.getBlockers(f.source), {
+			version: 1, sessionId: f.source, activeRunCount: 0,
+			hasNestedWork: false, hasPendingResults: false, hasPendingSupervisorRequest: false,
+		});
+		assert.equal(f.guard.getBlockers(f.target), undefined);
 		assert.equal(await f.guard.beforeSwitch("new", f.ctx), undefined);
 		assert.equal(f.prompts, 0);
 		assert.deepEqual(f.switchTo(), [f.source]);
@@ -94,6 +99,7 @@ describe("session switch decisions", () => {
 		const f = fixture();
 		f.writeRun("live");
 		Object.assign(f.ctx, { hasUI: false, mode: "print" });
+		assert.equal(f.guard.getBlockers(f.source)?.activeRunCount, 1);
 		assert.equal(await f.guard.beforeSwitch("new", f.ctx), undefined);
 		assert.equal(f.prompts, 0);
 		assert.deepEqual(f.switchTo(), [f.source]);
@@ -102,6 +108,7 @@ describe("session switch decisions", () => {
 	it("stays by default", async () => {
 		const f = fixture();
 		f.writeRun("queued", "queued");
+		assert.equal(f.guard.getBlockers(f.source)?.activeRunCount, 1); // Indexed and tracked only once.
 		assert.deepEqual(await f.guard.beforeSwitch("new", f.ctx), { cancel: true });
 		assert.match(f.title, /^ {2}1 run queued or running$/m);
 	});
@@ -186,6 +193,11 @@ describe("session switch decisions", () => {
 				});
 				f.state.retainedForegroundNestedRoutes = new Map([[rootId, route]]);
 			}
+			assert.deepEqual(f.guard.getBlockers(f.source), {
+				version: 1, sessionId: f.source, activeRunCount: 0,
+				hasNestedWork: kind === "nested", hasPendingResults: kind === "result", hasPendingSupervisorRequest: kind === "question",
+			});
+			assert.equal(f.prompts, 0);
 			assert.deepEqual(await f.guard.beforeSwitch("fork", f.ctx), { cancel: true }, kind);
 			assert.match(f.title, { result: /^ {2}Undelivered results$/m, question: /^ {2}Questions awaiting a reply$/m, nested: /^ {2}Nested subagents still running$/m }[kind]!);
 			assert.doesNotMatch(f.title, /queued or running/);
@@ -213,9 +225,11 @@ describe("session switch decisions", () => {
 		f.pendingResults = true;
 		f.choice = async (_options, opts) => new Promise((resolve) => opts.signal!.addEventListener("abort", () => resolve(undefined), { once: true }));
 		const pending = f.guard.beforeSwitch("new", f.ctx);
+		assert.equal(f.guard.getBlockers(f.source), undefined);
 		assert.deepEqual(await f.guard.beforeSwitch("fork", f.ctx), { cancel: true });
 		f.guard.dispose();
 		assert.deepEqual(await pending, { cancel: true });
+		assert.equal(f.guard.getBlockers(f.source), undefined);
 	});
 });
 

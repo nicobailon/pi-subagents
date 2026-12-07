@@ -459,6 +459,58 @@ describe("subagent extension RPC bridge", () => {
 		bridge.dispose();
 	});
 
+	it("only checks session switch blockers on request and for the restored current session", async () => {
+		const events = new FakeEvents();
+		const sessionFile = "/sessions/parent.jsonl";
+		const state = {
+			currentSessionId: sessionFile, statusProjectionSessionId: sessionFile,
+			asyncJobs: new Map(), foregroundControls: new Map(),
+		} as SubagentState;
+		let contextFile = sessionFile;
+		const checks: string[] = [];
+		const executed: SubagentParamsLike[] = [];
+		const blockers = {
+			version: 1 as const, sessionId: sessionFile, activeRunCount: 1,
+			hasNestedWork: false, hasPendingResults: true, hasPendingSupervisorRequest: false,
+		};
+		const bridge = registerSubagentRpcBridge({
+			events, state, getContext: () => ctx("runtime-session-id", contextFile),
+			getSessionSwitchBlockers: (sessionId) => { checks.push(sessionId); return blockers; },
+			execute: async (_id, params) => {
+				executed.push(params);
+				return { content: [], details: { mode: "management", results: [] } };
+			},
+		});
+		const ping = await request(events, "switch-ping", "ping");
+		assert.deepEqual((ping as any).data.capabilities.sessionSwitchBlockers, { version: 1 });
+		const status = async (id: string, params?: unknown) => {
+			const reply = await request(events, id, "status", params);
+			assert.equal(reply.success, true);
+			return reply.data as Record<string, unknown>;
+		};
+		const optIn = { includeSessionSwitchBlockers: true };
+		assert.equal((await status("switch-default")).sessionSwitchBlockers, undefined);
+		assert.equal((await status("switch-false", { includeSessionSwitchBlockers: false })).sessionSwitchBlockers, undefined);
+		const optedIn = await status("switch-opt-in", optIn);
+		assert.deepEqual(optedIn.sessionSwitchBlockers, blockers);
+		for (const key of ["text", "details", "fleet", "asyncSnapshot"]) assert.ok(key in optedIn);
+		const targeted = await request(events, "switch-targeted", "status", { ...optIn, id: "child" });
+		assert.equal(targeted.success, false);
+		assert.equal(targeted.error.code, "invalid_params");
+		const malformed = await request(events, "switch-malformed", "status", { includeSessionSwitchBlockers: "true" });
+		assert.equal(malformed.success, false);
+		assert.equal(malformed.error.code, "invalid_params");
+
+		contextFile = "/sessions/other.jsonl";
+		assert.equal((await status("switch-mismatch", optIn)).sessionSwitchBlockers, undefined);
+		contextFile = sessionFile;
+		state.statusProjectionSessionId = null;
+		assert.equal((await status("switch-unrestored", optIn)).sessionSwitchBlockers, undefined);
+		assert.deepEqual(checks, [sessionFile]);
+		assert.deepEqual(executed, [{ action: "status" }, { action: "status" }]);
+		bridge.dispose();
+	});
+
 	it("projects resolved foreground model, effort, and split usage without prompt goals", async () => {
 		const events = new FakeEvents();
 		const state = {

@@ -138,9 +138,29 @@ Capability advertisements on `ping`:
 - `resume` — the revival seam described above.
 - `statusProjection: { version: 1, untargeted: "in-memory-when-ready", targeted: "executor" }` — untargeted status may use restored bounded projections; targeted or rich status remains executor-backed.
 - `fleetStatus: { version: 1 }` — successful `status` replies additionally include `data.fleet`.
+- `sessionSwitchBlockers: { version: 1 }` — `status` can include the current session's switch-guard snapshot on request.
 - `cost: { version: 1 }` — the `cost` method is available and returns the versioned report shape above.
 
 Structured delegation progress updates carry `runId` as soon as foreground execution allocates it, so a caller can retain the package-owned revival target even if its own tool turn is interrupted before the terminal response. Foreground `details.results[]` rows also include a numeric `index` that is unique within the run and stable across partial progress snapshots and the final result; use `(runId, index)` instead of row position to correlate single, counted parallel, and chain children.
+
+### Check for work before switching sessions
+
+Just before an automatic session switch, send an untargeted `status` request on the v1 RPC bus with `params: { includeSessionSwitchBlockers: true }`. This opts in to the same checks the session-switch guard uses, including its filesystem checks; ordinary status requests do not run them. Do not use this option in a polling loop. You cannot combine it with `id`, `runId`, `dir`, `index`, `view`, or `lines`.
+
+When available, `data.sessionSwitchBlockers` contains:
+
+```typescript
+type SessionSwitchBlockers = {
+  version: 1;
+  sessionId: string;                     // Session file path, or Pi session ID if there is no file.
+  activeRunCount: number;                // Queued or running top-level async runs, including active workflows.
+  hasNestedWork: boolean;                // A queued or running nested subagent.
+  hasPendingResults: boolean;            // Undelivered results.
+  hasPendingSupervisorRequest: boolean;  // A question awaiting a reply.
+};
+```
+
+The snapshot reports no outstanding work only if the count is zero and all three flags are false. Treat a missing field (older version, unrestored session, or a switch check already underway), an unrecognized version, an RPC error or timeout, or a session ID mismatch as unknown, not clear. This is a point-in-time check, not a reservation or a guarantee that a switch will succeed. It does not prompt or change the guard's behavior; work may arrive after the reply.
 
 ### Refresh a host view without polling
 

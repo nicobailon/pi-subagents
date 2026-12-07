@@ -726,6 +726,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		getContext: () => state.lastUiContext,
 		execute: executeSubagentReady,
 		state,
+		getSessionSwitchBlockers: sessionSwitchGuard.getBlockers,
 		disabledFeatures,
 	});
 
