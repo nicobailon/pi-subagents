@@ -8007,6 +8007,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		// blocks are stripped from the inherited transcript by the resolver (they are bound
 		// to the parent session), which is not a reason to disable the child's own reasoning.
 		let sessionRunId: string | undefined;
+		let forkSessionsDir: string | undefined;
 		try {
 			assertLaunchableAgentsAllowedBeforeFork();
 			const pruneSession = contextPolicy.usesFork && deps.config.forkContext?.mode === "pruned"
@@ -8021,6 +8022,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						if (!sessionRunId) throw new Error("A fork session was requested before the launch's run id was assigned.");
 						return sessionRunId;
 					},
+					forksDir: () => forkSessionsDir,
 				},
 			);
 			prepareForkSessionForIndex = forkContextResolver.prepareSessionForIndex;
@@ -8138,12 +8140,16 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		if (effectiveParams.sessionDir) {
 			// An explicit sessionDir is a root keyed by this launch's run id so
 			// concurrent children resolve distinct per-child session files.
-			sessionRoot = path.join(path.resolve(deps.expandTilde(effectiveParams.sessionDir)), sessionRunId);
+			const explicitRoot = path.resolve(deps.expandTilde(effectiveParams.sessionDir));
+			sessionRoot = path.join(explicitRoot, sessionRunId);
+			forkSessionsDir = path.join(explicitRoot, "forks");
 		} else {
-			const baseSessionRoot = deps.config.defaultSessionDir
+			const configuredRoot = deps.config.defaultSessionDir
 				? path.resolve(deps.expandTilde(deps.config.defaultSessionDir))
-				: deps.getSubagentSessionRoot(parentSessionFile);
+				: undefined;
+			const baseSessionRoot = configuredRoot ?? deps.getSubagentSessionRoot(parentSessionFile);
 			sessionRoot = path.join(baseSessionRoot, sessionRunId);
+			if (configuredRoot) forkSessionsDir = path.join(configuredRoot, "forks");
 		}
 		try {
 			fs.mkdirSync(sessionRoot, { recursive: true });

@@ -578,7 +578,7 @@ When `storeRoot` is omitted, schedules remain at `<cwd>/.pi/subagents/schedules`
 { "defaultSessionDir": "~/.pi/agent/sessions/subagent/" }
 ```
 
-Session directory precedence is: `params.sessionDir`, then `config.defaultSessionDir`, then a directory derived from the parent session. Sessions are always enabled.
+Session directory precedence is: `params.sessionDir`, then `config.defaultSessionDir`, then a directory derived from the parent session. Sessions are always enabled. A forked child (`context: "fork"`) follows the same precedence: its session lands under `<dir>/forks/<run id>/` in `params.sessionDir` or `defaultSessionDir` when either is set, and otherwise next to the parent session.
 
 ## `singleRunOutputBaseDir`
 
