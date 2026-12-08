@@ -623,19 +623,20 @@ function laneStateLabel(state: AsyncLaneProjection["state"], theme: Theme): stri
 /** The lane's label, role and state, leaving out each one its row already shows; undefined when the row shows all of them. */
 function formatLaneProjection(lane: AsyncLaneProjection, theme: Theme, header?: LaneRowHeader): string | undefined {
 	const label = lane.label && rowShows(header?.text, lane.label) ? undefined : boundedLaneValue(lane.label, 56);
-	const role = lane.role === header?.agent || rowShows(header?.text, lane.role) ? undefined : `role:${lane.role}`;
+	const role = lane.role === header?.agent ? undefined : `role:${lane.role}`;
 	const identity = [label, role].filter(Boolean).join(" · ");
 	const state = lane.state === header?.state ? undefined : laneStateLabel(lane.state, theme);
 	return [identity ? theme.bold(identity) : undefined, state].filter(Boolean).join(" · ") || undefined;
 }
 
-/** Whether `value` appears in the row's text as a whole term, so `worker` doesn't match `coworker`. */
+/** Whether `value` appears in the row's text as a whole term, so a label `Fix` doesn't match `Fixture`. */
 function rowShows(text: string | undefined, value: string): boolean {
-	if (!text) return false;
-	const at = text.indexOf(value);
-	if (at < 0) return false;
+	if (!text || !value) return false;
 	const term = /[\p{L}\p{N}_-]/u;
-	return !term.test(text[at - 1] ?? "") && !term.test(text[at + value.length] ?? "");
+	for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
+		if (!term.test(text[at - 1] ?? "") && !term.test(text[at + value.length] ?? "")) return true;
+	}
+	return false;
 }
 
 function formatLaneChip(chip: string, theme: Theme): string {
@@ -647,8 +648,9 @@ function formatLaneChip(chip: string, theme: Theme): string {
 
 /** What the row above a lane already shows, so the lane's lines don't repeat it. */
 interface LaneRowHeader {
-	/** The row's label, e.g. `Review #1610 (reviewer)`; a lane label or role inside it is not repeated. */
+	/** The row's label, e.g. `Review #1610 (reviewer)`; a lane label inside it is not repeated. */
 	text?: string;
+	/** Set only when the row renders the agent as such, not when a task or session name merely mentions it. */
 	agent?: string;
 	/** Set only when the row shows the state in text or in a glyph that names it alone. */
 	state?: AsyncLaneProjection["state"];
@@ -1670,8 +1672,10 @@ function compactWorkflowStats(job: AsyncJobState, rows: readonly CompactWorkflow
 	const durationMs = job.status !== "queued" && job.startedAt !== undefined && end !== undefined
 		? Math.max(0, end - job.startedAt)
 		: job.status !== "queued" && rowDuration.length ? Math.max(...rowDuration) : undefined;
-	// These stats sit beside compactWorkflowHeaderLine, which names a workflow without a description by its short id.
-	const showId = Boolean(job.description?.trim());
+	// These stats sit beside compactWorkflowHeaderLine, which names a workflow by its short id when it has no usable
+	// description; this repeats boundedLaneValue's check without normalising the text a second time per render.
+	const description = job.description?.trim();
+	const showId = Boolean(description) && description !== PROMPT_REDACTED;
 	return statJoin(theme, [
 		showId ? `id: ${compactWorkflowShortId(job)}` : undefined,
 		...progress,
@@ -1874,6 +1878,7 @@ interface ParallelWidgetStepRow {
 	step: AsyncJobStep;
 	index: number;
 	rowLabel: string;
+	showsAgent: boolean;
 }
 
 function normalizedParallelDisplayText(value: string | undefined): string | undefined {
@@ -1882,21 +1887,24 @@ function normalizedParallelDisplayText(value: string | undefined): string | unde
 	return normalized && normalized !== PROMPT_REDACTED ? normalized : undefined;
 }
 
-function parallelWidgetStepDisplayName(step: AsyncJobStep): string {
+/** The row name of a parallel step, and whether it renders the step's agent as such (`Label (agent)` or the bare agent). */
+function parallelWidgetStepDisplay(step: AsyncJobStep): { displayName: string; showsAgent: boolean } {
 	const agent = normalizedParallelDisplayText(step.agent);
 	const explicitLabel = normalizedParallelDisplayText(step.label);
 	if (explicitLabel) {
 		const label = compactTaskText(step.description, explicitLabel) ?? explicitLabel;
-		return agent ? `${label} (${agent})` : label;
+		return agent ? { displayName: `${label} (${agent})`, showsAgent: true } : { displayName: label, showsAgent: false };
 	}
 
 	const sessionName = normalizedParallelDisplayText(step.sessionName);
 	if (sessionName) {
 		const sessionTask = stripRepeatedAgentPrefix(sessionName, agent);
-		if (sessionTask && sessionTask !== PROMPT_REDACTED && sessionTask.toLowerCase() !== agent?.toLowerCase()) return sessionTask;
+		if (sessionTask && sessionTask !== PROMPT_REDACTED && sessionTask.toLowerCase() !== agent?.toLowerCase()) return { displayName: sessionTask, showsAgent: false };
 	}
 
-	return compactTaskText(step.description) ?? agent ?? "subagent";
+	const task = compactTaskText(step.description);
+	if (task) return { displayName: task, showsAgent: false };
+	return { displayName: agent ?? "subagent", showsAgent: agent !== undefined };
 }
 
 function parallelWidgetStepPriority(step: AsyncJobStep): number {
@@ -1917,7 +1925,7 @@ function parallelWidgetStepPriority(step: AsyncJobStep): number {
 }
 
 function parallelWidgetStepRows(steps: AsyncJobStep[], total: number, prioritizeActive: boolean): ParallelWidgetStepRow[] {
-	const indexed = steps.map((step, index) => ({ step, index, displayName: parallelWidgetStepDisplayName(step) }));
+	const indexed = steps.map((step, index) => ({ step, index, ...parallelWidgetStepDisplay(step) }));
 	if (prioritizeActive) indexed.sort((left, right) => parallelWidgetStepPriority(left.step) - parallelWidgetStepPriority(right.step) || left.index - right.index);
 	return withDuplicateLabelDiscriminators(indexed, total).map(({ displayName, ...row }) => row);
 }
@@ -1973,6 +1981,7 @@ function parallelWidgetGroupDetails(
 		const marker = rowIndex === rows.length - 1 && rows.length >= group.total ? "└─" : "├─";
 		lines.push(...foregroundStyleWidgetStepLines(job, theme, row.step, "Agent", row.index + 1, group.total, expanded, width, frame, {
 			rowLabel: row.rowLabel,
+			rowShowsAgent: row.showsAgent,
 			rowIndent: "    ",
 			detailIndent: "      ",
 			rowMarker: marker,
@@ -2480,9 +2489,11 @@ function foregroundStyleWidgetStepLines(
 	frame?: number,
 	/**
 	 * `fullTask`: the widget has exactly one running child, so an expanded row may spend lines on its whole task.
-	 * `laneSummary: false`: the caller's row already names the lane, its role and state, so keep only the lane details.
+	 * `rowShowsAgent`: whether a caller's `rowLabel` renders the step's agent as such.
+	 * `laneSummary: false`: the caller's row already names the lane, its role and state, so keep only the lane details;
+	 * `laneChips` are the chip values that row shows.
 	 */
-	options?: { rowLabel?: string; rowIndent?: string; detailIndent?: string; rowMarker?: string; includeCurrentPath?: boolean; fullTask?: boolean; laneSummary?: boolean; sessionCwd?: string },
+	options?: { rowLabel?: string; rowShowsAgent?: boolean; rowIndent?: string; detailIndent?: string; rowMarker?: string; includeCurrentPath?: boolean; fullTask?: boolean; laneSummary?: boolean; laneChips?: readonly (string | undefined)[]; sessionCwd?: string },
 ): string[] {
 	const rowIndent = options?.rowIndent ?? "  ";
 	const detailIndent = options?.detailIndent ?? "    ";
@@ -2497,14 +2508,15 @@ function foregroundStyleWidgetStepLines(
 		: undefined;
 	const stageIdentity = stageName && stageName !== displayName ? `${stageName} (${displayName})` : stageName ?? displayName;
 	const rowLabel = collapseDetails ? displayName : (options?.rowLabel ?? `${itemTitle} ${index}/${total}: ${itemTitle === "Stage" ? stageIdentity : displayName}`);
+	const rowShowsAgent = options?.rowLabel !== undefined && !collapseDetails ? options.rowShowsAgent === true : displayName === step.agent;
 	const rowMarker = options?.rowMarker ? `${options.rowMarker} ` : "";
 	const lines = [`${rowIndent}${rowMarker}${widgetStepGlyph(step.status, theme, widgetStepRunningSeed(step, index - 1), frame, thinking)} ${themeBold(theme, rowLabel)}${contextModeBadge(theme, step.context)} ${theme.fg("dim", "·")} ${status}${modelDisplay}${stats ? ` ${theme.fg("dim", "·")} ${stats}` : ""}`];
 	const lane = projectAsyncLane(job, step, options?.sessionCwd);
 	if (lane && options?.laneSummary === false) {
-		// The caller drops this step row, so its context badge is not on screen: keep the chip.
-		const laneDetails = formatLaneProjectionDetails(lane, theme);
+		// The caller drops this step row and its context badge, so only the caller's own row can show the chip.
+		const laneDetails = formatLaneProjectionDetails(lane, theme, { chips: options.laneChips });
 		if (laneDetails) lines.push(`${detailIndent}${laneDetails}`);
-	} else if (lane) lines.push(...formatLaneProjectionLines(lane, theme, detailIndent, { text: rowLabel, state: step.status, chips: [step.context] }));
+	} else if (lane) lines.push(...formatLaneProjectionLines(lane, theme, detailIndent, { text: rowLabel, ...(rowShowsAgent ? { agent: step.agent } : {}), state: step.status, chips: [step.context] }));
 	// Multi-job cards prefix every line with a 4-column tree continuation after this returns.
 	const fullTask = expanded && options?.fullTask && step.status === "running" ? expandedTaskLines(step.description, step.label, width - detailIndent.length - 4) : undefined;
 	const task = fullTask ? undefined : collapseDetails ? stepTaskSummary(step, displayName) : compactTaskText(step.description, step.label);
@@ -2668,7 +2680,7 @@ function compactSingleWidgetLines(job: AsyncJobState, theme: Theme, width: numbe
 		const progressRow = step.status === "running" ? reportedProgressRow(step, theme, "      ", width) : undefined;
 		if (progressRow) lines.push(progressRow);
 		const lane = projectAsyncLane(job, step, projection.sessionCwd);
-		if (lane) lines.push(...formatLaneProjectionLines(lane, theme, "      ", { text: row.rowLabel, state: step.status, chips: [step.context] }));
+		if (lane) lines.push(...formatLaneProjectionLines(lane, theme, "      ", { text: row.rowLabel, ...(row.showsAgent ? { agent: step.agent } : {}), state: step.status, chips: [step.context] }));
 		for (const nestedLine of formatNestedWidgetLines(step.children, theme, width, false, job.updatedAt, 6)) lines.push(`      ${nestedLine}`);
 	}
 	lines.push(...hostStepWidgetLines(job, theme, "  "));
@@ -3293,7 +3305,7 @@ function widgetLaneEvidenceLines(run: WorkflowLaneRun, theme: Theme, width: numb
 		if (agentRows) {
 			const childProjection = { ...buildWorkflowWidgetProjection(child), ...(sessionCwd !== undefined ? { sessionCwd } : {}) };
 			for (const line of foregroundStyleWidgetDetails(child, theme, true, width, frame, childProjection, fullTask)) lines.push(`  ${line}`);
-		} else if (step) lines.push(...foregroundStyleWidgetStepLines(stage.job, theme, step, "Step", 1, 1, true, width, frame, { detailIndent: "    ", fullTask, laneSummary: false, sessionCwd }).slice(1));
+		} else if (step) lines.push(...foregroundStyleWidgetStepLines(stage.job, theme, step, "Step", 1, 1, true, width, frame, { detailIndent: "    ", fullTask, laneSummary: false, laneChips: several ? [] : [run.items[0]?.context ?? step.context], sessionCwd }).slice(1));
 		const shownError = !agentRows ? step?.error?.trim() || step?.execution?.error?.trim() : undefined;
 		const itemError = run.items.find((item) => item.key === stage.key)?.error?.trim();
 		if (itemError && !shownError) lines.push(`    ${theme.fg("error", `error: ${oneLine(itemError)}`)}`);

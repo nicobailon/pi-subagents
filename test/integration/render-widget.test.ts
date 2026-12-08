@@ -307,6 +307,22 @@ describe("subagent async widget rendering", () => {
 		assert.ok(truncated.some((line) => line.includes("...")), "narrow lane rows should be truncated");
 	});
 
+	it("drops a lane's role only when its row renders that agent, not when a task mentions it", () => {
+		const job = {
+			asyncId: "role-run", asyncDir: "/tmp/role-run", status: "running", mode: "parallel", agents: ["worker", "worker"],
+			steps: [
+				{ index: 0, agent: "worker", status: "running", phase: "tests", workflowKey: "ask", sessionName: "worker: Ask worker to run tests" },
+				{ index: 1, agent: "worker", status: "running", phase: "routing", workflowKey: "fix", label: "Fix coworker routing" },
+			],
+		};
+		const text = buildWidgetLines([job], theme, 180).join("\n");
+		// The first row shows only the session task, which mentions `worker`; the lane line keeps the assignment.
+		assert.match(text, /Ask worker to run tests · running[^\n]*\n\s+ask · role:worker\n/, text);
+		// The second row renders `(worker)` after a label that contains `coworker`.
+		assert.match(text, /Fix coworker routing \(worker\) · running/, text);
+		assert.equal(text.match(/role:worker/g)?.length, 1, text);
+	});
+
 	it("projects known workflow metadata into a compact lane row", () => {
 		const job = {
 			asyncId: "lane-run-123456",
@@ -1692,6 +1708,9 @@ describe("subagent async widget rendering", () => {
 		const text = buildWidgetLines([parent, child], theme, 200, true).join("\n");
 		assert.match(text, /[├└]─ solo \S+ solo-session \(worker\) · active \(openai\/solo-model · thinking high\)/, text);
 		assert.match(text, /[├└]─ kid \S+ kid-session \(reviewer\) \[fork\] · active \(anthropic\/kid-model · thinking medium\)/, text);
+		// A one-stage lane's row carries its badge, so the stage details under it don't repeat it.
+		const kid = text.slice(text.search(/[├└]─ kid /), text.search(/[├└]─ done /));
+		assert.equal(kid.match(/\[fork\]/g)?.length, 1, kid);
 		assert.match(text, /[├└]─ done ✓ scout \(openai\/done-model · thinking low\)/, `a finished lane keeps its model on its row:\n${text}`);
 	});
 

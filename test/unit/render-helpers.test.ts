@@ -636,6 +636,10 @@ test("collapsed async workflow widgets render compact lane rows while expanded w
 	// The header already names an undescribed workflow by its id, so the stats don't repeat it.
 	assert.match(generic, /async workflow: workflow ─ background\n\s+0\/2 done · 2 active/);
 	assert.doesNotMatch(generic, /id: workflow/);
+	// A redacted description is not a usable label either, so the header falls back to the id.
+	const redacted = buildWidgetLines([{ asyncId: "workflow-redacted", asyncDir: "/tmp/workflow-redacted", status: "running", mode: "workflow", description: "[prompt redacted]", steps: [{ index: 0, agent: "reviewer", status: "running" }] } as AsyncJobState], theme, 240).join("\n");
+	assert.match(redacted, /async workflow: workflow ─ background/);
+	assert.doesNotMatch(redacted, /id: workflow/);
 	assert.match(generic, /step-1 · reviewer · active · reviewer/);
 	assert.match(generic, /step-2 · scout · active · scout/);
 });
