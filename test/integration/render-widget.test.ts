@@ -323,6 +323,23 @@ describe("subagent async widget rendering", () => {
 		assert.equal(text.match(/role:worker/g)?.length, 1, text);
 	});
 
+	it("cuts a long step label so the row keeps its badge and state, and the lane line keeps the rest", () => {
+		const label = "Review the long-running status surface for every renderer that formats parallel rows";
+		assert.ok(label.length > 80, "the label must not fit an 80-column row");
+		const job = {
+			asyncId: "long-label-run", asyncDir: "/tmp/long-label-run", status: "running", mode: "parallel", agents: ["reviewer", "writer"],
+			steps: [
+				{ index: 0, agent: "reviewer", status: "running", context: "fork", phase: "review", workflowKey: "review", label },
+				{ index: 1, agent: "writer", status: "pending", phase: "fix", workflowKey: "fix", label: "Fix" },
+			],
+		};
+		const lines = buildWidgetLines([job], theme, 80);
+		const text = lines.join("\n");
+		const row = lines.find((line) => line.includes("Review the long"))!;
+		assert.match(row, /… \[fork\] · running$/, text);
+		assert.match(text, /role:reviewer/, `the cut row no longer shows the agent, so the lane line does:\n${text}`);
+	});
+
 	it("projects known workflow metadata into a compact lane row", () => {
 		const job = {
 			asyncId: "lane-run-123456",

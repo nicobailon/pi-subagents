@@ -629,6 +629,15 @@ function formatLaneProjection(lane: AsyncLaneProjection, theme: Theme, header?: 
 	return [identity ? theme.bold(identity) : undefined, state].filter(Boolean).join(" · ") || undefined;
 }
 
+/**
+ * A step row's label, cut so the badge and state after it (`after`) fit in `width`. The lane lines below compare against
+ * the label as shown, so a cut label's text and agent come back there instead of being lost to truncation.
+ */
+function fitRowLabel(label: string, before: string, after: string, width: number): string {
+	const room = width - visibleWidth(before) - visibleWidth(after);
+	return visibleWidth(label) <= room ? label : truncLine(label, Math.max(8, room));
+}
+
 /** Whether `value` appears in the row's text as a whole term, so a label `Fix` doesn't match `Fixture`. */
 function rowShows(text: string | undefined, value: string): boolean {
 	if (!text || !value) return false;
@@ -2513,13 +2522,17 @@ function foregroundStyleWidgetStepLines(
 		? options.rowShowsAgent === true
 		: displayName === step.agent || displayName.startsWith(`${step.agent}: `);
 	const rowMarker = options?.rowMarker ? `${options.rowMarker} ` : "";
-	const lines = [`${rowIndent}${rowMarker}${widgetStepGlyph(step.status, theme, widgetStepRunningSeed(step, index - 1), frame, thinking)} ${themeBold(theme, rowLabel)}${contextModeBadge(theme, step.context)} ${theme.fg("dim", "·")} ${status}${modelDisplay}${stats ? ` ${theme.fg("dim", "·")} ${stats}` : ""}`];
+	const rowStart = `${rowIndent}${rowMarker}${widgetStepGlyph(step.status, theme, widgetStepRunningSeed(step, index - 1), frame, thinking)} `;
+	const rowFacts = `${contextModeBadge(theme, step.context)} ${theme.fg("dim", "·")} ${status}`;
+	// Multi-job cards add a 4-column tree prefix to this row after it returns.
+	const shownLabel = fitRowLabel(rowLabel, rowStart, rowFacts, width - 4);
+	const lines = [`${rowStart}${themeBold(theme, shownLabel)}${rowFacts}${modelDisplay}${stats ? ` ${theme.fg("dim", "·")} ${stats}` : ""}`];
 	const lane = projectAsyncLane(job, step, options?.sessionCwd);
 	if (lane && options?.laneSummary === false) {
 		// The caller drops this step row and its context badge, so only the caller's own row can show the chip.
 		const laneDetails = formatLaneProjectionDetails(lane, theme, { chips: options.laneChips });
 		if (laneDetails) lines.push(`${detailIndent}${laneDetails}`);
-	} else if (lane) lines.push(...formatLaneProjectionLines(lane, theme, detailIndent, { text: rowLabel, ...(rowShowsAgent ? { agent: step.agent } : {}), state: step.status, chips: [step.context] }));
+	} else if (lane) lines.push(...formatLaneProjectionLines(lane, theme, detailIndent, { text: shownLabel, ...(rowShowsAgent && shownLabel === rowLabel ? { agent: step.agent } : {}), state: step.status, chips: [step.context] }));
 	// Multi-job cards prefix every line with a 4-column tree continuation after this returns.
 	const fullTask = expanded && options?.fullTask && step.status === "running" ? expandedTaskLines(step.description, step.label, width - detailIndent.length - 4) : undefined;
 	const task = fullTask ? undefined : collapseDetails ? stepTaskSummary(step, displayName) : compactTaskText(step.description, step.label);
@@ -2679,11 +2692,14 @@ function compactSingleWidgetLines(job: AsyncJobState, theme: Theme, width: numbe
 		const taskSuffix = task ? ` ${theme.fg("dim", "·")} ${theme.fg("dim", `task: ${task}`)}` : "";
 		const activitySuffix = activity ? ` ${theme.fg("dim", "·")} ${theme.fg("dim", activity)}` : "";
 		const marker = rowIndex === rows.length - 1 && rowIndex >= group.total - 1 ? "└─" : "├─";
-		lines.push(`    ${marker} ${widgetStepGlyph(step.status, theme, widgetStepRunningSeed(step, row.index), frame, thinking)} ${themeBold(theme, row.rowLabel)}${contextModeBadge(theme, step.context)} ${theme.fg("dim", "·")} ${status}${modelDisplay}${taskSuffix}${activitySuffix}${stepStats ? ` ${theme.fg("dim", "·")} ${stepStats}` : ""}`);
+		const rowStart = `    ${marker} ${widgetStepGlyph(step.status, theme, widgetStepRunningSeed(step, row.index), frame, thinking)} `;
+		const rowFacts = `${contextModeBadge(theme, step.context)} ${theme.fg("dim", "·")} ${status}`;
+		const shownLabel = fitRowLabel(row.rowLabel, rowStart, rowFacts, width);
+		lines.push(`${rowStart}${themeBold(theme, shownLabel)}${rowFacts}${modelDisplay}${taskSuffix}${activitySuffix}${stepStats ? ` ${theme.fg("dim", "·")} ${stepStats}` : ""}`);
 		const progressRow = step.status === "running" ? reportedProgressRow(step, theme, "      ", width) : undefined;
 		if (progressRow) lines.push(progressRow);
 		const lane = projectAsyncLane(job, step, projection.sessionCwd);
-		if (lane) lines.push(...formatLaneProjectionLines(lane, theme, "      ", { text: row.rowLabel, ...(row.showsAgent ? { agent: step.agent } : {}), state: step.status, chips: [step.context] }));
+		if (lane) lines.push(...formatLaneProjectionLines(lane, theme, "      ", { text: shownLabel, ...(row.showsAgent && shownLabel === row.rowLabel ? { agent: step.agent } : {}), state: step.status, chips: [step.context] }));
 		for (const nestedLine of formatNestedWidgetLines(step.children, theme, width, false, job.updatedAt, 6)) lines.push(`      ${nestedLine}`);
 	}
 	lines.push(...hostStepWidgetLines(job, theme, "  "));
