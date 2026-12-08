@@ -31,6 +31,7 @@ import {
 import { readNestedRecoveryDescriptor } from "../../src/runs/foreground/subagent-executor.ts";
 import { createAsyncJobTracker } from "../../src/runs/background/async-job-tracker.ts";
 import { resolveSubagentRunId } from "../../src/runs/background/run-id-resolver.ts";
+import { ACTIVE_RUN_INDEX_DIR } from "../../src/runs/background/active-run-index.ts";
 import { ASYNC_DIR, TEMP_ROOT_DIR } from "../../src/shared/types.ts";
 import type { ChildRuntimeConfig } from "../../src/runs/shared/child-runtime-config.ts";
 import {
@@ -108,8 +109,8 @@ async function waitForCondition(condition: () => boolean, description: string, t
 	}
 }
 
-function readStatusPayload(id: string): { revivedFrom?: string; state?: string } {
-	return JSON.parse(fs.readFileSync(path.join(ASYNC_DIR, id, "status.json"), "utf-8")) as { revivedFrom?: string; state?: string };
+function readStatusPayload(id: string): { revivedFrom?: string; state?: string; sessionId?: string } {
+	return JSON.parse(fs.readFileSync(path.join(ASYNC_DIR, id, "status.json"), "utf-8")) as { revivedFrom?: string; state?: string; sessionId?: string };
 }
 
 describe("nested routing scenarios after retained resume", { skip: !available ? "pi packages not available" : undefined }, () => {
@@ -252,20 +253,29 @@ describe("nested routing scenarios after retained resume", { skip: !available ? 
 	it("a tracker recreated after revival restores the route from disk, projects later descendants, and supports nested control addressing", { timeout: 240_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const sourceId = await launchTopLevelSource("nrs-tracker-root");
 
-		mockPi.onCall({ output: "revival one" });
+		// Keep the revival active until the recreated tracker has restored it; a settled run is
+		// no longer discoverable by restoreActiveJobs.
+		const revivalRelease = path.join(tempDir, "nrs-tracker-revival.release");
+		mockPi.onCall({ waitForPath: revivalRelease, output: "revival one" });
 		const resume = await makeAsyncExecutor(fanoutAgents)
 			.execute("nrs-tracker-resume", { action: "resume", id: sourceId, message: "Continue", acceptance: false }, new AbortController().signal, undefined, forkCtx("nrs-tracker-root"));
 		assert.equal(resume.isError, undefined, resume.content[0]?.text);
 		const revivedId = resume.details.asyncId!;
-		assert.equal((await readAsyncPayload(revivedId)).success, true, "the revival settles");
+		await waitForCondition(
+			() => readStatusPayload(revivedId).state === "running" && fs.existsSync(path.join(ASYNC_DIR, ACTIVE_RUN_INDEX_DIR, revivedId)),
+			"the revived run to be active in the async index",
+			30_000,
+		);
 
 		// Route discovery uses the persisted route index, not the in-memory runtime.
 		const revivedRoute = findNestedRouteForRootId(revivedId);
 		assert.ok(revivedRoute, "the revived run's route is discoverable on disk");
 		assert.equal(revivedRoute.rootRunId, revivedId);
 
-		// A tracker recreated after the revival restores the run from its status and route.
-		const ownerSessionId = "nrs-tracker-owner";
+		// A tracker recreated with the revived run's real owner session restores the run and
+		// its route from disk; the route is never supplied in memory here.
+		const ownerSessionId = readStatusPayload(revivedId).sessionId;
+		assert.ok(ownerSessionId, "the revived status records its owning session");
 		const state: { currentSessionId: string; asyncJobs: Map<string, { nestedRoute?: NestedRoute; nestedChildren?: NestedRunSummary[] }>; [key: string]: unknown } = {
 			baseCwd: tempDir,
 			currentSessionId: ownerSessionId,
@@ -293,16 +303,12 @@ describe("nested routing scenarios after retained resume", { skip: !available ? 
 			},
 		);
 		activeTrackers.push(tracker);
-		tracker.handleStarted({
-			id: revivedId,
-			asyncDir: path.join(ASYNC_DIR, revivedId),
-			agent: "worker",
-			sessionId: ownerSessionId,
-			nestedRoute: revivedRoute,
-		});
+		tracker.restoreActiveJobs();
 		const job = state.asyncJobs.get(revivedId);
-		assert.ok(job, "the recreated tracker registered the revived run");
-		assert.equal(job.nestedRoute?.rootRunId, revivedId, "the recreated job holds the restored route");
+		assert.ok(job, "the recreated tracker restored the revived run from disk");
+		assert.equal(job.status, "running", "the restored run is still active");
+		assert.equal(job.sessionId, ownerSessionId);
+		assert.equal(job.nestedRoute?.rootRunId, revivedId, "the recreated job holds the route restored from disk");
 		assert.equal(job.nestedRoute?.capabilityToken, revivedRoute.capabilityToken);
 
 		// A nested descendant appears under the revived root after re-creation; no global
@@ -356,5 +362,9 @@ describe("nested routing scenarios after retained resume", { skip: !available ? 
 			30_000,
 		);
 		assert.equal(hasLiveNestedDescendants(state.asyncJobs.get(revivedId)!.nestedChildren), false);
+
+		// Let the held revival finish so it does not outlive the test.
+		fs.writeFileSync(revivalRelease, "release");
+		assert.equal((await readAsyncPayload(revivedId)).success, true, "the revival settles once released");
 	});
 });
