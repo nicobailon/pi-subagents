@@ -633,7 +633,15 @@ function formatLaneChip(chip: string, theme: Theme): string {
 	return text;
 }
 
-function formatLaneProjectionDetails(lane: AsyncLaneProjection, theme: Theme): string | undefined {
+/** What the row above a lane already shows, so the lane's lines don't repeat it. */
+interface LaneRowHeader {
+	agent?: string;
+	state?: AsyncLaneProjection["state"];
+	/** Chip values the row already states: its context badge, or `long-running` when its activity text says so. */
+	chips?: readonly (string | undefined)[];
+}
+
+function formatLaneProjectionDetails(lane: AsyncLaneProjection, theme: Theme, header?: LaneRowHeader): string | undefined {
 	const details = [
 		lane.phase ? `phase:${lane.phase}` : undefined,
 		lane.gate ? `gate:${lane.gate}` : undefined,
@@ -643,12 +651,14 @@ function formatLaneProjectionDetails(lane: AsyncLaneProjection, theme: Theme): s
 			? (lane.workspaceIsSessionDir ? undefined : `workspace:${lane.workspace}`)
 			: lane.ref ? `ref:${lane.ref}` : undefined,
 	].filter(Boolean);
-	const chips = lane.chips.map((chip) => formatLaneChip(chip, theme));
+	const chips = lane.chips.filter((chip) => !header?.chips?.includes(chip)).map((chip) => formatLaneChip(chip, theme));
 	return [...(details.length ? [theme.fg("dim", details.join(" · "))] : []), ...chips].join(" · ") || undefined;
 }
 
-function formatLaneProjectionLines(lane: AsyncLaneProjection, theme: Theme, indent: string): string[] {
-	const details = formatLaneProjectionDetails(lane, theme);
+function formatLaneProjectionLines(lane: AsyncLaneProjection, theme: Theme, indent: string, header?: LaneRowHeader): string[] {
+	const details = formatLaneProjectionDetails(lane, theme, header);
+	// Without a label, the identity line is `role:<agent> · <state>`: nothing new under a row that names that agent and state.
+	if (!lane.label && lane.role === header?.agent && lane.state === header.state) return details ? [`${indent}${details}`] : [];
 	return [
 		`${indent}${formatLaneProjection(lane, theme)}`,
 		...(details ? [`${indent}  ${details}`] : []),
@@ -665,7 +675,7 @@ function widgetLaneDetailLines(job: AsyncJobState, theme: Theme, projection?: Wo
 	if (job.steps?.length && (job.mode === "parallel" || job.mode === "chain")) return [];
 	const selectedStep = projection ? laneStepForJob(job, projection.steps) : laneStepForJob(job);
 	const lane = projectAsyncLane(job, selectedStep, projection?.sessionCwd);
-	return lane ? formatLaneProjectionLines(lane, theme, "  ") : [];
+	return lane ? formatLaneProjectionLines(lane, theme, "  ", jobRowHeader(job)) : [];
 }
 
 function workflowPreflightLines(job: AsyncJobState): string[] {
@@ -1275,13 +1285,18 @@ export function stepTaskSummary(step: { description?: string; label?: string; se
 	return sessionTask === agentName ? undefined : compactTaskText(sessionTask);
 }
 
+/** What a job's row and its `widgetActivity` line print: agent name, context badge, state and activity. */
+function jobRowHeader(job: AsyncJobState): LaneRowHeader {
+	return { agent: widgetJobName(job), state: job.status, chips: [job.context, job.activityState === "active_long_running" ? "long-running" : undefined] };
+}
+
+/** The tool count is left out: every row this line goes under shows it in `widgetStats`. */
 function widgetActivity(job: AsyncJobState): string {
 	const facts: string[] = [];
 	if (job.currentTool && job.currentToolStartedAt !== undefined && job.updatedAt !== undefined) facts.push(`${job.currentTool} ${formatDuration(Math.max(0, job.updatedAt - job.currentToolStartedAt))}`);
 	else if (job.currentTool) facts.push(job.currentTool);
 	if (job.currentPath) facts.push(shortenPath(job.currentPath));
 	if (job.turnCount !== undefined) facts.push(`${job.turnCount} turns`);
-	if (job.toolCount !== undefined) facts.push(`${job.toolCount} tools`);
 	const activity = buildLiveStatusLine(job, job.updatedAt);
 	if (activity && facts.length) return `${activity} · ${facts.join(" · ")}`;
 	if (activity) return activity;
@@ -1633,8 +1648,10 @@ function compactWorkflowStats(job: AsyncJobState, rows: readonly CompactWorkflow
 	const durationMs = job.status !== "queued" && job.startedAt !== undefined && end !== undefined
 		? Math.max(0, end - job.startedAt)
 		: job.status !== "queued" && rowDuration.length ? Math.max(...rowDuration) : undefined;
+	// These stats sit beside compactWorkflowHeaderLine, which already names an undescribed workflow by its short id.
+	const showId = compactWorkflowDisplayLabel(job) !== compactWorkflowShortId(job);
 	return statJoin(theme, [
-		`id: ${compactWorkflowShortId(job)}`,
+		showId ? `id: ${compactWorkflowShortId(job)}` : undefined,
 		...progress,
 		toolUses !== undefined ? formatToolUseStat(toolUses) : undefined,
 		includeTokens && job.totalTokens?.total ? formatTokenUsage(job.totalTokens, "token") : undefined,
@@ -2462,9 +2479,9 @@ function foregroundStyleWidgetStepLines(
 	const lines = [`${rowIndent}${rowMarker}${widgetStepGlyph(step.status, theme, widgetStepRunningSeed(step, index - 1), frame, thinking)} ${themeBold(theme, rowLabel)}${contextModeBadge(theme, step.context)} ${theme.fg("dim", "·")} ${status}${modelDisplay}${stats ? ` ${theme.fg("dim", "·")} ${stats}` : ""}`];
 	const lane = projectAsyncLane(job, step, options?.sessionCwd);
 	if (lane && options?.laneSummary === false) {
-		const laneDetails = formatLaneProjectionDetails(lane, theme);
+		const laneDetails = formatLaneProjectionDetails(lane, theme, { chips: [step.context] });
 		if (laneDetails) lines.push(`${detailIndent}${laneDetails}`);
-	} else if (lane) lines.push(...formatLaneProjectionLines(lane, theme, detailIndent));
+	} else if (lane) lines.push(...formatLaneProjectionLines(lane, theme, detailIndent, { chips: [step.context], ...(rowLabel === displayName ? { agent: displayName, state: step.status } : {}) }));
 	// Multi-job cards prefix every line with a 4-column tree continuation after this returns.
 	const fullTask = expanded && options?.fullTask && step.status === "running" ? expandedTaskLines(step.description, step.label, width - detailIndent.length - 4) : undefined;
 	const task = fullTask ? undefined : collapseDetails ? stepTaskSummary(step, displayName) : compactTaskText(step.description, step.label);
@@ -2539,7 +2556,7 @@ function foregroundStyleWidgetDetails(job: AsyncJobState, theme: Theme, expanded
 		return [
 			...(expanded ? workflowPreflightLines(job) : []),
 			...workflowChecklistWidgetLines(checklist, theme, "  ", expanded, frame, { liveWidget: true }),
-			...(lane ? formatLaneProjectionLines(lane, theme, "  ") : []),
+			...(lane ? formatLaneProjectionLines(lane, theme, "  ", jobRowHeader(job)) : []),
 			...hostStepWidgetLines(job, theme, "  "),
 			`  ${theme.fg("dim", `⎿  ${widgetActivity(job)}`)}`,
 			...formatNestedWidgetLines(job.nestedChildren, theme, width, expanded, job.updatedAt, expanded ? 12 : 6).map((line) => `  ${line}`),
@@ -2628,7 +2645,7 @@ function compactSingleWidgetLines(job: AsyncJobState, theme: Theme, width: numbe
 		const progressRow = step.status === "running" ? reportedProgressRow(step, theme, "      ", width) : undefined;
 		if (progressRow) lines.push(progressRow);
 		const lane = projectAsyncLane(job, step, projection.sessionCwd);
-		if (lane) lines.push(...formatLaneProjectionLines(lane, theme, "      "));
+		if (lane) lines.push(...formatLaneProjectionLines(lane, theme, "      ", { chips: [step.context] }));
 		for (const nestedLine of formatNestedWidgetLines(step.children, theme, width, false, job.updatedAt, 6)) lines.push(`      ${nestedLine}`);
 	}
 	lines.push(...hostStepWidgetLines(job, theme, "  "));
@@ -2847,14 +2864,16 @@ function progressiveJobLine(job: AsyncJobState, theme: Theme, width: number, fra
 	const activity = widgetActivity(job);
 	const status = job.status === "complete" ? "done" : job.status;
 	const lane = projectAsyncLane(job, laneStepForJob(job, projection.steps), projection.sessionCwd);
+	const name = widgetJobName(job);
 	const laneSummary = lane
-		? [lane.label ?? lane.role, lane.phase ? `phase:${lane.phase}` : undefined, lane.output ? `out:${lane.output}` : undefined, lane.workspace ? (lane.workspaceIsSessionDir ? undefined : `workspace:${lane.workspace}`) : `ref:${lane.ref}`].filter(Boolean).join(" · ")
+		? [lane.label ?? (lane.role === name ? undefined : lane.role), lane.phase ? `phase:${lane.phase}` : undefined, lane.output ? `out:${lane.output}` : undefined, lane.workspace ? (lane.workspaceIsSessionDir ? undefined : `workspace:${lane.workspace}`) : `ref:${lane.ref}`].filter(Boolean).join(" · ")
 		: "";
+	// Only the context chip repeats the row: the activity text that also says `long-running` comes last and is often truncated.
 	const laneSignals = lane
-		? [lane.next ? `next:${lane.next}` : undefined, ...lane.chips.map((chip) => formatLaneChip(chip, theme))].filter(Boolean).join(" · ")
+		? [lane.next ? `next:${lane.next}` : undefined, ...lane.chips.filter((chip) => chip !== job.context).map((chip) => formatLaneChip(chip, theme))].filter(Boolean).join(" · ")
 		: "";
 	const parts = [
-		`${themeBold(theme, widgetJobName(job))}${contextModeBadge(theme, job.context)}`,
+		`${themeBold(theme, name)}${contextModeBadge(theme, job.context)}`,
 		theme.fg("dim", status),
 		laneSignals ? laneSignals : "",
 		laneSummary ? theme.fg("dim", laneSummary) : "",
