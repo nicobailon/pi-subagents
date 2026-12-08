@@ -343,12 +343,14 @@ describe("subagent async widget rendering", () => {
 			chips: ["fresh"],
 		});
 		const text = buildWidgetLines([job], theme, 180).join("\n");
-		assert.match(text, /Review #1610 — Inspect the current status surface · role:reviewer · running/);
-		assert.match(text, /\(reviewer\) \[fresh\] · running/);
+		// The row names the lane, its role and state, so no identity line repeats them under it.
+		assert.match(text, /Review #1610 — Inspect the current status surface \(reviewer\) \[fresh\] · running/);
+		assert.doesNotMatch(text, /role:reviewer/);
 		// The row's badge already says [fresh], so the lane details leave the chip out.
 		assert.match(text, /phase:fresh-review · gate:review required · next:review output · out:review\.md · ref:review$/m);
 		assert.match(text, /Fix candidate/);
-		assert.match(text, /Fix candidate · role:writer · pending/);
+		assert.match(text, /Fix candidate \(writer\) · pending/);
+		assert.doesNotMatch(text, /role:writer/);
 		assert.match(text, /phase:implementation · next:await launch · out:fix\.md/);
 		assert.doesNotMatch(text, /lane:/);
 	});
@@ -478,10 +480,17 @@ describe("subagent async widget rendering", () => {
 		assert.equal(count(first, /long-running/), 1, first);
 		assert.doesNotMatch(first, /73 tools/, "the row's stats already count tool uses");
 
+		// Failed, partial and rejected rows share one glyph, so a finished run's lane line keeps its state.
+		const failed = buildWidgetLines([{ ...jobs[0]!, status: "failed", activityState: undefined }, jobs[1]!], theme, 180, false, undefined, "/work/session").join("\n");
+		assert.match(failed, /^\s+failed$/m, failed);
+
 		resetWidgetLayout();
 		withStdoutSize(40, 200, () => {
 			const ui = createUiContext();
 			renderWidget(ui.ctx as never, jobs, false, "rows");
+			// At 120 columns the stats fit and only the trailing activity, which repeats `[long-running]`, is cut.
+			const narrow = renderWidgetLines(ui.widgets.at(-1), 120)[1]!.trim();
+			assert.match(narrow, /workspace:\/work\/worktrees\/app\.feature-a · 73 tool uses · 1m0s · [^…]*…$/, narrow);
 			const row = renderWidgetLines(ui.widgets.at(-1), 200)[1]!.trim();
 			assert.match(row, /^\S worker \[fresh\] · running · \[long-running\] · workspace:\/work\/worktrees\/app\.feature-a · 73 tool uses · 1m0s · active but long-running · last activity now · bash · 50 turns$/);
 		});
@@ -1624,7 +1633,9 @@ describe("subagent async widget rendering", () => {
 		};
 		for (const expanded of [false, true]) {
 			const text = buildWidgetLines([single], theme, 160, expanded).join("\n");
-			assert.match(text, /Fix it — Fix the bug in render · role:worker · running/, `${expanded ? "expanded" : "folded"}:\n${text}`);
+			// `Step 1/1: worker · running` already gives the role and state; the lane line keeps the label.
+			assert.match(text, /Step 1\/1: worker · running[^\n]*\n\s+Fix it — Fix the bug in render\n/, `${expanded ? "expanded" : "folded"}:\n${text}`);
+			assert.doesNotMatch(text, /role:worker/);
 		}
 	});
 
@@ -1700,6 +1711,19 @@ describe("subagent async widget rendering", () => {
 		assert.match(lines[1] ?? "", /77M token/, `the workflow's tokens stay on its stats line:\n${text}`);
 		assert.match(text, /^ {4}external-cli · 4 turns · 42\.0s$/m, `the external runner and its own elapsed time:\n${text}`);
 		assert.match(text, /alpha\.check · reviewer · failed · 5 tool uses · 13\.0s/, `each unfinished stage keeps its own duration:\n${text}`);
+	});
+
+	it("keeps each stage's context chip in an expanded lane, whose stage rows have no badge", () => {
+		const workflow = {
+			asyncId: "wf-ctx", asyncDir: "/tmp/wf-ctx", mode: "workflow", status: "running", description: "mixed context", startedAt: 1_000, updatedAt: 100_000,
+			preflight: { version: 1, coverage: "complete", lanes: [{ key: "alpha" }] },
+			steps: [
+				{ index: 0, workflowKey: "alpha.writer", agent: "worker", label: "Write", status: "complete", context: "fresh", durationMs: 7_000, error: "left a stub" },
+				{ index: 1, workflowKey: "alpha.check", agent: "reviewer", label: "Check", status: "running", context: "fork", durationMs: 13_000 },
+			],
+		};
+		const text = buildWidgetLines([workflow], theme, 200, true).join("\n");
+		assert.match(text, /alpha\.check · reviewer · active[^\n]*\n[^\n]*\[fork\]/, text);
 	});
 
 	it("keeps what a finished lane still has to say: its error, an open gate or warning, a blocked acceptance", () => {

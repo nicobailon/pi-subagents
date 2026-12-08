@@ -633,7 +633,9 @@ test("collapsed async workflow widgets render compact lane rows while expanded w
 			{ index: 1, agent: "scout", status: "running" },
 		],
 	} as AsyncJobState], theme, 240).join("\n");
-	assert.match(generic, /id: workflow · 0\/2 done · 2 active/);
+	// The header already names an undescribed workflow by its id, so the stats don't repeat it.
+	assert.match(generic, /async workflow: workflow ─ background\n\s+0\/2 done · 2 active/);
+	assert.doesNotMatch(generic, /id: workflow/);
 	assert.match(generic, /step-1 · reviewer · active · reviewer/);
 	assert.match(generic, /step-2 · scout · active · scout/);
 });
