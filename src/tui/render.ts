@@ -2508,7 +2508,10 @@ function foregroundStyleWidgetStepLines(
 		: undefined;
 	const stageIdentity = stageName && stageName !== displayName ? `${stageName} (${displayName})` : stageName ?? displayName;
 	const rowLabel = collapseDetails ? displayName : (options?.rowLabel ?? `${itemTitle} ${index}/${total}: ${itemTitle === "Stage" ? stageIdentity : displayName}`);
-	const rowShowsAgent = options?.rowLabel !== undefined && !collapseDetails ? options.rowShowsAgent === true : displayName === step.agent;
+	// A default row shows the agent as its name, or as the `<agent>: ` prefix of a generated session name.
+	const rowShowsAgent = options?.rowLabel !== undefined && !collapseDetails
+		? options.rowShowsAgent === true
+		: displayName === step.agent || displayName.startsWith(`${step.agent}: `);
 	const rowMarker = options?.rowMarker ? `${options.rowMarker} ` : "";
 	const lines = [`${rowIndent}${rowMarker}${widgetStepGlyph(step.status, theme, widgetStepRunningSeed(step, index - 1), frame, thinking)} ${themeBold(theme, rowLabel)}${contextModeBadge(theme, step.context)} ${theme.fg("dim", "·")} ${status}${modelDisplay}${stats ? ` ${theme.fg("dim", "·")} ${stats}` : ""}`];
 	const lane = projectAsyncLane(job, step, options?.sessionCwd);

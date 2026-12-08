@@ -1653,6 +1653,11 @@ describe("subagent async widget rendering", () => {
 			assert.match(text, /Step 1\/1: worker · running[^\n]*\n\s+Fix it — Fix the bug in render\n/, `${expanded ? "expanded" : "folded"}:\n${text}`);
 			assert.doesNotMatch(text, /role:worker/);
 		}
+		// A generated session name starts with the agent, so the row shows it there.
+		const named = { ...single, steps: [{ ...single.steps[0]!, sessionName: "worker: Fix it" }] };
+		const namedText = buildWidgetLines([named], theme, 160, false).join("\n");
+		assert.match(namedText, /Step 1\/1: worker: Fix it · running/, namedText);
+		assert.doesNotMatch(namedText, /role:worker/, namedText);
 	});
 
 	it("marks the workflow's own state on its expanded card, even when every lane finished", () => {
