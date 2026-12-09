@@ -163,6 +163,9 @@ const DISMISS: Family = {
 
 const FAMILIES: readonly Family[] = [SCHEDULE, MISSION, LANE, WORKTREE, AGENT_EDIT, REFINE, WATCHDOG, INSPECTOR, PROJECT, SPAWN_BUDGET, CHILD_COMMAND, DISMISS];
 
+/** Every rare tool's name, whichever of them this session's config keeps. */
+export const RARE_TOOL_NAMES: ReadonlySet<string> = new Set(FAMILIES.map((family) => family.name));
+
 function front(family: Family): Front {
 	const opValues = Object.keys(family.actions);
 	const single = opValues.length === 1;
@@ -189,6 +192,8 @@ export function rareFronts(disabled: DisabledFeatureSurface | undefined): Front[
  * Registers the rare tools and turns on tool_search, which finds them, in every session that has any.
  * Without Pi's tool_search (Pi started with --no-extensions, or settings removing the built-in) nothing
  * could load them, so the session declares them all from the start instead.
+ * A codemode script finds and calls them without tool_search, so a session that starts with codemode
+ * active does not get tool_search, and `scriptOnlyLoadout` leaves declared ones out of its requests.
  */
 export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: DisabledFeatureSurface | undefined): string[] {
 	const names = registerFronts(pi, rareFronts(disabled), deps);
@@ -198,7 +203,9 @@ export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: D
 		const registered: ReturnType<ExtensionAPI["getAllTools"]> | undefined = pi.getAllTools();
 		const active: string[] | undefined = pi.getActiveTools();
 		if (!registered || !active) return;
-		const wanted = registered.some((tool) => tool.name === "tool_search") ? ["tool_search"] : names;
+		const toolSearch = registered.some((tool) => tool.name === "tool_search");
+		if (toolSearch && active.includes("codemode")) return;
+		const wanted = toolSearch ? ["tool_search"] : names;
 		const missing = wanted.filter((name) => !active.includes(name));
 		if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
 	});

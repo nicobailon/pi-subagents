@@ -1,9 +1,12 @@
 import { Type, type TSchema } from "typebox";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import type { DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { closestMatch } from "../shared/edit-distance.ts";
+import { SUBAGENT_TOOL_NAMES } from "../shared/subagent-tool-names.ts";
 import type { Details } from "../shared/types.ts";
+import { RARE_TOOL_NAMES } from "./rare-tools.ts";
 import { defined, scriptPath, type Front } from "./typed-tools.ts";
 
 // The nine tools a session launches and manages child agents with. A fork child sends its parent's
@@ -72,10 +75,44 @@ const RARE_TOOLS_HINT = ' Schedules, missions, worktrees, agent files and the re
 const WORKFLOW_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.";
 const STRUCTURED_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}], or steps in order as options.chain.";
 
+/**
+ * The subagent tools a codemode script calls in place of the model: every declared one but `subagent`
+ * and `subagent_wait`, which scripts cannot call. None unless codemode and `subagent` are declared.
+ */
+export function scriptOnlyTools(declared: readonly string[]): string[] {
+	if (!declared.includes("codemode") || !declared.includes("subagent")) return [];
+	return declared.filter((name) => name !== "subagent" && name !== "subagent_wait" && (SUBAGENT_TOOL_NAMES.has(name) || RARE_TOOL_NAMES.has(name)));
+}
+
+/** Ends `subagent_wait`'s description while the other tools are left out, so the model knows how to reach them. */
+export const SCRIPT_ONLY_HINT = "Scripts call subagent_status({id}), subagent_stop({ids}), subagent_workflow (workflow scripts) and the other subagent_* tools; describeTool(name) shows a tool's fields, searchTools finds one by task (\"schedule\").";
+
+/**
+ * Leaves the `scriptOnlyTools` declarations out of a session's requests when codemode is active at
+ * its first request (after a start or resume), and ends `subagent_wait`'s description with
+ * `SCRIPT_ONLY_HINT` meanwhile. The choice holds for the session: codemode turning on later keeps
+ * every tool declared, since leaving them out then would re-send the conversation without its prompt
+ * cache. Without codemode declared, nothing is left out, since nothing else could reach them.
+ */
+export function scriptOnlyLoadout(pi: ExtensionAPI): NonNullable<Front["prepareLoadout"]> {
+	// Unset until the session's first request; until then the choice follows codemode.
+	let codemodeAtStart: boolean | undefined;
+	pi.on("session_start", () => { codemodeAtStart = undefined; });
+	pi.on("context", () => { codemodeAtStart ??= pi.getActiveTools().includes("codemode"); });
+	return (loadout) => {
+		const hidden = codemodeAtStart === false ? [] : scriptOnlyTools(loadout.declared.map((tool) => tool.name));
+		if (hidden.length === 0) return undefined;
+		const wait = loadout.declared.find((tool) => tool.name === "subagent_wait");
+		return { hiddenDeclarations: hidden, ...(wait ? { descriptions: { subagent_wait: `${wait.description} ${SCRIPT_ONLY_HINT}` } } : {}) };
+	};
+}
+
 export interface CoreToolOptions {
 	disabled?: DisabledFeatureSurface;
 	/** Whether this session has the rare tools (subagent_schedule and the rest); children have none. */
 	rareTools?: boolean;
+	/** Changes what requests declare while `subagent` is active (`scriptOnlyLoadout`). */
+	prepareLoadout?: Front["prepareLoadout"];
 }
 
 const WAIT: Front = {
@@ -99,6 +136,7 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 		exposure: "direct",
 		outputSchema: LAUNCH_RESULT,
 		structured: launchResult,
+		...(options.prepareLoadout ? { prepareLoadout: options.prepareLoadout } : {}),
 		prepare: (params) => {
 			const packed = typeof params.options === "object" && params.options !== null ? (params.options as Record<string, unknown>).action : undefined;
 			const action = params.action ?? packed;
