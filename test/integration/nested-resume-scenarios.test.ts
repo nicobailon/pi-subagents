@@ -1,6 +1,6 @@
 /**
- * Focused regression coverage for nested routing after a native retained resume
- * (docs/resume-nested-routing-plan.md), complementing nested-resume.test.ts:
+ * Focused regression coverage for nested routing after a native retained resume,
+ * complementing nested-resume.test.ts:
  *
  * - Repeated top-level revival: each revival gets its own fresh route keyed to its own
  *   run id with a distinct capability token; earlier trees and lineage are never rewritten.

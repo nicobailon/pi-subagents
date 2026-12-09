@@ -14,7 +14,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { events, makeAgent, makeMinimalCtx } from "../support/helpers.ts";
 import {
-	createNestedRoute,
 	findNestedRouteForRootId,
 	nestedResultsPath,
 	nestedRunScope,
@@ -144,13 +143,26 @@ describe("nested routing through retained resume", { skip: !available ? "pi pack
 	});
 
 	it("a resume issued by a routed child inherits the caller's route and adds a sibling node without rewriting the source entry", { timeout: 180_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
-		const callerRoute = createNestedRoute(`nested-resume-parent-${Date.now().toString(36)}`);
-		const callerRuntime = {
-			depth: 1,
-			maxDepth: 4,
-			nestedRoute: callerRoute,
-			nestedParent: { parentRunId: callerRoute.rootRunId, depth: 1, path: [{ runId: callerRoute.rootRunId }] },
-		} as unknown as ChildRuntimeConfig;
+		// Derive the caller's runtime from a real fanout launch rather than hand-building one: its
+		// route is keyed to its own run id, and its nested address is exactly what
+		// buildInProcessChildLaunch records for a top-level fanout child.
+		const callerCtx = forkCtx("nested-resume-caller");
+		mockPi.onCall({ output: "caller run" });
+		const callerLaunch = await makeAsyncExecutor(fanoutAgents)
+			.execute("nested-resume-caller-launch", { agent: "worker", task: "Caller work", async: true, context: "fork", acceptance: false }, new AbortController().signal, undefined, callerCtx);
+		assert.equal(callerLaunch.isError, undefined, callerLaunch.content[0]?.text);
+		const callerId = callerLaunch.details.asyncId!;
+		assert.equal((await readAsyncPayload(callerId)).success, true, "the caller launch settles");
+		const callerRuntime = await waitForMockPiRuntime(mockPi, 0);
+		const callerRoute = callerRuntime.nestedRoute as NestedRoute | undefined;
+		assert.ok(callerRoute, "a fanout child launch records its own nested route");
+		assert.equal(callerRoute.rootRunId, callerId, "the caller's route is keyed to its own run id");
+		const callerParent = callerRuntime.nestedParent as { parentRunId: string; depth: number; path: Array<{ runId: string }> } | undefined;
+		assert.ok(callerParent, "a fanout child launch records its own nested address");
+		assert.equal(callerParent.parentRunId, callerId, "the caller is its own parent address");
+		assert.equal(callerParent.depth, 1);
+		assert.deepEqual(callerParent.path.map((entry) => entry.runId), [callerId], "the caller's path ends at its own node");
+
 		const ctx = forkCtx("nested-resume-nested");
 		mockPi.onCall({ output: "first run" });
 		const launch = await makeAsyncExecutor(fanoutAgents, {}, undefined, callerRuntime, { allowMutatingManagementActions: false })
@@ -174,7 +186,7 @@ describe("nested routing through retained resume", { skip: !available ? "pi pack
 		assert.notEqual(revivedId, sourceId);
 		assert.equal((JSON.parse(fs.readFileSync(await waitForNestedResult(callerRoute.rootRunId, revivedId), "utf-8")) as { success?: boolean }).success, true, "the revived run settles");
 
-		const revivedRuntime = await waitForMockPiRuntime(mockPi, 1);
+		const revivedRuntime = await waitForMockPiRuntime(mockPi, 2);
 		const revivedRoute = revivedRuntime.nestedRoute as NestedRoute | undefined;
 		assert.ok(revivedRoute, "the revived child must record a nested route");
 		assert.equal(revivedRoute.rootRunId, callerRoute.rootRunId, "the revival keeps the caller's route root");
@@ -182,8 +194,12 @@ describe("nested routing through retained resume", { skip: !available ? "pi pack
 		const revivedParent = revivedRuntime.nestedParent as { parentRunId: string; depth: number; path: Array<{ runId: string }> } | undefined;
 		assert.ok(revivedParent, "the revived fanout child must record its own nested address");
 		assert.equal(revivedParent.parentRunId, revivedId, "the revived node is its own address, not the source's");
-		assert.equal(revivedParent.depth, 2, "the revived node sits one level under the caller's live parent address");
-		assert.deepEqual(revivedParent.path.map((entry) => entry.runId), [callerRoute.rootRunId, revivedId], "the revived node is a sibling of the source under the caller's parent, never a child of the source");
+		assert.equal(revivedParent.depth, callerParent.depth + 1, "the revived node sits one level under the caller's live parent address");
+		assert.deepEqual(
+			revivedParent.path.map((entry) => entry.runId),
+			[...callerParent.path.map((entry) => entry.runId), revivedId],
+			"the revived node is a sibling of the source under the caller's parent, never a child of the source",
+		);
 
 		const revivedAsyncDir = path.join(callerScope.asyncDirRoot, revivedId);
 		assert.equal(fs.existsSync(revivedAsyncDir), true, "the revived run lives under the inherited route's nested scope");
