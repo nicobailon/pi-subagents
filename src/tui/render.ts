@@ -92,8 +92,39 @@ function capCompactMainWindowResult(component: Component, layout: MainWindowRend
 	return capped;
 }
 
-export function capFoldedMainWindowResult(component: Component, rendererConfig: MainWindowRendererConfig | undefined, theme: Theme): Component {
-	return capCompactMainWindowResult(component, resolveMainWindowRenderLayout(rendererConfig), theme, true);
+const shortId = (value: unknown): string | undefined => typeof value === "string" ? value.slice(0, 8) : undefined;
+const shortIds = (value: unknown): string | undefined => Array.isArray(value) ? value.map(shortId).filter(Boolean).join(", ") : undefined;
+const text = (value: unknown): string | undefined => typeof value === "string" && value ? value : undefined;
+const named = (value: unknown, key: string): string | undefined => typeof value === "object" && value !== null ? text((value as Record<string, unknown>)[key]) : undefined;
+
+// The field each subagent tool's call row shows after the tool name; a rare tool's op comes first.
+const CALL_ROW_FIELDS: Record<string, (args: Record<string, unknown>) => Array<string | undefined>> = {
+	subagent: (args) => [Array.isArray(args.tasks) ? `parallel ×${args.tasks.length}` : text(args.agent) ?? "?"],
+	subagent_workflow: (args) => [text(args.file) ?? text(args.name) ?? (args.script !== undefined ? "(script)" : "(reply block)"), args.validate === true ? "validate" : undefined],
+	subagent_agents: (args) => [text(args.agent) ?? (text(args.search) ? `search ${args.search}` : undefined)],
+	subagent_status: (args) => [shortId(args.id), text(args.view)],
+	subagent_steer: (args) => [shortId(args.id)],
+	subagent_resume: (args) => [shortId(args.id)],
+	subagent_stop: (args) => [args.interrupt === true ? "interrupt" : undefined, shortIds(args.ids)],
+	subagent_wait: (args) => [shortId(args.id) ?? (args.all === true ? "all" : undefined)],
+	subagent_reply: (args) => [shortId(args.replyTo)],
+	subagent_schedule: (args) => [text(args.name) ?? shortId(args.id)],
+	subagent_mission: (args) => [text(args.missionId) ?? named(args.mission, "title")],
+	subagent_lane: (args) => [text(args.laneId)],
+	subagent_worktree: (args) => [text(args.repo) ?? text(args.handoffPath)],
+	subagent_agent_edit: (args) => [text(args.agent) ?? named(args.config, "name")],
+	subagent_refine: (args) => [text(args.agent)],
+	subagent_watchdog: (args) => [text(args.model) ?? text(args.scope)],
+	subagent_inspector: (args) => [shortId(args.id)],
+	subagent_project: (args) => [text(args.cwd)],
+	subagent_spawn_budget: (args) => [typeof args.additional === "number" ? `+${args.additional}` : undefined],
+	subagent_child_command: (args) => [shortId(args.id)],
+	subagent_dismiss: (args) => [shortIds(args.ids)],
+};
+
+/** What a subagent tool's call row shows after its name: the op of a rare tool, then the field that tells calls apart. */
+export function subagentToolCallFields(tool: string, args: Record<string, unknown>): string[] {
+	return [text(args.op), ...(CALL_ROW_FIELDS[tool]?.(args) ?? [])].filter((field): field is string => field !== undefined);
 }
 
 export function expandKeyHint(action: string): string {
@@ -3889,6 +3920,8 @@ export function renderSubagentSummary(
 	result: AgentToolResult<Details>,
 	options: { isPartial?: boolean },
 	theme: Theme,
+	/** Names a management reply after the tool that asked for it. */
+	tool?: string,
 ): Component {
 	const details = result.details;
 	const results = details?.results ?? [];
@@ -3917,12 +3950,29 @@ export function renderSubagentSummary(
 				: theme.fg("warning", "■");
 	const label = details?.mode === "single" && results.length === 1
 		? foregroundSingleDisplayName(results[0])
-		: details?.mode || "subagent";
+		: details?.mode === "management" && tool ? tool : details?.mode || "subagent";
 	return new Text(
 		truncLine(`${glyph} ${theme.fg("toolTitle", theme.bold(label))} ${theme.fg("dim", "·")} ${theme.fg(state === "failed" ? "error" : state === "completed" ? "success" : state === "running" ? "accent" : "warning", state)}`, getTermWidth() - 4),
 		0,
 		0,
 	);
+}
+
+/** Shows the user the facts a launch reply carries after its first text block: one row each folded, in full expanded. */
+export function withLaunchFacts(base: Component, result: Pick<AgentToolResult<Details>, "content">, expanded: boolean, theme: Theme): Component {
+	const facts = result.content.slice(1).flatMap((part) => part.type === "text" && part.text.trim() ? [part.text.trim()] : []);
+	if (facts.length === 0) return base;
+	const dim = (text: string) => theme.fg("dim", text);
+	if (expanded) {
+		const container = new Container();
+		container.addChild(base);
+		for (const fact of facts) container.addChild(new Text(fact.split("\n").map(dim).join("\n"), 0, 0));
+		return container;
+	}
+	return {
+		render: (width: number) => [...base.render(width), ...facts.map((fact) => dim(truncLine(`↳ ${fact.split("\n")[0]}`, width)))],
+		invalidate: () => base.invalidate(),
+	};
 }
 
 export function renderSubagentResult(

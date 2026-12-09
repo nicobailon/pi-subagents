@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { readReplyWorkflowScript } from "../../src/extension/reply-workflow-script.ts";
 
-const call = (id: string, args: Record<string, unknown> = { workflow: true }) => ({ type: "toolCall", id, name: "subagent", arguments: args });
+const call = (id: string, args: Record<string, unknown> = {}, name = "subagent_workflow") => ({ type: "toolCall", id, name, arguments: args });
 const branch = (...content: unknown[]) => ({ getBranch: () => [{ type: "message", message: { role: "assistant", content } }] }) as never;
 
 describe("reply workflow block", () => {
@@ -19,32 +19,31 @@ describe("reply workflow block", () => {
 		assert.deepEqual(readReplyWorkflowScript(branch({ type: "text", text }, call("call-1")), "call-1"), { script: "return 2;" });
 	});
 
-	it("does not count a sibling call that passes options.script alongside workflow: true (#3320)", () => {
-		const manager = branch({ type: "text", text: "```js workflow\nreturn 1;\n```" }, call("call-1"), call("call-2", { workflow: true, options: { script: "return 2;" } }));
-		assert.deepEqual(readReplyWorkflowScript(manager, "call-1"), { script: "return 1;" });
-		// options.script: "null" is an unset placeholder, so that sibling reads the reply block too.
-		const placeholder = readReplyWorkflowScript(branch({ type: "text", text: "```js workflow\nreturn 1;\n```" }, call("call-1"), call("call-2", { workflow: true, options: { script: "null" } })), "call-1");
-		assert.ok("error" in placeholder && /2 subagent calls with workflow: true; a reply can carry only one/.test(placeholder.error), JSON.stringify(placeholder));
-	});
-
-	it("counts a workflow: true call whose fields arrive inside args toward the one-block limit", () => {
-		const result = readReplyWorkflowScript(branch({ type: "text", text: "```js workflow\nreturn 1;\n```" }, call("call-1"), call("call-2", { args: { workflow: true } })), "call-1");
-		assert.ok("error" in result && /2 subagent calls with workflow: true; a reply can carry only one/.test(result.error), JSON.stringify(result));
+	it("allows one call without a script source per reply: subagent_workflow and schedule create both count, a call with script, file or name does not", () => {
+		const block = { type: "text", text: "```js workflow\nreturn 1;\n```" };
+		for (const sibling of [call("call-2", { script: "return 2;" }), call("call-2", { file: "flow.js" }), call("call-2", { name: "review" }), call("call-2", { op: "create", file: "flow.js", every: "1h" }, "subagent_schedule"), call("call-2", { op: "list" }, "subagent_schedule")]) {
+			assert.deepEqual(readReplyWorkflowScript(branch(block, call("call-1"), sibling), "call-1"), { script: "return 1;" }, JSON.stringify(sibling));
+		}
+		for (const sibling of [call("call-2"), call("call-2", { validate: true }), call("call-2", { op: "create", name: "nightly", every: "1h" }, "subagent_schedule")]) {
+			const result = readReplyWorkflowScript(branch(block, call("call-1"), sibling), "call-1");
+			assert.ok("error" in result && result.error === "This reply has 2 calls that run its ```js workflow block; a reply can carry only one. Pass the other scripts as script or file.", JSON.stringify(result));
+		}
 	});
 
 	it("fails instead of guessing when the block or its owning call is ambiguous or missing", () => {
 		const block = "```js workflow\nreturn 1;\n```";
 		for (const [manager, pattern] of [
-			[branch({ type: "text", text: "no block" }, call("call-1")), /exact line "```js workflow".*found 0\. If the block is in your reply: .*options: \{ script: "\.\.\." \} in place of workflow: true/],
-			[branch({ type: "thinking", thinking: "```js workflow\nreturn 1;\n```" }, call("call-1")), /no text in the session, so no ```js workflow block reached it\. .*options: \{ script: "\.\.\." \} in place of workflow: true/],
+			[branch({ type: "text", text: "no block" }, call("call-1")), /^A call without script or file needs one fenced block .*exact line "```js workflow".*found 0\. If the block is in your reply: .*pass the script's source as a tool argument, script: "\.\.\.", with the call's other fields unchanged\.$/],
+			[branch({ type: "thinking", thinking: "```js workflow\nreturn 1;\n```" }, call("call-1")), /no text in the session, so no ```js workflow block reached it\. .*script: "\.\.\."/],
 			[branch({ type: "text", text: "```js\na();\n```\n```js\nb();\n```" }, call("call-1")), /found 0\. This reply has 2 untagged js blocks/],
 			[branch({ type: "text", text: `${block}\n${block}` }, call("call-1")), /found 2/],
 			[branch({ type: "text", text: "```js workflow\nreturn 1;" }, call("call-1")), /not closed/],
-			[branch({ type: "text", text: block }, call("call-1"), call("call-2")), /2 subagent calls with workflow: true/],
+			[branch({ type: "text", text: block }, call("call-1"), call("call-2")), /2 calls that run its ```js workflow block/],
 			[branch({ type: "text", text: block }, call("other-call")), /only works from a model subagent tool call/],
 		] as const) {
 			const result = readReplyWorkflowScript(manager, "call-1");
 			assert.ok("error" in result && pattern.test(result.error), JSON.stringify(result));
+			assert.doesNotMatch(result.error, /options: \{ script|in place of workflow: true/, "texts name the subagent_workflow field");
 		}
 	});
 
@@ -57,6 +56,6 @@ describe("reply workflow block", () => {
 			message("assistant", call("call-1")),
 		] } as never;
 		const result = readReplyWorkflowScript(turn, "call-1");
-		assert.ok("error" in result && /A ```js block is in an earlier message of this turn, but workflow: true reads only the message that issues the call\. Pass that script's source as options: \{ script: "\.\.\." \}/.test(result.error), JSON.stringify(result));
+		assert.ok("error" in result && /A ```js block is in an earlier message of this turn, but a call without script or file reads only the message that issues it\. Pass that script's source as script: "\.\.\."/.test(result.error), JSON.stringify(result));
 	});
 });

@@ -69,7 +69,7 @@ describe("prepareWorkflowResume", () => {
 			writeRun("replaced-at-cap", { stopCause: "runtime-replaced", attempt: 3 });
 			assert.equal(attemptOf("replaced-at-cap", "auto"), 3);
 			writeRun("exited-at-cap", { stopCause: "owner-exited", attempt: 3 });
-			assert.deepEqual(attemptOf("exited-at-cap", "auto"), { ok: false, code: "attempts", reason: "3 resumes already followed Pi exits", byHand: 'Resume by hand: subagent({ action: "resume", id: "exited-at-cap" })' });
+			assert.deepEqual(attemptOf("exited-at-cap", "auto"), { ok: false, code: "attempts", reason: "3 resumes already followed Pi exits", byHand: 'Resume by hand: subagent_resume({id:"exited-at-cap"})' });
 			assert.equal(readWorkflowResumeClaim(path.join(root, "exited-at-cap")), undefined, "a refused auto-resume takes no claim");
 			assert.equal(attemptOf("exited-at-cap", "manual"), 4);
 		});

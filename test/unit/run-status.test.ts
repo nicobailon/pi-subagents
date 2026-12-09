@@ -266,7 +266,7 @@ describe("async run status inspection", () => {
 			assert.match(text, /Diagnosis: Async runner process 12345 exited or disappeared/);
 			assert.match(text, new RegExp(`Result: ${path.join(resultsDir, "run-stale.json").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
 			assert.match(text, /Step 1: scout failed, error: Async runner process 12345 exited or disappeared/);
-			assert.match(text, /Revive: subagent\(\{ action: "resume", id: "run-stale", message: "\.\.\." \}\)/);
+			assert.match(text, /Revive: subagent_resume\(\{id:"run-stale", message:"\.\.\."\}\)/);
 			const resultJson = JSON.parse(fs.readFileSync(path.join(resultsDir, "run-stale.json"), "utf-8"));
 			assert.equal(resultJson.success, false);
 			assert.equal(resultJson.results[0].sessionFile, sessionFile);
@@ -352,7 +352,7 @@ describe("async run status inspection", () => {
 
 			const text = textContent(result);
 			assert.equal(result.isError, undefined);
-			assert.match(text, /Follow-up: subagent\(\{ action: "resume", id: "run-external-follow-up", message: "\.\.\.", options: \{ index: 0 \} \}\)/);
+			assert.match(text, /Follow-up: subagent_resume\(\{id:"run-external-follow-up", message:"\.\.\.", index:0\}\)/);
 			assert.match(text, /Resume: use the external-job follow-up hint above\./);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
@@ -886,8 +886,8 @@ describe("async run status inspection", () => {
 			assert.match(text, /0\. worker: Inspect fleet \| running/);
 			assert.match(text, /external-cli · 150ms/);
 			assert.match(text, /run-fleet \| running .*\| parallel \| 1 agent running · 0\/2 done/);
-			assert.match(text, /transcript: subagent\(\{ action: "status", id: "run-fleet", options: \{ view: "transcript" \} \}\)/);
-			assert.match(text, /transcript: subagent\(\{ action: "status", id: "run-fleet", options: \{ index: 0, view: "transcript" \} \}\)/);
+			assert.match(text, /transcript: subagent_status\(\{id:"run-fleet", view:"transcript"\}\)/);
+			assert.match(text, /transcript: subagent_status\(\{id:"run-fleet", view:"transcript", index:0\}\)/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
@@ -1031,7 +1031,7 @@ describe("async run status inspection", () => {
 			fs.writeFileSync(path.join(resultsDir, "run-result.json"), JSON.stringify({ id: "run-result", sessionId: "session-owner", agent: "worker", success: true, state: "complete", sessionFile, results: [{ agent: "worker", success: true, sessionFile }] }), "utf-8");
 			for (const id of ["run-status", "run-result"]) {
 				const inspect = (currentSessionId: string) => textContent(inspectSubagentStatus({ id }, { asyncDirRoot: asyncRoot, resultsDir, state: { currentSessionId, asyncJobs: new Map(), foregroundControls: new Map() } as unknown as SubagentState }));
-				assert.match(inspect("session-owner"), new RegExp(`Revive: subagent\\(\\{ action: "resume", id: "${id}"`), id);
+				assert.match(inspect("session-owner"), new RegExp(`Revive: subagent_resume\\(\\{id:"${id}"`), id);
 				const successor = inspect("session-successor");
 				assert.doesNotMatch(successor, /Revive/, id);
 				assert.match(successor, /Resume: unavailable; only the session that launched this run can resume it\./, id);
@@ -1272,7 +1272,7 @@ describe("async run status inspection", () => {
 			assert.equal(result.isError, undefined);
 			assert.match(text, /Step 1: orchestrator running/);
 			assert.match(text, /↳ reviewer: Read the status \[nested-status-child\] running \| tool read/);
-			assert.match(text, /Status: subagent\(\{ action: "status", id: "nested-status-child" \}\)/);
+			assert.match(text, /Status: subagent_status\(\{id:"nested-status-child"\}\)/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
@@ -1480,9 +1480,9 @@ describe("async run status inspection", () => {
 			assert.match(text, /Root: run-nested-exact-root/);
 			assert.match(text, /Agent: validator/);
 			assert.match(text, /1\. leaf running/);
-			assert.match(text, /Root status: subagent\(\{ action: "status", id: "run-nested-exact-root" \}\)/);
-			assert.match(text, /Interrupt: subagent\(\{ action: "interrupt", id: "nested-exact-child" \}\)/);
-			assert.match(text, /Resume: subagent\(\{ action: "resume", id: "nested-exact-child", message: "\.\.\." \}\)/);
+			assert.match(text, /Root status: subagent_status\(\{id:"run-nested-exact-root"\}\)/);
+			assert.match(text, /Interrupt: subagent_stop\(\{ids:\["nested-exact-child"\], interrupt:true\}\)/);
+			assert.match(text, /Resume: subagent_resume\(\{id:"nested-exact-child", message:"\.\.\."\}\)/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
@@ -1517,7 +1517,7 @@ describe("async run status inspection", () => {
 			});
 
 			const text = textContent(result);
-			assert.match(text, /Revive child: subagent\(\{ action: "resume", id: "run-multi", message: "\.\.\.", options: \{ index: 0 \} \}\)/);
+			assert.match(text, /Revive child: subagent_resume\(\{id:"run-multi", message:"\.\.\.", index:0\}\)/);
 			assert.doesNotMatch(text, /unsupported for multi-child/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
@@ -1561,8 +1561,8 @@ describe("async run status inspection", () => {
 			const text = textContent(result);
 			assert.match(text, /Workflow child review: reviewer failed \(openai-codex\/gpt-5\.5 · thinking high\)/);
 			assert.match(text, /Workflow child write: worker paused \(anthropic\/claude-sonnet-5 · thinking low\)/);
-			assert.match(text, /Revive workflow child 'review': subagent\(\{ action: "resume", id: "child-review", message: "\.\.\." \}\)/);
-			assert.match(text, /Revive workflow child 'write': subagent\(\{ action: "resume", id: "child-write", message: "\.\.\." \}\)/);
+			assert.match(text, /Revive workflow child 'review': subagent_resume\(\{id:"child-review", message:"\.\.\."\}\)/);
+			assert.match(text, /Revive workflow child 'write': subagent_resume\(\{id:"child-write", message:"\.\.\."\}\)/);
 			assert.doesNotMatch(text, /id: "workflow-parent", index:/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
@@ -1618,7 +1618,7 @@ describe("async run status inspection", () => {
 				mode: "workflow",
 				state: "paused",
 				activityState: "needs_attention",
-				error: "Run 'detaches' detached for intercom coordination. Reply to the supervisor request first, then wait with subagent({ action: \"wait\", id: \"child-detached\" }). Use subagent({ action: \"status\", id: \"child-detached\" }) to recover the result; do not resume or launch a replacement while it remains detached.",
+				error: "Run 'detaches' detached for intercom coordination. Reply to the supervisor request first, then wait with subagent_wait({id:\"child-detached\"}). Use subagent_status({id:\"child-detached\"}) to recover the result; do not resume or launch a replacement while it remains detached.",
 				startedAt: 100,
 				lastUpdate: 200,
 				steps: [{
@@ -1634,11 +1634,11 @@ describe("async run status inspection", () => {
 			const result = inspectSubagentStatus({ id: "workflow-detached" }, { asyncDirRoot: asyncRoot, resultsDir: path.join(root, "results") });
 			const text = textContent(result);
 			assert.match(text, /Reply to the supervisor request first/);
-			assert.match(text, /wait with subagent\(\{ action: "wait", id: "child-detached" \}\)/);
+			assert.match(text, /wait with subagent_wait\(\{id:"child-detached"\}\)/);
 			assert.match(text, /do not resume or launch a replacement while it remains detached/);
 			assert.match(text, /Recovery workflow child 'detaches'/);
 			assert.doesNotMatch(text, /Revive workflow child 'detaches'/);
-			assert.doesNotMatch(text, /action: "resume", id: "child-detached"/);
+			assert.doesNotMatch(text, /subagent_resume\(\{id:"child-detached"/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
@@ -1665,7 +1665,7 @@ describe("async run status inspection", () => {
 			const result = inspectSubagentStatus({ id: "run-result-index" }, { asyncDirRoot: asyncRoot, resultsDir });
 
 			const text = textContent(result);
-			assert.match(text, /Revive child: subagent\(\{ action: "resume", id: "run-result-index", message: "\.\.\.", options: \{ index: 1 \} \}\)/);
+			assert.match(text, /Revive child: subagent_resume\(\{id:"run-result-index", message:"\.\.\.", index:1\}\)/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
@@ -1756,7 +1756,7 @@ describe("async run status inspection", () => {
 			const result = inspectSubagentStatus({ id: "workflow-live" }, { asyncDirRoot: asyncRoot, resultsDir: path.join(root, "results"), kill: () => true, now: () => 200 });
 			const text = textContent(result);
 			assert.match(text, /Steer: unavailable; no live foreground route is registered in the active session\./);
-			assert.doesNotMatch(text, /action: "steer", id: "workflow-live"/);
+			assert.doesNotMatch(text, /subagent_steer\(\{id:"workflow-live"/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
@@ -1991,7 +1991,7 @@ describe("async run status inspection", () => {
 			assert.equal(result.isError, undefined);
 			assert.match(text, /State: failed/);
 			assert.match(text, /Result: /);
-			assert.match(text, /Revive: subagent\(\{ action: "resume", id: "run-result-only", message: "\.\.\." \}\)/);
+			assert.match(text, /Revive: subagent_resume\(\{id:"run-result-only", message:"\.\.\."\}\)/);
 			assert.match(text, /result survived missing status/);
 			assert.match(text, /Recovery needed: review the diff and artifacts before resuming or launching dependent stages\./);
 			assert.match(text, /requested report: missing/);

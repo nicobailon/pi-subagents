@@ -90,7 +90,7 @@ export function preflightSpawnBudgetGrant(
 ): { snapshot: SpawnBudgetSnapshot; error?: string } {
 	const snapshot = getSpawnBudgetSnapshot(state, config, sessionId);
 	if (!Number.isInteger(additional) || additional <= 0) {
-		return { snapshot, error: "action='grant-spawn-budget' requires additional to be a positive integer." };
+		return { snapshot, error: "subagent_spawn_budget requires additional to be a positive integer." };
 	}
 	if (snapshot.configuredLimit === null || snapshot.limit === null) {
 		return { snapshot, error: "The current session has no configured spawn cap, so it does not need a budget grant." };

@@ -212,7 +212,7 @@ describe("async interrupt action", () => {
 			const result = await executorWithKill(state, () => true)
 				.execute("interrupt", { action: "interrupt" }, new AbortController().signal, undefined, ctx());
 			assert.equal(result.isError, true);
-			assert.equal(text(result), "action='interrupt' requires id.");
+			assert.equal(text(result), "subagent_stop with interrupt requires a run id.");
 			assert.equal(fs.existsSync(interruptRequestPath(asyncDir)), false);
 		} finally {
 			cleanup(runId, asyncDir);
@@ -545,14 +545,14 @@ describe("async interrupt action", () => {
 			const result = await executor.execute("steer", { action: "steer", id: workflowRunId, mode: "follow_up", message: "Continue carefully." }, new AbortController().signal, undefined, ctx());
 			assert.equal(result.isError, true);
 			assert.match(text(result), /no live foreground child/);
-			assert.ok(text(result).includes(`id: "${childRunId}"`));
+			assert.ok(text(result).includes(`id:"${childRunId}"`));
 			assert.match(text(result), /recorded as running; direct steering rechecks/);
 			assert.deepEqual(consumeSteerRequests(asyncDir), []);
 			assert.deepEqual(consumeSteerRequests(childDir), []);
 			const view = inspectSubagentStatus({ id: workflowRunId }, { state, kill: () => true });
 			assert.ok(text(view).includes(`Child run: ${childRunId}`));
-			assert.ok(text(view).includes(`action: "steer", id: "${childRunId}"`));
-			assert.doesNotMatch(text(view), new RegExp(`action: "steer", id: "${workflowRunId}"`));
+			assert.ok(text(view).includes(`subagent_steer({id:"${childRunId}"`));
+			assert.doesNotMatch(text(view), new RegExp(`subagent_steer\\(\\{id:"${workflowRunId}"`));
 			const direct = await executor.execute("steer-child", { action: "steer", id: childRunId, mode: "follow_up", message: "Continue carefully." }, new AbortController().signal, undefined, ctx());
 			assert.equal(direct.isError, undefined);
 			assert.equal(direct.details.steering?.deliveryStatus, "queued");
@@ -582,10 +582,10 @@ describe("async interrupt action", () => {
 		try {
 			const read = () => text(inspectSubagentStatus({ id: workflowRunId }, { state, kill: () => true }));
 			const view = read();
-			const hints = view.split("\n").filter((line) => line.includes('action: "steer"'));
+			const hints = view.split("\n").filter((line) => line.includes("subagent_steer("));
 			assert.equal(hints.length, 2);
-			assert.ok(hints[0].includes('id: "async-one"'));
-			assert.ok(hints[1].includes('id: "async-two"'));
+			assert.ok(hints[0].includes('id:"async-one"'));
+			assert.ok(hints[1].includes('id:"async-two"'));
 			assert.match(view, /queued does not mean consumed/);
 			for (const sessionId of [null, "other-session"]) {
 				state.currentSessionId = sessionId;

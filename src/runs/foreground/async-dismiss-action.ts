@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
+import { FILL_IN, toolCall } from "../../shared/tool-call.ts";
 import { DIRS, type AsyncStatus, type Details, type SubagentState } from "../../shared/types.ts";
 import { readStatus } from "../../shared/utils.ts";
 import { updateActiveRunIndex } from "../background/active-run-index.ts";
@@ -115,7 +116,7 @@ export async function dismissPlacedRunPane(state: SubagentState, runId: string, 
 	try { result = await closePlacedRunPanes({ sourceRunId: runId }); } catch (error) { return dismissError(`Cannot dismiss run '${runId}': ${error instanceof Error ? error.message : String(error)}`); }
 	const { closed, failures } = result;
 	if (failures.length) return dismissError(`Could not close the pane of run '${runId}': ${failures.join("; ")}`);
-	const resumeHint = stoppedRun(status) ? "" : ` Its session is kept: subagent({action:"resume", id:"${runId}", message}) continues it with its context.`;
+	const resumeHint = stoppedRun(status) ? "" : ` Its session is kept: ${toolCall("subagent_resume", { id: runId, message: FILL_IN })} continues it with its context.`;
 	return {
 		content: [{ type: "text", text: `Closed the pane of run '${runId}'${closed > 1 ? ` (${closed} panes)` : ""}.${resumeHint}` }],
 		details: { mode: "management", results: [] },

@@ -113,7 +113,7 @@ export function disabledFeatureUseError(request: object, surface: DisabledFeatur
 	return undefined;
 }
 
-export const WORKFLOW_SCRIPTS_REPLACEMENT = "Instead of workflow scripts, use the top-level tasks or chain fields.";
+export const WORKFLOW_SCRIPTS_REPLACEMENT = "Instead, use tasks, or chain for steps in order (on subagent: options.chain).";
 
 /** Lists what config disabled, for prepending to static guide docs that describe the full tool. */
 export function disabledFeatureNotice(surface: DisabledFeatureSurface): string | undefined {

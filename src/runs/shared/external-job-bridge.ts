@@ -232,7 +232,7 @@ async function executeBridgeRequest(request: ExternalJobBridgeRequest, claimDir?
 			raw = await provider.start(request.start!);
 		} else if (request.operation === "follow-up") {
 			if (typeof provider.followUp !== "function") {
-				throw new ExternalJobProviderError(`External-job provider '${request.provider}' does not support follow-up. Update or reload the provider package, then retry action='resume'.`, { code: "follow-up-unsupported" });
+				throw new ExternalJobProviderError(`External-job provider '${request.provider}' does not support follow-up. Update or reload the provider package, then retry subagent_resume.`, { code: "follow-up-unsupported" });
 			}
 			raw = await provider.followUp(request.followUp!);
 		} else {

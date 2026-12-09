@@ -28,17 +28,15 @@ Behavior:
 An explicit `mission` object must have exactly one non-empty `title` or `summary`. `objective` and `labels` are optional. When supplied, `goal` must be `true` and requires `budget: { tokens: <positive integer> }`.
 
 ```ts
-const created = subagent({
-  action: "mission.create",
-  options: {
-    mission: { title: "Ship auth refresh", objective: "Implement and validate token refresh" }
-  }
+subagent_mission({
+  op: "create",
+  mission: { title: "Ship auth refresh", objective: "Implement and validate token refresh" }
 })
 // After a ```js workflow block that runs the approved auth refresh plan:
-subagent({ workflow: true, options: { missionId: "<mission-id>" } })
+subagent_workflow({ options: { missionId: "<mission-id>" } })
 
 // Or create and attach in one launch
-subagent({ workflow: true, options: { mission: { title: "Ship auth refresh" } } })
+subagent_workflow({ options: { mission: { title: "Ship auth refresh" } } })
 ```
 
 ### Goal missions
@@ -46,41 +44,39 @@ subagent({ workflow: true, options: { mission: { title: "Ship auth refresh" } } 
 Set `goal: true` with a token budget to make an open mission an active continuation driver:
 
 ```ts
-subagent({
-  action: "mission.create",
-  options: {
-    mission: {
-      title: "Ship auth refresh",
-      objective: "Implement and validate token refresh",
-      goal: true,
-      budget: { tokens: 400000 }
-    }
+subagent_mission({
+  op: "create",
+  mission: {
+    title: "Ship auth refresh",
+    objective: "Implement and validate token refresh",
+    goal: true,
+    budget: { tokens: 400000 }
   }
 })
 ```
 
-After each parent turn, an idle goal mission sends one needs-attention notice with its title, remaining token budget, and next ready action. The action comes from `state.nextReadyAction`, `state.nextAction`, a state item with `status: "ready"`, an open decision, or linked-run state. A workflow can write `state.nextReadyAction` to tell the next notice exactly what work is ready. When the latest linked workflow has a resumable retained child, the notice names that child as the `resume` target. Non-resumable retained children stay visible in `children.list` with their reason, but goal notices do not present them as resume targets. The extension never launches or replans goal work by itself.
+After each parent turn, an idle goal mission sends one needs-attention notice with its title, remaining token budget, and next ready action. The action comes from `state.nextReadyAction`, `state.nextAction`, a state item with `status: "ready"`, an open decision, or linked-run state. A workflow can write `state.nextReadyAction` to tell the next notice exactly what work is ready. When the latest linked workflow has a resumable retained child, the notice names that child as the `subagent_resume` target. Non-resumable retained children stay visible in `subagent_status({ view: "children" })` with their reason, but goal notices do not present them as resume targets. The extension never launches or replans goal work by itself.
 
 Linked-run token totals are stored on each run and folded into mission `usage`. An active linked run suppresses notices. Reaching the token budget changes the goal status to `budget-exhausted` and stops notices without closing the mission or reporting success.
 
-Pause and resume notices with `mission.update` and `{ goal: { paused: true } }` or `{ goal: { paused: false } }`. Set `{ goal: false }` to disable goal mode. `mission.close` also ends the loop.
+Pause and resume notices with `subagent_mission({ op: "update", missionId, missionUpdate: { goal: { paused: true } } })`, or `paused: false`. Set `{ goal: false }` to disable goal mode. `op: "close"` also ends the loop.
 
 ### Managing missions
 
-Use `mission.list`, `mission.show`, `mission.update`, `mission.resolve-decision`, `mission.attach-run`, and `mission.close`.
+Use `subagent_mission` with `op` set to `list`, `show`, `update`, `resolve-decision`, `attach-run`, or `close`. The model finds the tool with tool search (see [Rarely used tools](tool-reference.md#rarely-used-tools)).
 
-- Use `mission.update` to record decisions, artifacts, labels, summaries, and delivery receipts while work runs. Adding a decision gates active or completed missions as `needs_decision`; planned and waiting missions keep their lifecycle status while the decision stays visible. Resolve it with `mission.resolve-decision`, `missionId`, the decision `id`, and a resolution in `summary`. A gated mission returns to `active` after its last open decision is resolved.
-- `mission.show` includes each workflow child's latest status, phase, update time, session path metadata, and heartbeat. The ledger is a recovery record only. It does not schedule or restart children.
+- Use `update` (with `missionUpdate`) to record decisions, artifacts, labels, summaries, and delivery receipts while work runs. Adding a decision gates active or completed missions as `needs_decision`; planned and waiting missions keep their lifecycle status while the decision stays visible. Resolve it with `resolve-decision`, `missionId`, the decision `id`, and a resolution in `summary`. A gated mission returns to `active` after its last open decision is resolved.
+- `show` includes each workflow child's latest status, phase, update time, session path metadata, and heartbeat. The ledger is a recovery record only. It does not schedule or restart children.
 - Receipts are durable links for pull requests, CI, deployments, or releases, each with `kind`, `status`, `title`, `url`, and optional `description`. They record delivery state only; pi-subagents does not merge, poll CI, or deploy.
-- Use `mission.close` with a terminal status and summary when a mission is done.
-- After compaction or restart, resume from `mission.list`/`mission.show` first: `mission.show` refreshes linked async status where available, then use the linked run ids with normal `status`, `steer`, `resume`, or `stop` actions.
-- `mission.list` with `missionScope: "global"` reads the user-local pointer index under the Pi agent directory. Project records remain the source of truth, and missing records are reported as stale rather than hiding other projects.
+- Use `close` with a terminal status and summary when a mission is done.
+- After compaction or restart, start from `list` and `show`: `show` refreshes linked async status where available. Then use the linked run ids with `subagent_status`, `subagent_steer`, `subagent_resume`, or `subagent_stop`.
+- `list` with `missionScope: "global"` reads the user-local pointer index under the Pi agent directory. Project records remain the source of truth, and missing records are reported as stale rather than hiding other projects.
 
 ### Cross-project work
 
 Keep same-project tasks on ordinary subagents. Use an explicit `cwd` for small bounded work in another project.
 
-For substantial or long-running work in another project, open a project-owned Herdr pane with `project.open` and give that project Pi session a narrow mission/result contract (see [extension-api.md](extension-api.md#herdr-integration)). The project pane owns its own subagents; do not model it as ordinary child nesting or expect existing headless runs to move into the pane.
+For substantial or long-running work in another project, open a project-owned Herdr pane with `subagent_project({ op: "open", cwd, message })` and give that project Pi session a narrow mission/result contract (see [extension-api.md](extension-api.md#herdr-integration)). The project pane owns its own subagents; do not model it as ordinary child nesting or expect existing headless runs to move into the pane.
 
 Mission storage configuration (`missions.directory`, `retainTerminal`, `globalIndex`) is in [configuration.md](configuration.md#missions).
 
@@ -95,30 +91,21 @@ return runs.run("main", { agent: "reviewer", task: "Review the current diff." })
 ```
 
 ```ts
-subagent({
-  action: "schedule.create",
-  id: "evening-review",
-  workflow: true,
-  options: {
-    name: "Evening review",
-    at: "+30m",
-    baseRef: "refs/heads/release"
-  }
-})
+subagent_schedule({ op: "create", id: "evening-review", name: "Evening review", at: "+30m" })
 ```
 
 Create a fixed recurring workflow from a script file:
 
 ```ts
 // .pi/workflows/backlog.js: return runs.run('main', { agent: 'worker', task: args.task })
-subagent({ action: "schedule.create", id: "backlog", workflow: "./.pi/workflows/backlog.js", args: { task: "Maintain core" }, options: { every: "6h", catchUp: "latest" } })
+subagent_schedule({ op: "create", id: "backlog", file: "./.pi/workflows/backlog.js", args: { task: "Maintain core" }, every: "6h", catchUp: "latest" })
 ```
 
 Create a daily or weekly local-time schedule:
 
 ```ts
-subagent({ action: "schedule.create", workflow: "./.pi/workflows/review.js", options: { every: "day", at: "09:00", timezone: "Asia/Taipei" } })
-subagent({ action: "schedule.create", workflow: "./.pi/workflows/review.js", options: { every: "week", on: ["mon", "tue", "wed", "thu", "fri"], at: "09:00", timezone: "America/New_York" } })
+subagent_schedule({ op: "create", file: "./.pi/workflows/review.js", every: "day", at: "09:00", timezone: "Asia/Taipei" })
+subagent_schedule({ op: "create", file: "./.pi/workflows/review.js", every: "week", on: ["mon", "tue", "wed", "thu", "fri"], at: "09:00", timezone: "America/New_York" })
 ```
 
 Calendar schedules require `HH:mm` and an explicit IANA `timezone` or `UTC`. Weekly `on` is a non-empty weekday array; duplicates are removed and weekdays sorted. Daily schedules do not accept `on`. Missing local times and skipped dates are skipped; a repeated time fires at its first instant only. The pending local date is persisted with a UTC cache that is refreshed on restoration using the host's current timezone data. Use a calendar-capable version in every session sharing these definitions; older schedulers reject the unknown trigger kind.
@@ -128,20 +115,20 @@ Fixed intervals support `m`, `h`, `d`, and `w` units and advance from the planne
 Create a quiet recurring workflow whose successful completions stay visible but do not wake the parent session:
 
 ```ts
-subagent({ action: "schedule.create", id: "nightly-sweep", workflow: true, options: { every: "24h", quiet: true } })
+subagent_schedule({ op: "create", id: "nightly-sweep", every: "24h", quiet: true })
 ```
 
-Manage schedules with `schedule.list`, `schedule.show`, `schedule.history`, `schedule.pause`, `schedule.resume`, `schedule.run`, `schedule.run-due`, and `schedule.delete`.
+Manage schedules with `subagent_schedule` and `op` set to `list`, `show`, `history`, `pause`, `resume`, `run`, `run-due`, or `delete`; all but `list` and `run-due` take the schedule's `id`. The model finds the tool with tool search (see [Rarely used tools](tool-reference.md#rarely-used-tools)). Without `script` or `file`, `create` reads the ```` ```js workflow ```` block of the same reply.
 
 Attach an existing mission to give each scheduled workflow access to the same durable `state.get/set`:
 
 ```ts
-subagent({ action: "schedule.create", id: "backlog", workflow: "./.pi/workflows/backlog.js", options: { every: "6h", missionId: "<mission-id>" } })
+subagent_schedule({ op: "create", id: "backlog", file: "./.pi/workflows/backlog.js", every: "6h", missionId: "<mission-id>" })
 ```
 
 The mission must be readable in the store resolved from the schedule's target `cwd` and current mission configuration. Creation checks it without changing its status. Every fire uses the normal explicit mission launch path, including after session restoration; missing or invalid records fail before workflow execution. Schedules accept only an existing `missionId`, not mission creation or updates. The script's fixed `args` and its mutable mission state remain separate.
 
-Attachment uses ordinary mission lifecycle and retention rules. A non-goal mission can become terminal after a run, and the next fire reactivates it. `mission.close` does not pause the schedule; use `schedule.pause` or `schedule.delete` to stop future fires. A schedule does not protect its mission from terminal retention (default 200 records). If it is removed, later fires record `failed_launch` rather than creating a replacement. Open mission decisions and goal notice pause/budget settings do not gate schedule launches. Multiple schedules sharing a mission still have independent overlap controls; attachment does not serialize their workflows.
+Attachment uses ordinary mission lifecycle and retention rules. A non-goal mission can become terminal after a run, and the next fire reactivates it. Closing the mission does not pause the schedule; use `subagent_schedule` with `op: "pause"` or `op: "delete"` to stop future fires. A schedule does not protect its mission from terminal retention (default 200 records). If it is removed, later fires record `failed_launch` rather than creating a replacement. Open mission decisions and goal notice pause/budget settings do not gate schedule launches. Multiple schedules sharing a mission still have independent overlap controls; attachment does not serialize their workflows.
 
 `missions.enabled:false` still permits explicit attachment; `disabledFeatures:["missions"]` rejects it. Each fire resolves the mission store using its target `cwd`, current mission configuration and Pi agent directory; the schedule does not pin the creation-time store. Sessions must resolve the same effective store to reuse the same state. Attachment does not search other worktrees or copy mission records; an explicitly shared `missions.directory` follows the existing storage rules.
 
@@ -154,10 +141,10 @@ Behavior:
 - An optional top-level `baseRef` selects the safe Git ref used by managed worktrees (default `HEAD`); it is persisted with the schedule and forwarded on every fire. The source checkout must still be clean.
 - Definitions, bounded history, append-only events, and per-run receipts are stored with mode `0600`.
 - `overlap` is currently fixed to `skip`; `catchUp` supports `latest` (default) and `none`.
-- A successful `schedule.run` satisfies the next natural fire; a failed manual launch does not skip it. For calendars, a manual launch before today's pending fire consumes today; if today has already fired, it consumes the next pending date. When overdue, it consumes the latest pending occurrence. The next fire is after both that occurrence and the current time.
+- A successful manual `op: "run"` satisfies the next natural fire; a failed manual launch does not skip it. For calendars, a manual launch before today's pending fire consumes today; if today has already fired, it consumes the next pending date. When overdue, it consumes the latest pending occurrence. The next fire is after both that occurrence and the current time.
 - If a natural calendar fire overlaps a manual launch that later fails, the pending fire remains due. Pausing the schedule while that launch is pending still prevents automatic execution after the failure.
-- `quiet` persists only on recurring (`every`) schedules. Successful automatic fires stay visible without a parent turn; failed, stopped, or paused outcomes still wake the session. One-shot `at` schedules and `schedule.run` stay noisy unless that launch passes `quiet: true`.
-- `schedule.run-due` lets an external launcher start due project work without making `pi-subagents` a daemon.
+- `quiet` persists only on recurring (`every`) schedules. Successful automatic fires stay visible without a parent turn; failed, stopped, or paused outcomes still wake the session. One-shot `at` schedules and manual `op: "run"` launches stay noisy unless that launch passes `quiet: true`.
+- `op: "run-due"` lets an external launcher start due project work without making `pi-subagents` a daemon.
 - Month/year recurrence, cron, queue/replace overlap, and the schedule TUI inspector are intentionally deferred to the next slice.
 - The old `schedule`, `schedule-list`, `schedule-status`, and `schedule-cancel` actions were removed in a hard cutover.
 
