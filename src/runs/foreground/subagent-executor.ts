@@ -2427,7 +2427,7 @@ async function resumeAsyncRun(input: {
 		nestedRoute = inheritedResumeRoute ?? createNestedRoute(runId);
 	} catch (error) {
 		activeAsyncCapacity?.rollback();
-		return { content: [{ type: "text", text: `Failed to prepare nested routing for resumed run '${runId}': ${error instanceof Error ? error.message : String(error)}` }], isError: true, details: { mode: "management", results: [] } };
+		return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': could not prepare nested routing for its revival (${error instanceof Error ? error.message : String(error)}).` }], isError: true, details: { mode: "management", results: [] } };
 	}
 	const revivalAsyncDir = inheritedResumeRoute
 		? path.join(nestedRunScope(inheritedResumeRoute.rootRunId).asyncDirRoot, runId)
