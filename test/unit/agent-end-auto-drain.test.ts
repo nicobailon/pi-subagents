@@ -27,8 +27,8 @@ const script = String.raw`
 		sendMessage(message, options) { sent.push({ message, options }); },
 	}, { get(target, property) { return property in target ? target[property] : () => undefined; } });
 	const ctx = {
-		cwd: projectRoot, hasUI: false, model: undefined, isIdle() { return false; },
-		ui: { setWidget() {}, requestRender() {}, theme: { fg(_name, text) { return text; }, bg(_name, text) { return text; }, bold(text) { return text; } } },
+		cwd: projectRoot, hasUI: process.env.PI_SUBAGENTS_TEST_HAS_UI === "1", model: undefined, isIdle() { return false; },
+		ui: { setWidget() {}, requestRender() {}, notify() {}, setStatus() {}, theme: { fg(_name, text) { return text; }, bg(_name, text) { return text; }, bold(text) { return text; } } },
 		sessionManager: {
 			getSessionId() { return "agent-end-drain-session"; },
 			getSessionFile() { return null; },
@@ -143,6 +143,20 @@ describe("headless agent_end auto-drain", () => {
 			assert.equal(completions.length, 1);
 			assert.match(completions[0]!.message.content, /CHILD_DONE/);
 			assert.deepEqual(completions[0]!.options, { triggerTurn: true });
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+		}
+	});
+
+	it("does not wait for unfinished work when the session has a UI, so a long-lived host's turn settles at once", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-agent-end-fixture-"));
+		try {
+			const configDir = path.join(root, "agent", "extensions", "subagent");
+			fs.mkdirSync(configDir, { recursive: true });
+			fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ timeoutMs: 300 }));
+			const payload = runScript(root, { PI_SUBAGENTS_TEST_ACTIVE_WORK: "1", PI_SUBAGENTS_TEST_HAS_UI: "1" });
+			assert.equal(payload.rejected, null);
+			assert.deepEqual(payload.errors, []);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 		}
