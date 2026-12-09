@@ -372,6 +372,24 @@ describe("a forked child session", () => {
 		assert.notEqual(scriptResult(fanout[1]!)?.isError, true, JSON.stringify(scriptResult(fanout[1]!)?.content));
 	});
 
+	it("sends the tool declarations a codemode parent sent when workflow scripts are disabled, whose hint does not name subagent_workflow", async () => {
+		const configDir = path.join(process.env.PI_CODING_AGENT_DIR!, "extensions", "subagent");
+		fs.mkdirSync(configDir, { recursive: true });
+		fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ disabledFeatures: ["workflow-scripts"] }));
+		try {
+			const { forkFile, parentTools, parentSystem } = await forkOfParent("codemode-no-scripts", { tools: ["read", "bash", "ls", "subagent", "codemode"] });
+
+			const plain = await run({ sessionFile: forkFile, tools: ["read", "codemode"], replies: [fauxAssistantMessage("done")], forkCacheKey: "pi-fork:test" });
+
+			assert.deepEqual(parentTools.filter((name) => name.startsWith("subagent") || name === "codemode"), ["subagent", "subagent_wait", "codemode"]);
+			const firstDeclarations = (messages: Message[]) => JSON.stringify((messages.find((entry) => entry.role === "system") as SystemMessage).toolsAdded);
+			assert.doesNotMatch(firstDeclarations(parentSystem), /subagent_workflow/);
+			for (const request of plain) assert.equal(firstDeclarations(request.messages), firstDeclarations(parentSystem), "the parent's tool declarations, byte for byte");
+		} finally {
+			fs.rmSync(path.join(configDir, "config.json"), { force: true });
+		}
+	});
+
 	it("keeps its working contact_supervisor in a background runner that loads this package as an ambient extension", async () => {
 		const extensions = path.join(process.env.PI_CODING_AGENT_DIR!, "extensions");
 		fs.mkdirSync(extensions, { recursive: true });

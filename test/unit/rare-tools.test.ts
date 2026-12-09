@@ -43,13 +43,17 @@ function writeConfig(config: Record<string, unknown>): void {
 
 type Step = [string, Record<string, unknown>] | string;
 
-/** Runs one prompt in a Pi session that loads pi-subagents; returns every request's messages, the tool results and the registered tools. */
-async function runSession(options: { steps: Step[]; sessionManager?: SessionManager; extensions?: ExtensionFactory[]; config?: Record<string, unknown>; tools?: string[] }) {
+/**
+ * Runs prompts (default one) in a Pi session that loads pi-subagents, with `/reload` before each later one when
+ * `reload` is set; returns every request's messages, the tool results and the registered tools.
+ */
+async function runSession(options: { steps: Step[]; sessionManager?: SessionManager; extensions?: ExtensionFactory[]; config?: Record<string, unknown>; tools?: string[]; prompts?: number; reload?: boolean }) {
 	writeConfig(options.config ?? {});
 	const faux = fauxProvider({ provider: "rare-tools", models: [{ id: "local" }], tokensPerSecond: 100_000 });
 	const requests: Message[][] = [];
 	const steps = [...options.steps];
-	faux.setResponses(Array.from({ length: steps.length + 1 }, () => (context) => {
+	const prompts = options.prompts ?? 1;
+	faux.setResponses(Array.from({ length: steps.length + prompts }, () => (context) => {
 		requests.push(context.messages);
 		const next = steps.shift() ?? "done";
 		return typeof next === "string" ? fauxAssistantMessage(next) : fauxAssistantMessage([fauxToolCall(next[0], next[1])], { stopReason: "toolUse" });
@@ -68,7 +72,10 @@ async function runSession(options: { steps: Step[]; sessionManager?: SessionMana
 	try {
 		await session.bindExtensions({});
 		const registered = api!.getAllTools().map((tool) => tool.name);
-		await session.prompt("Go.");
+		for (let prompt = 0; prompt < prompts; prompt++) {
+			if (prompt > 0 && options.reload) await session.reload();
+			await session.prompt("Go.");
+		}
 		const results = (session.messages as Array<{ role: string; toolName?: string; isError?: boolean; content?: Array<{ text?: string }>; details?: { schedules?: { records?: Array<Record<string, unknown>> } } }>)
 			.filter((message) => message.role === "toolResult")
 			.map((message) => ({ tool: message.toolName, isError: message.isError === true, text: (message.content ?? []).map((part) => part.text ?? "").join("\n"), schedules: message.details?.schedules?.records }));
@@ -283,6 +290,39 @@ describe("a session with codemode active", () => {
 		assert.doesNotMatch(waitDescription(requests[1]!), HINT);
 	});
 
+	it("keeps the nine declared after /reload when codemode turned on after the session's first request", { timeout: 60_000 }, async () => {
+		const { requests } = await runSession({
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false }), toggle],
+			steps: [["toggle_codemode", {}]],
+			prompts: 2,
+			reload: true,
+		});
+		const [beforeReload, afterReload] = requests.slice(-2).map(declared);
+		assert.ok(declaresAll(beforeReload!) && beforeReload!.includes("codemode"), beforeReload!.join(", "));
+		assert.deepEqual(afterReload, beforeReload, "the request after /reload declares what the one before it did");
+	});
+
+	it("keeps the nine declared after a resume when codemode turned on after the session's first request", { timeout: 60_000 }, async () => {
+		const dir = path.join(root, "resumed-sessions");
+		const first = await runSession({
+			sessionManager: SessionManager.create(cwd, dir),
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false }), toggle],
+			steps: [["toggle_codemode", {}]],
+		});
+		const beforeResume = declared(first.requests.at(-1)!);
+		// Codemode is active again when the session resumes, as Pi's MCP support or --tools would make it.
+		const resumed = await runSession({
+			sessionManager: SessionManager.open(first.sessionManager.getSessionFile()!, dir),
+			tools: ["+codemode"],
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false }), toggle],
+			steps: [],
+		});
+		const afterResume = declared(resumed.requests[0]!);
+		assert.ok(declaresAll(beforeResume) && beforeResume.includes("codemode"), beforeResume.join(", "));
+		assert.ok(declaresAll(afterResume) && afterResume.includes("codemode"), afterResume.join(", "));
+		assert.doesNotMatch(waitDescription(resumed.requests[0]!), HINT);
+	});
+
 	it("declares the other seven while codemode is off, after it was on at the session's first request", { timeout: 60_000 }, async () => {
 		const { requests } = await runSession({
 			tools: ["+codemode"],
@@ -294,6 +334,48 @@ describe("a session with codemode active", () => {
 		assert.ok(declaresAll(off!) && !off!.includes("codemode"), off!.join(", "));
 		assert.doesNotMatch(waitDescription(requests[1]!), HINT);
 		assert.ok(declaresNone(onAgain!) && onAgain!.includes("codemode"), onAgain!.join(", "));
+	});
+
+	it("turns tool_search on at the next prompt once codemode is off, after the session started with it", { timeout: 60_000 }, async () => {
+		const { requests } = await runSession({
+			tools: ["+codemode"],
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false }), toggle],
+			steps: [["toggle_codemode", {}]],
+			prompts: 2,
+		});
+		assert.ok(!declared(requests[0]!).includes("tool_search"), declared(requests[0]!).join(", "));
+		const next = declared(requests.at(-1)!);
+		assert.ok(next.includes("tool_search") && !next.includes("codemode"), next.join(", "));
+	});
+
+	it("does not turn tool_search on again at a later prompt in a session that never had codemode", { timeout: 60_000 }, async () => {
+		const dropToolSearch: ExtensionFactory = (pi) => pi.registerTool({
+			name: "drop_tool_search", label: "Drop", description: "Turns tool_search off.", parameters: Type.Object({}),
+			async execute() {
+				pi.setActiveTools(pi.getActiveTools().filter((name) => name !== "tool_search"));
+				return { content: [{ type: "text", text: "ok" }], details: undefined };
+			},
+		});
+		const { requests } = await runSession({
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false }), dropToolSearch],
+			steps: [["drop_tool_search", {}]],
+			prompts: 2,
+		});
+		assert.ok(declared(requests[0]!).includes("tool_search"));
+		assert.ok(!declared(requests.at(-1)!).includes("tool_search"), declared(requests.at(-1)!).join(", "));
+	});
+
+	it("leaves subagent_workflow out of the hint when workflow scripts are disabled", { timeout: 60_000 }, async () => {
+		const { requests } = await runSession({
+			config: { disabledFeatures: ["workflow-scripts"] },
+			tools: ["+codemode"],
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false })],
+			steps: [],
+		});
+		const hint = waitDescription(requests[0]!);
+		assert.match(hint, HINT);
+		assert.doesNotMatch(hint, /subagent_workflow/);
+		assert.match(hint, /searchTools finds one by task \("schedule"\)\.$/);
 	});
 
 	it("declares the nine and turns tool_search on when codemode is off, with subagent_wait's own description", { timeout: 60_000 }, async () => {

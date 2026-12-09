@@ -194,20 +194,27 @@ export function rareFronts(disabled: DisabledFeatureSurface | undefined): Front[
  * could load them, so the session declares them all from the start instead.
  * A codemode script finds and calls them without tool_search, so a session that starts with codemode
  * active does not get tool_search, and `scriptOnlyLoadout` leaves declared ones out of its requests.
+ * If codemode is gone at a later run, that run gets what the session would have had without it.
  */
 export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: DisabledFeatureSurface | undefined): string[] {
 	const names = registerFronts(pi, rareFronts(disabled), deps);
 	if (names.length === 0) return names;
-	pi.on("session_start", () => {
+	let leftOutForCodemode = false;
+	const reach = (skipForCodemode: boolean) => {
 		// A stand-in ExtensionAPI (the package's own test doubles) may answer with no tool list at all.
 		const registered: ReturnType<ExtensionAPI["getAllTools"]> | undefined = pi.getAllTools();
 		const active: string[] | undefined = pi.getActiveTools();
 		if (!registered || !active) return;
 		const toolSearch = registered.some((tool) => tool.name === "tool_search");
-		if (toolSearch && active.includes("codemode")) return;
+		leftOutForCodemode = skipForCodemode && toolSearch && active.includes("codemode");
+		if (leftOutForCodemode) return;
 		const wanted = toolSearch ? ["tool_search"] : names;
 		const missing = wanted.filter((name) => !active.includes(name));
 		if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
+	};
+	pi.on("session_start", () => reach(true));
+	pi.on("before_agent_start", () => {
+		if (leftOutForCodemode && !pi.getActiveTools().includes("codemode")) reach(false);
 	});
 	return names;
 }

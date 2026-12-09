@@ -25,7 +25,7 @@ import { inheritedNestedRouteOf } from "./nested-events.ts";
 import { createWaitExecute } from "../background/wait-tool.ts";
 import { drainOutstandingWork } from "../background/auto-drain.ts";
 import { MODEL_ONLY_TOOL } from "../../shared/extension-context.ts";
-import { SCRIPT_ONLY_HINT, scriptOnlyTools, waitFront } from "../../extension/core-tools.ts";
+import { SCRIPT_ONLY_HINT_END, scriptOnlyTools, waitFront } from "../../extension/core-tools.ts";
 import { registerFronts } from "../../extension/typed-tools.ts";
 import type { SubagentParamsLike } from "../foreground/subagent-executor.ts";
 import {
@@ -426,13 +426,13 @@ function prependText<T>(message: T, text: string): T {
  * sent, with the boundary added as a section.
  *
  * A parent that left the `scriptOnlyTools` declarations out of its requests (its `subagent_wait`
- * declaration then ends with `SCRIPT_ONLY_HINT`; Pi drops them from every system message) sent
+ * declaration then ends with `SCRIPT_ONLY_HINT_END`; Pi drops them from every system message) sent
  * them without those, so the fork drops them from the inherited system messages too.
  */
 export function projectForkRequest<T extends { role: string }>(sent: T[], parentSystem: readonly T[], forkedAt: number, options: { boundary?: string } = {}): T[] {
 	const own = (message: T) => !writtenBefore(message as { timestamp?: unknown }, forkedAt);
 	const parentDeclared = getCurrentTools(parentSystem);
-	const parentHid = parentDeclared.some((tool) => tool.name === "subagent_wait" && tool.description.endsWith(SCRIPT_ONLY_HINT));
+	const parentHid = parentDeclared.some((tool) => tool.name === "subagent_wait" && tool.description.endsWith(SCRIPT_ONLY_HINT_END));
 	const hidden = new Set(parentHid ? scriptOnlyTools(parentDeclared.map((tool) => tool.name)) : []);
 	const inherited = hidden.size > 0 ? parentSystem.map((message) => withoutDeclarations(message, hidden)) : parentSystem;
 	const messages = hidden.size > 0 ? sent.map((message) => own(message) ? message : withoutDeclarations(message, hidden)) : sent;
