@@ -1,8 +1,11 @@
 import { Type, type TSchema } from "typebox";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import { getCurrentTools } from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import type { DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { closestMatch } from "../shared/edit-distance.ts";
+import { SUBAGENT_TOOL_NAMES } from "../shared/subagent-tool-names.ts";
 import type { Details } from "../shared/types.ts";
 import { defined, scriptPath, type Front } from "./typed-tools.ts";
 
@@ -17,14 +20,14 @@ const object = (description?: string) => Type.Optional(Type.Unsafe<Record<string
 const strict = (properties: Record<string, TSchema>) => Type.Object(properties, { additionalProperties: false });
 const childLabel = Type.Optional(Type.String({ minLength: 1, maxLength: 80 }));
 
-const TASK = strict({ agent: Type.String(), task: Type.String(), cwd: str(), model: str(), label: childLabel });
+const TASK = strict({ agent: Type.String(), task: Type.String(), cwd: str(), model: str("Omit: the top-level model, else the agent's, else this session's; a CLI agent without one uses its CLI's default"), label: childLabel });
 
 const LAUNCH = strict({
 	agent: str("Agent name: scout reads, worker edits, reviewer reviews; subagent_agents lists all"),
 	task: str("The child starts cold: goal, paths, what to return"),
 	tasks: Type.Optional(Type.Array(TASK, { minItems: 1 })),
 	cwd: str(),
-	model: str(),
+	model: str("Omit: the agent's model, else this session's; a CLI agent without one uses its CLI's default"),
 	context: Type.Optional(Type.String({ enum: ["fresh", "fork"], description: "fork: the child gets this chat" })),
 	worktree: bool("Own git worktree from a clean checkout; one writer per folder"),
 	output: Type.Optional(Type.Union([Type.String(), Type.Boolean()], { description: "Report file; false: none" })),
@@ -73,10 +76,57 @@ const RARE_TOOLS_HINT = ' Schedules, missions, worktrees, agent files and the re
 const WORKFLOW_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.";
 const STRUCTURED_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}], or steps in order as options.chain.";
 
+/**
+ * The subagent tools a codemode script calls in place of the model: the declared ones of the nine but
+ * `subagent` and `subagent_wait`, which scripts cannot call. None unless codemode and `subagent` are
+ * declared. The rarely used tools are not among them: scripts refuse `subagent_refine` and the actions
+ * the user has to confirm, so the model keeps tool_search and its direct calls to reach those.
+ */
+export function scriptOnlyTools(declared: readonly string[]): string[] {
+	if (!declared.includes("codemode") || !declared.includes("subagent")) return [];
+	return declared.filter((name) => name !== "subagent" && name !== "subagent_wait" && SUBAGENT_TOOL_NAMES.has(name));
+}
+
+/** How every version of the hint ends; a declared `subagent_wait` ending with it shows the session left the other tools out. */
+export const SCRIPT_ONLY_HINT_END = "describeTool(name) shows a tool's fields, searchTools finds one by task (\"schedule\").";
+
+/** Ends `subagent_wait`'s description while the other tools are left out, so the model knows how to reach them. */
+function scriptOnlyHint(hidden: readonly string[]): string {
+	const workflow = hidden.includes("subagent_workflow") ? ", subagent_workflow (workflow scripts)" : "";
+	return `Scripts call subagent_status({id}), subagent_stop({ids})${workflow} and the other subagent_* tools; ${SCRIPT_ONLY_HINT_END}`;
+}
+
+/**
+ * Leaves the `scriptOnlyTools` declarations out of a session's requests when codemode is active at
+ * its first request, and ends `subagent_wait`'s description with the hint meanwhile. The choice holds
+ * for the session: codemode turning on later keeps every tool declared, since leaving them out then
+ * would re-send the conversation without its prompt cache. A reloaded or resumed session keeps the
+ * choice its transcript shows. Without codemode declared, nothing is left out, since nothing else
+ * could reach them.
+ */
+export function scriptOnlyLoadout(pi: ExtensionAPI): NonNullable<Front["prepareLoadout"]> {
+	// Unset until this runtime's first run; until then the choice follows codemode. Pi runs
+	// before_agent_start before it applies the run's loadout, so the run's first request uses the choice.
+	let codemodeAtStart: boolean | undefined;
+	pi.on("before_agent_start", (_event, ctx) => {
+		if (codemodeAtStart !== undefined) return;
+		const wait = getCurrentTools(ctx.sessionManager.buildSessionProjection().messages).find((tool) => tool.name === "subagent_wait");
+		codemodeAtStart = wait ? wait.description.endsWith(SCRIPT_ONLY_HINT_END) : pi.getActiveTools().includes("codemode");
+	});
+	return (loadout) => {
+		const hidden = codemodeAtStart === false ? [] : scriptOnlyTools(loadout.declared.map((tool) => tool.name));
+		if (hidden.length === 0) return undefined;
+		const wait = loadout.declared.find((tool) => tool.name === "subagent_wait");
+		return { hiddenDeclarations: hidden, ...(wait ? { descriptions: { subagent_wait: `${wait.description} ${scriptOnlyHint(hidden)}` } } : {}) };
+	};
+}
+
 export interface CoreToolOptions {
 	disabled?: DisabledFeatureSurface;
 	/** Whether this session has the rare tools (subagent_schedule and the rest); children have none. */
 	rareTools?: boolean;
+	/** Changes what requests declare while `subagent` is active (`scriptOnlyLoadout`). */
+	prepareLoadout?: Front["prepareLoadout"];
 }
 
 const WAIT: Front = {
@@ -108,6 +158,8 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 		exposure: "direct",
 		outputSchema: LAUNCH_RESULT,
 		structured: launchResult,
+		errorFacts: failedStartFacts,
+		...(options.prepareLoadout ? { prepareLoadout: options.prepareLoadout } : {}),
 		prepare: (params) => {
 			const packed = typeof params.options === "object" && params.options !== null ? (params.options as Record<string, unknown>).action : undefined;
 			const action = params.action ?? packed;
@@ -152,6 +204,7 @@ const WORKFLOW: Front = {
 	exposure: "direct",
 	outputSchema: LAUNCH_RESULT,
 	structured: launchResult,
+	errorFacts: failedStartFacts,
 	call: ({ script, file, name, validate, options, ...rest }) => {
 		if ([script, file, name].filter((source) => source !== undefined).length > 1) throw new Error("subagent_workflow: pass one of script, file or name.");
 		// model, output and label are top-level fields of the flat request, not options.
@@ -251,11 +304,56 @@ export function forkNote(fork: { sessionBytes: number; folder: string; freeBytes
 export interface LaunchFacts {
 	liveRunsInCwd?: { cwd: string; runs: Array<{ label: string; id: string }> };
 	cappedWriter?: string;
+	/** A reviewer launched with this chat; see `forkedReviewer`. */
+	forkedReviewer?: string;
 	child?: boolean;
 	fork?: { sessionBytes: number; folder: string; freeBytes?: number };
 }
 
 export const CHILD_LAUNCH_FACT = "Its result does not wake you: collect it with subagent_wait before you finish.";
+
+/** Ends the error reply of a background launch whose run could not be created or whose runner could not start. */
+export const FAILED_START_FACT = "Retry the same call once; if it fails again, report this error and the run's state to the user, since doing the work another way needs their approval.";
+
+/**
+ * Only where nothing ran (`startFailed`): a foreground run, a workflow among them, may have finished
+ * work before it failed, and a retry would repeat it. A refused call does not carry it either.
+ */
+function failedStartFacts(result: AgentToolResult<Details>): string[] {
+	return result.details.startFailed === true ? [FAILED_START_FACT] : [];
+}
+
+type AgentRole = { name: string; acceptanceRole?: string; defaultContext?: string };
+
+/** An agent a launch starts, with the `cwd` and `agentScope` of a `tasks` item that has its own. */
+export interface LaunchedAgent { name: string; cwd?: string; agentScope?: unknown }
+
+/** The agents a `subagent` launch starts, in order: `agent`, or each `tasks` item. */
+export function launchedAgents(request: SubagentParamsLike): LaunchedAgent[] {
+	const scriptTasks = request.workflow === "parallel" && Array.isArray(request.args?.tasks) ? request.args.tasks as Array<Record<string, unknown>> : [];
+	const tasks = (request.tasks ?? scriptTasks) as Array<Record<string, unknown>>;
+	return [
+		...(typeof request.agent === "string" ? [{ name: request.agent }] : []),
+		...tasks.flatMap((task) => typeof task.agent === "string"
+			? [{ name: task.agent, ...(typeof task.cwd === "string" ? { cwd: task.cwd } : {}), ...(task.agentScope !== undefined ? { agentScope: task.agentScope } : {}) }]
+			: []),
+	];
+}
+
+/**
+ * The first launched agent that reviews, when the call itself asked for `context: "fork"`. A config that
+ * forks every child is the user's choice and gets no warning. A reviewer declares `acceptanceRole: read-only`
+ * and does not ask for a fork itself (`defaultContext: fork`, as `oracle` does). `find` returns the agent the
+ * launch ran.
+ */
+export function forkedReviewer(request: SubagentParamsLike, find: (launched: LaunchedAgent) => AgentRole | undefined): string | undefined {
+	if (request.context !== "fork") return undefined;
+	for (const launched of launchedAgents(request)) {
+		const agent = find(launched);
+		if (agent?.acceptanceRole === "read-only" && agent.defaultContext !== "fork") return agent.name;
+	}
+	return undefined;
+}
 
 /** The fact lines a `subagent` launch reply ends with. */
 export function launchFacts(request: SubagentParamsLike, result: AgentToolResult<Details>, facts: LaunchFacts): string[] {
@@ -270,6 +368,7 @@ export function launchFacts(request: SubagentParamsLike, result: AgentToolResult
 		lines.push(CHILD_LAUNCH_FACT);
 	}
 	if (facts.fork) lines.push(forkNote(facts.fork));
+	if (facts.fork && facts.forkedReviewer) lines.push(`⚠ ${facts.forkedReviewer} reviews from a fork; reviewers usually work better with fresh context, since a fork inherits the conversation it should judge.`);
 	if (facts.liveRunsInCwd && facts.liveRunsInCwd.runs.length > 0) {
 		const { cwd, runs } = facts.liveRunsInCwd;
 		const listed = runs.slice(0, 5).map((run) => `${run.label} ${run.id}`);

@@ -8,11 +8,12 @@ Rules that hold for every tool:
 - A reply is the result of the call, plus the facts listed under each tool. Replies carry no tips.
 - The tools act on runs this Pi session started. They don't send messages to another Pi session that is already open; use a messaging tool for that.
 - Codemode scripts can call every tool except `subagent_wait`. A launch from a script always runs in the background, and `async: false` is refused. Any call whose [`authorityPolicy`](configuration.md#authoritypolicy) decision is `"confirm"` is refused from scripts too, because it would wait for the user. So is `subagent_refine`, because it waits for a foreground reviewer child.
+- When codemode is active at a session's first request, the session declares only `subagent` and `subagent_wait` of the nine; scripts call the others, and `subagent_wait`'s description ends with a sentence that says so. The rarely used tools and `tool_search` are unchanged. This is chosen at the session's first request, and a resumed or reloaded session keeps the choice its earlier requests show; [the subagent tools](configuration.md#the-subagent-tools) has the details.
 - Which tools a child gets, and how `disabledFeatures` removes tools, is in [the subagent tools](configuration.md#the-subagent-tools).
 
 ## The nine tools
 
-Every session declares these, plus `contact_supervisor`. The table summarizes what each tool does.
+Every session declares these, plus `contact_supervisor`, except one that starts with codemode (see above). The descriptions are what the model reads.
 
 | Tool | Description |
 |------|-------------|
@@ -44,9 +45,9 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: { 
 |-------|------|---------|--------------|
 | `agent` | string | - | Agent name: scout reads, worker edits, reviewer reviews; `subagent_agents` lists all. Goes with `task`; excludes `tasks`. |
 | `task` | string | agent default | The child starts cold: goal, paths, what to return. |
-| `tasks` | array of `{ agent, task, cwd?, model?, label? }`, at least 1 | - | Children that run in parallel; their results come back in order. Use `label` inside each item to name that child. Excludes top-level `agent` and `task`. With `workflow-scripts` disabled, see [Chain and tasks without workflow scripts](configuration.md#chain-and-tasks-without-workflow-scripts). |
+| `tasks` | array of `{ agent, task, cwd?, model?, label? }`, at least 1 | - | Children that run in parallel; their results come back in order. Use `label` inside each item to name that child. Excludes top-level `agent` and `task`. An item without `model` takes the top-level `model`, else falls back as `model` below. With `workflow-scripts` disabled, see [Chain and tasks without workflow scripts](configuration.md#chain-and-tasks-without-workflow-scripts). |
 | `cwd` | string | session cwd | The child's working directory. With `options.machine`, the directory on that machine. |
-| `model` | string | agent default | An exact `provider/id`; bare ids resolve only if unique, and agent names are not model ids. An unknown or ambiguous model fails with up to 5 closest registry ids to copy; `/subagents-models` lists them all. A suffix such as `provider/id:high` (`off/minimal/low/medium/high/xhigh/max`) overrides the agent's thinking level. On the `claude-code` and `claude-code-writer` adapters the model is Claude Code's own alias or id, and the same suffix becomes its `--effort`, bounded by `subagents.maxThinking` and by an enforced `subagents.modelScope`. |
+| `model` | string | the agent's model, else this session's | The agent's model comes from its frontmatter, `subagents.agentOverrides` or `subagents.defaultModel`; an external CLI agent ignores `subagents.defaultModel` and, without its own model, uses its CLI's default. An exact `provider/id`; bare ids resolve only if unique, and agent names are not model ids. An unknown or ambiguous model fails with up to 5 closest registry ids to copy; `/subagents-models` lists them all. A suffix such as `provider/id:high` (`off/minimal/low/medium/high/xhigh/max`) overrides the agent's thinking level. On the `claude-code` and `claude-code-writer` adapters the model is Claude Code's own alias or id, and the same suffix becomes its `--effort`, bounded by `subagents.maxThinking` and by an enforced `subagents.modelScope`. |
 | `context` | `fresh \| fork` | config or agent default, else `fresh` | `fork`: the child gets this chat. An explicit value wins. When omitted, [`defaultSubagentContext`](configuration.md#defaultsubagentcontext) wins over the agent's `defaultContext`, and an implicit fork falls back to fresh when the parent has no persisted session and leaf yet. An explicit fork never falls back. The packaged `worker` defaults to `fresh`; `oracle` and `advisor` default to `fork`. See [Fork context details](#fork-context-details). |
 | `worktree` | boolean | `false` | Own git worktree from a clean checkout; one writer per folder. `options.baseRef` picks the commit it starts from. |
 | `output` | string or `false` | agent default | Report file; `false`: none. See [Output mode details](#output-mode-details). |
@@ -97,9 +98,12 @@ A launch reply is the executor's result text, followed by these facts when they 
 
 1. A foreground run that finished or paused: `Run <id> is <done|paused>. To continue it: subagent_resume({id:"<id>", message})`.
 2. A fork launch: how much of this chat the child got.
-3. Other runs working in the same folder: `⚠ Also running from <cwd>: <label> <id>, …`.
-4. A writer launched with a `toolBudget`: a warning that the budget can block it.
-5. A launch from a fanout child: `Its result does not wake you: collect it with subagent_wait before you finish.`
+3. A reviewer launched alone or in `tasks` with `context: "fork"` on the call: `⚠ <agent> reviews from a fork; reviewers usually work better with fresh context, since a fork inherits the conversation it should judge.` A reviewer is an agent with `acceptanceRole: read-only` that does not set `defaultContext: fork`, such as `reviewer` and `evidence-auditor`; `oracle`, which defaults to fork, is not one. The agent is the one the launch ran, found at the call's `cwd` and `agentScope`. A fork chosen by `defaultSubagentContext` and a reviewer step of `options.chain` get no line.
+4. Other runs working in the same folder: `⚠ Also running from <cwd>: <label> <id>, …`.
+5. A writer launched with a `toolBudget`: a warning that the budget can block it.
+6. A launch from a fanout child: `Its result does not wake you: collect it with subagent_wait before you finish.`
+
+An error reply is the executor's error text. When a background launch passed its checks but its run could not be created or its runner could not start, so nothing ran, it ends with `Retry the same call once; if it fails again, report this error and the run's state to the user, since doing the work another way needs their approval.` A refused call, such as an unknown agent, a bad field or a missing `cwd`, does not get this line: its error names the fix. Neither does a foreground launch (`async: false`) that fails, a `tasks` run or workflow included, since it may have finished work that a retry would repeat.
 
 A codemode script gets `{ runIds: string[], background: boolean, text: string }` back from `tools.subagent(...)`, so it can read run ids without parsing text.
 
@@ -233,6 +237,8 @@ subagent_stop({ ids: ["1a2b3c4d"], drain: true })
 
 Blocks until runs finish. A finished background run wakes the session anyway, so wait only when this turn needs the result. Scripts cannot call it.
 
+While a codemode session leaves the other subagent tools out of its requests, the description ends with: `Scripts call subagent_status({id}), subagent_stop({ids}), subagent_workflow (workflow scripts) and the other subagent_* tools; describeTool(name) shows a tool's fields, searchTools finds one by task ("schedule").` With workflow scripts disabled, `subagent_workflow (workflow scripts)` is left out.
+
 ```ts
 subagent_wait({ id: "1a2b3c4d" })
 subagent_wait({ all: true })
@@ -294,6 +300,7 @@ subagent_workflow({ file: "./workflows/review.js", validate: true })
 - `options.reuseFrom` is the exact id of a background workflow stopped by a reload or a Pi exit. A background relaunch of the same script in the same `cwd`, from any session, reuses that run's finished children and waits for its running ones; see [workflows.md](workflows.md).
 - `options.preflight` holds advisory lane hints for raw scripts only; see [bounded workflows](workflows.md#opt-in-bounded-workflows).
 - `options.globalConcurrencyLimit` and `options.maxSubagentSpawnsPerRun` bound how many children run at once and in total; see [configuration](configuration.md#maxsubagentspawnsperrun).
+- A background workflow whose run could not be created ends its error reply with the same retry line as a [`subagent` launch that could not start](#replies). A foreground workflow that fails, a script error and a refused script do not.
 
 ## Rarely used tools
 
