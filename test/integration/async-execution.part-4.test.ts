@@ -1235,6 +1235,29 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.equal(result.success, true);
 	});
 
+	it("shows a child that was already long-running as long-running again once the command that raised attention closes", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		mockPi.onCall({ steps: [
+			{ jsonl: [events.toolStart("read", { path: "a.ts" }), events.toolEnd("read"), events.toolResult("read", "ok")] },
+			// The run crosses the long-running threshold before the command opens.
+			{ delay: 2000, jsonl: [{ type: "tool_execution_start", toolCallId: "bash-slow", toolName: "bash", args: { command: "make" } }] },
+			{ delay: 3000, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-slow", toolName: "bash" }, events.toolResult("bash", "done")] },
+			{ delay: 3000, jsonl: [events.assistantMessage("Done")] },
+		] });
+		const id = `async-attention-restores-long-running-${Date.now().toString(36)}`;
+		executeAsyncSingle(id, {
+			agent: "worker", task: "Build then test", agentConfig: makeAgent("worker"),
+			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+			shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 500, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+		});
+		await waitForAsyncState(id, (status) => status.steps?.[0]?.activityState === "active_long_running");
+		await waitForAsyncState(id, (status) => status.steps?.[0]?.activityState === "needs_attention");
+		const cleared = await waitForAsyncState(id, (status) => status.state === "running" && status.steps?.[0]?.activityState !== "needs_attention");
+		assert.equal(cleared.steps?.[0]?.activityState, "active_long_running");
+		await readAsyncPayload(id);
+	});
+
 	it("keeps needs_attention that a supervisor request or repeated failures raised while the long-open command was showing", { timeout: 40_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const failedEdit = [events.toolStart("edit", { path: "a.ts" }), events.toolEnd("edit"), events.toolResult("edit", "No exact match found for a.ts", true)];
 		const overlaps = {

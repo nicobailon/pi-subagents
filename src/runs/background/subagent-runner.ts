@@ -3379,7 +3379,9 @@ export async function runSubagent(
 				}
 			} else if (step.activityState === "needs_attention" && !supervisorAttentionSteps.has(index) && attentionCauseCleared(index)) {
 				// The long-open tool call that raised attention has closed.
-				delete step.activityState;
+				// A step already noticed as long-running gets that state back; its notice is not sent again.
+				if (activeLongRunningSteps.has(index)) step.activityState = "active_long_running";
+				else delete step.activityState;
 				stepAttentionCauses.delete(index);
 				changed = true;
 			} else if (maybeEmitOpenToolAttention(index, now)) {
