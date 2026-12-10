@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { declarationsEqual, getCurrentSystemMessage, getCurrentTools, type AnthropicMessagesCompat, type SystemMessage, type TranscriptMessages } from "@earendil-works/pi-ai";
-import type { BeforeAgentStartEvent, BeforeProviderRequestEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { BeforeAgentStartEvent, BeforeProviderRequestEvent, ExtensionAPI, ExtensionContext, ProjectedSessionEntry } from "@earendil-works/pi-coding-agent";
 import { registerNativeSupervisorClient } from "../../intercom/native-supervisor-channel.ts";
 import { permissionDecision } from "./permissions.ts";
 import type { SteerRequest } from "../background/control-channel.ts";
@@ -343,14 +343,20 @@ export function systemMessagesBefore<T extends { role: string }>(messages: reado
 	return messages.filter((message) => isSystemMessage(message) && writtenBefore(message, forkedAt));
 }
 
-/** The model that wrote a fork's inherited history. */
-export type InheritedModel = { provider: string; api: string; model: string };
+/** The model that wrote a fork's inherited history. A `model_change` entry names no API. */
+export type InheritedModel = { provider: string; api?: string; model: string };
 
-/** The provider, API and model of the last assistant message older than `forkedAt`. */
-export function modelBefore(messages: readonly { role: string }[], forkedAt: number): InheritedModel | undefined {
-	for (let index = messages.length - 1; index >= 0; index--) {
-		const message = messages[index] as { role: string; timestamp?: unknown; provider?: unknown; api?: unknown; model?: unknown };
-		if (message.role !== "assistant" || !writtenBefore(message, forkedAt)) continue;
+/**
+ * The model of the last assistant message or `model_change` entry older than `forkedAt`. A fork
+ * drops the parent's in-flight launch message, so a fork made in the parent's first turn inherits
+ * no assistant message, only the `model_change` Pi wrote when the parent session started.
+ */
+export function modelBefore(entries: readonly ProjectedSessionEntry[], forkedAt: number): InheritedModel | undefined {
+	for (let index = entries.length - 1; index >= 0; index--) {
+		const { sourceEntry, messages } = entries[index]!;
+		if (sourceEntry.type === "model_change" && Date.parse(sourceEntry.timestamp) < forkedAt) return { provider: sourceEntry.provider, model: sourceEntry.modelId };
+		const message = messages.find((entry) => entry.role === "assistant") as { role: string; timestamp?: unknown; provider?: unknown; api?: unknown; model?: unknown } | undefined;
+		if (!message || !writtenBefore(message, forkedAt)) continue;
 		if (typeof message.provider !== "string" || typeof message.api !== "string" || typeof message.model !== "string") return undefined;
 		return { provider: message.provider, api: message.api, model: message.model };
 	}
@@ -472,13 +478,13 @@ export function projectForkRequest<T extends { role: string }>(sent: T[], parent
  * that holds its prompt cache. A fork's request starts with its parent's whole cached prefix, so it
  * names its parent's session to be routed to that cache; otherwise a router with several upstreams
  * may send it to one that never saw the parent. Only the header Pi itself sends is changed, and only
- * when the child runs on the model that wrote its inherited history (`parentModel`, the last
- * inherited assistant message): any other model holds no cache of that prefix.
+ * when the child runs on the model that wrote its inherited history (`parentModel`, see
+ * `modelBefore`): any other model holds no cache of that prefix.
  */
 export function applyForkSessionAffinity(headers: Record<string, string | null | undefined> | undefined, model: ExtensionContext["model"] | undefined, parentSessionId: string | undefined, parentModel: InheritedModel | undefined): void {
 	const parent = parentSessionId?.trim();
 	if (!headers || !parent || model?.api !== "anthropic-messages") return;
-	if (!parentModel || parentModel.provider !== model.provider || parentModel.api !== model.api || parentModel.model !== model.id) return;
+	if (!parentModel || parentModel.provider !== model.provider || (parentModel.api ?? model.api) !== model.api || parentModel.model !== model.id) return;
 	const compat = model.compat as AnthropicMessagesCompat | undefined;
 	if (!compat?.sendSessionAffinityHeaders) return;
 	headers[compat.sessionAffinityFormat === "openrouter" ? "x-session-id" : "x-session-affinity"] = parent;
@@ -787,8 +793,8 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 		if (!header) return undefined;
 		if (inherited?.session !== header.id) {
 			const forkedAt = Date.parse(header.timestamp);
-			const messages = Number.isFinite(forkedAt) ? ctx!.sessionManager.buildSessionProjection().messages : [];
-			inherited = { session: header.id, forkedAt, system: systemMessagesBefore(messages, forkedAt), model: modelBefore(messages, forkedAt) };
+			const { messages, entries } = Number.isFinite(forkedAt) ? ctx!.sessionManager.buildSessionProjection() : { messages: [], entries: [] };
+			inherited = { session: header.id, forkedAt, system: systemMessagesBefore(messages, forkedAt), model: modelBefore(entries, forkedAt) };
 		}
 		return Number.isFinite(inherited.forkedAt) ? inherited : undefined;
 	};
