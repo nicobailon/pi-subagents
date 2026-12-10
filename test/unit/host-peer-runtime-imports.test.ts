@@ -259,7 +259,7 @@ test("requires pi-schema only when the host's pi-ai declares it, and never alias
 		fs.symlinkSync(path.join(store, "pi-ai"), piAiDir, "junction");
 		writeSchema(path.join(store, "pi-schema"));
 		assertPresent();
-		fs.rmSync(piAiDir);
+		fs.unlinkSync(piAiDir);
 
 		// Pre-1.5 pi-ai never imports it, so its absence is not a launch failure.
 		writePackage(piAiDir, "@earendil-works/pi-ai", "1.2.0", { ".": "./index.mjs", "./compat": "./compat.mjs" });

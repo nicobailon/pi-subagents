@@ -46,7 +46,7 @@ describe("Rex SSH machine resolution", () => {
 		writeJson(userSettings, { subagents: { machines: { workmac: { rex: { ssh: "100.82.67.118" } } } } });
 		writeJson(projectSettings, { subagents: { machines: { workmac: { cwd: "~/dev/app" } } } });
 		assert.deepEqual(resolveMachinePlacement({ machine: "workmac", cwd: project, stepCwd: "packages/api", herdrBin: noHerdr }), { machine: { provider: "rex", id: "workmac", target: "100.82.67.118", cwd: "~/dev/app/packages/api" } });
-		assert.throws(() => resolveMachinePlacement({ machine: "macmini", cwd: project, herdrBin: noHerdr }), /Herdr CLI .* was not found/u);
+		assert.throws(() => resolveMachinePlacement({ machine: "macmini", cwd: project, herdrBin: noHerdr, env: {} }), /Herdr CLI .* was not found/u);
 	});
 
 	it("refuses a rex entry in project settings, under the reserved name local, or with unknown fields", () => {
