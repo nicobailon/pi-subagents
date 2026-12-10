@@ -622,12 +622,8 @@ export function installAsyncExecutionHooks(): void {
 		agents: ReturnType<typeof makeAgent>[],
 		config: Record<string, unknown> = {},
 		discoverOverride?: (cwd: string) => { agents: ReturnType<typeof makeAgent>[]; cwd?: string; scope?: "user" | "project" | "both"; directories?: Array<{ source: "builtin" | "package" | "user" | "project" | "runtime"; path: string; state: "absent" | "empty" | "candidates" | "unreadable" | "not-directory"; candidateCount?: number }> },
-		childRuntime?: Record<string, unknown>,
-		options?: { allowMutatingManagementActions?: boolean },
 	) {
 		return createSubagentExecutor!({
-			...(childRuntime ? { childRuntime } : {}),
-			...(options?.allowMutatingManagementActions !== undefined ? { allowMutatingManagementActions: options.allowMutatingManagementActions } : {}),
 			pi: { events: createEventBus(), getSessionName: () => undefined },
 			state: { baseCwd: tempDir, currentSessionId: null, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null },
 			config,
