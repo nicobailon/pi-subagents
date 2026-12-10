@@ -26,6 +26,7 @@ interface BranchSessionEntry {
 	message?: {
 		role?: string;
 		content?: unknown;
+		toolCallId?: string;
 		provider?: string;
 		api?: string;
 		model?: string;
@@ -51,6 +52,8 @@ interface ForkContextResolverOptions {
 	pruneSession?: (sessionFile: string) => Promise<void>;
 	/** Run id that names this launch's fork directory, read when the first fork is created. */
 	runDirName: () => string;
+	/** Directory that holds the per-run fork directories, read when the first fork is created. Defaults to a `forks` directory derived from the parent session file. */
+	forksDir?: () => string | undefined;
 }
 
 interface ForkContextResolver {
@@ -136,6 +139,38 @@ function sanitizeUnsafeThinkingBlocks(entries: BranchSessionEntry[], rewritten: 
 	return sanitized;
 }
 
+// The parent's leaf is normally its in-flight `subagent` tool call, so a fork can inherit an
+// assistant message whose tool calls have no results. Anthropic rejects that transcript, and no
+// provider can answer a call the parent is still running, so the fork ends at the last fully
+// answered assistant message. Notices, labels and usage entries can land between that message and
+// its results; they chain from it, so they go with it. Parallel calls can leave a partial result
+// there too, and that goes with the message because a result needs its assistant entry immediately
+// before it.
+function dropUnansweredTrailingToolCalls(entries: BranchSessionEntry[]): boolean {
+	let dropped = false;
+	while (entries.length > 0) {
+		const answered = new Set<string>();
+		let droppedHere = false;
+		for (let index = entries.length - 1; index >= 0; index--) {
+			const entry = entries[index]!;
+			if (entry.type !== "message") continue;
+			if (entry.message?.role === "toolResult") {
+				if (entry.message.toolCallId) answered.add(entry.message.toolCallId);
+				continue;
+			}
+			if (entry.message?.role !== "assistant" || !Array.isArray(entry.message.content)) return dropped;
+			const callIds = entry.message.content.flatMap((block) => block !== null && typeof block === "object" && "type" in block && block.type === "toolCall" && "id" in block && typeof block.id === "string" ? [block.id] : []);
+			if (callIds.every((id) => answered.has(id))) return dropped;
+			entries.splice(index);
+			dropped = true;
+			droppedHere = true;
+			break;
+		}
+		if (!droppedHere) return dropped;
+	}
+	return dropped;
+}
+
 function readSessionEntries(sessionFile: string): BranchSessionEntry[] {
 	const lines = fs.readFileSync(sessionFile, "utf-8").split("\n").filter((line) => line.trim().length > 0);
 	return lines.map((line, index) => {
@@ -185,7 +220,7 @@ export function createForkContextResolver(
 	// loose next to run-N/ result directories. Derived from the file path
 	// rather than getSessionDir() so it also works when the manager cannot
 	// report its directory.
-	const forksDir = path.join(
+	const derivedForksDir = path.join(
 		path.dirname(parentSessionFile),
 		path.basename(parentSessionFile, ".jsonl"),
 		"forks",
@@ -202,7 +237,7 @@ export function createForkContextResolver(
 				throw new Error(`Parent session file does not exist: ${parentSessionFile}. Pi has not persisted enough history to fork yet.`);
 			}
 			// Nested resume accepts a session file only under a directory named by the run's id.
-			const sessionDir = path.join(forksDir, options.runDirName());
+			const sessionDir = path.join(options.forksDir?.() ?? derivedForksDir, options.runDirName());
 			const sourceManager = openSession(parentSessionFile, sessionDir);
 			const sessionFile = sourceManager.createBranchedSession(leafId);
 			if (!sessionFile) {
@@ -215,11 +250,14 @@ export function createForkContextResolver(
 					throw new Error(`Session manager returned a forked session file that does not exist and cannot be persisted by fallback: ${sessionFile}`);
 				}
 				sanitizeUnsafeThinkingBlocks(entries, Boolean(options.pruneSession));
+				dropUnansweredTrailingToolCalls(entries);
 				fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
 				fs.writeFileSync(sessionFile, `${[header, ...entries].map((entry) => JSON.stringify(entry)).join("\n")}\n`, "utf-8");
 			} else {
 				const entries = readSessionEntries(sessionFile);
-				if (sanitizeUnsafeThinkingBlocks(entries, Boolean(options.pruneSession))) {
+				const sanitizedThinking = sanitizeUnsafeThinkingBlocks(entries, Boolean(options.pruneSession));
+				const droppedTail = dropUnansweredTrailingToolCalls(entries);
+				if (sanitizedThinking || droppedTail) {
 					fs.writeFileSync(sessionFile, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`, "utf-8");
 				}
 			}

@@ -1461,6 +1461,8 @@ export interface Details {
 	toolCallId?: string;
 	/** Run-level context summary. "mixed" when children resolved to different modes. */
 	context?: "fresh" | "fork" | "mixed";
+	/** Folder holding this launch's fork copies when a configured session directory placed them; unset when they sit next to the parent session. */
+	forkSessionsDir?: string;
 	results: SingleResult[];
 	/** A background launch passed its checks but its run could not be created or its runner could not start, so nothing ran; not set when the call's input was refused. */
 	startFailed?: boolean;

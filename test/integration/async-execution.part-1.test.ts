@@ -28,6 +28,7 @@ import {
 	tempDir, mockPi, makeAsyncExecutor, readAsyncPayload, launchProtocolTest,
 } from "../support/async-execution-fixture.ts";
 import { recoveryDescriptorPath } from "../../src/runs/shared/run-launch-folder.ts";
+import { readSessionMessagesTail } from "../../src/runs/background/fleet-view.ts";
 
 describe("async execution utilities", { skip: !available ? "pi packages not available" : undefined }, () => {
 	installAsyncExecutionHooks();
@@ -1166,6 +1167,66 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		await readAsyncPayload(id);
 		const status = JSON.parse(fs.readFileSync(path.join(ASYNC_DIR, id, "status.json"), "utf-8")) as AsyncStatusPayload;
 		assert.equal(status.steps?.[0]?.sessionFile, path.join(tempDir, "parent-fork-layout", "forks", id, "forked.jsonl"));
+	});
+
+	async function launchForkWithSessionDir(name: string, config: Record<string, unknown>, params: Record<string, unknown> = {}) {
+		mockPi.onCall({ output: "fork layout" });
+		const parentSessionFile = path.join(tempDir, `${name}.jsonl`);
+		const sessionHeader = JSON.stringify({ type: "session", cwd: fs.realpathSync(tempDir) });
+		fs.writeFileSync(parentSessionFile, `${sessionHeader}\n`, "utf-8");
+		const ctx = {
+			...makeMinimalCtx(tempDir),
+			sessionManager: {
+				getSessionId: () => name,
+				getSessionFile: () => parentSessionFile,
+				getLeafId: () => "leaf-current",
+				openSession: (_file: string, sessionDir: string) => ({
+					createBranchedSession: () => {
+						const forkedSessionFile = path.join(sessionDir, "forked.jsonl");
+						fs.mkdirSync(sessionDir, { recursive: true });
+						fs.writeFileSync(forkedSessionFile, `${sessionHeader}\n`, "utf-8");
+						return forkedSessionFile;
+					},
+				}),
+			},
+		};
+		const state = { baseCwd: tempDir, currentSessionId: null, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null, liveAsyncSessionRoots: new Map<string, string>() };
+		const launch = await createSubagentExecutor!({
+			pi: { events: createEventBus(), getSessionName: () => undefined },
+			state,
+			config,
+			asyncByDefault: false,
+			tempArtifactsDir: tempDir,
+			getSubagentSessionRoot: () => tempDir,
+			expandTilde: (value: string) => value,
+			discoverAgents: () => ({ agents: [makeAgent("worker")] }),
+		}).execute(
+			name,
+			{ agent: "worker", task: "Report", async: true, context: "fork", acceptance: false, ...params },
+			new AbortController().signal,
+			undefined,
+			ctx,
+		) as AsyncExecutionResult;
+		assert.equal(launch.isError, undefined, launch.content[0]?.text);
+		const id = launch.details.asyncId!;
+		await readAsyncPayload(id);
+		const status = JSON.parse(fs.readFileSync(path.join(ASYNC_DIR, id, "status.json"), "utf-8")) as AsyncStatusPayload;
+		// The async job tracker records this as the run's sessionRoot, which the fleet and inspector trust.
+		return { id, status, sessionRoot: state.liveAsyncSessionRoots.get(id) };
+	}
+
+	it("keeps a background forked child's session under defaultSessionDir", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
+		const sessionsDir = path.join(tempDir, "child-sessions");
+		const { id, status } = await launchForkWithSessionDir("parent-fork-default-dir", { defaultSessionDir: sessionsDir });
+		assert.equal(status.steps?.[0]?.sessionFile, path.join(sessionsDir, id, "forks", id, "forked.jsonl"));
+	});
+
+	it("keeps a forked child's session launched with sessionDir where the fleet and inspector read the run's transcripts", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
+		const sessionsDir = path.join(tempDir, "explicit-sessions");
+		const { id, status, sessionRoot } = await launchForkWithSessionDir("parent-fork-explicit-dir", {}, { sessionDir: sessionsDir });
+		const sessionFile = status.steps?.[0]?.sessionFile;
+		assert.equal(sessionFile, path.join(sessionsDir, id, "forks", id, "forked.jsonl"));
+		assert.deepEqual(readSessionMessagesTail(sessionFile!, 5, [sessionRoot!]).warnings, []);
 	});
 
 	it("launches foreground and background children with the parent session's project trust", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
