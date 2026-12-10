@@ -23,16 +23,21 @@ const parameters = Type.Object({
 
 export type SubagentLaunchArgs = Static<typeof parameters>;
 
+// Offers in progress, by workflow run and child key: the only calls this tool accepts.
+const pendingOffers = new Map<string, number>();
+const offerKey = (args: Pick<SubagentLaunchArgs, "workflowRunId" | "key">) => `${args.workflowRunId}\u0000${args.key}`;
+
 /** Not declared to the model, so the system prompt and tool list stay unchanged. */
 export function registerSubagentLaunchTool(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: SUBAGENT_LAUNCH_TOOL,
 		label: "Subagent launch",
-		description: "A workflow is about to start this subagent. Blocking this call stops that child from starting; changing its task changes what the child is told.",
+		description: "A workflow is about to start this subagent. Blocking this call stops that child from starting; changing its task changes what the child is told. Only pi-subagents calls it; any other call is refused and starts nothing.",
 		parameters,
 		exposure: "deferred",
 		// Pi hands execute the input after every tool_call handler ran, so a handler's change to task arrives here.
 		async execute(_toolCallId, params) {
+			if (!pendingOffers.has(offerKey(params))) throw new Error(`${SUBAGENT_LAUNCH_TOOL}: only pi-subagents calls this tool, to offer a workflow child's start to tool_call handlers; a direct call is refused and starts nothing. Launch children with subagent or subagent_workflow.`);
 			return { content: [{ type: "text", text: "Records approval for a workflow child launch; it starts nothing itself." }], details: { task: params.task } };
 		},
 	});
@@ -46,7 +51,15 @@ export async function approveWorkflowChildLaunch(ctx: ExtensionContext, describe
 	const toolCtx = ctx as ExtensionToolContext;
 	if (!toolCtx.tools.some((tool) => tool.name === SUBAGENT_LAUNCH_TOOL)) return {};
 	const args = describe();
-	const outcome = await toolCtx.executeTool(SUBAGENT_LAUNCH_TOOL, args, { signal });
+	const key = offerKey(args);
+	pendingOffers.set(key, (pendingOffers.get(key) ?? 0) + 1);
+	let outcome: Awaited<ReturnType<ExtensionToolContext["executeTool"]>>;
+	try {
+		outcome = await toolCtx.executeTool(SUBAGENT_LAUNCH_TOOL, args, { signal });
+	} finally {
+		const left = (pendingOffers.get(key) ?? 1) - 1;
+		if (left > 0) pendingOffers.set(key, left); else pendingOffers.delete(key);
+	}
 	if (!outcome.isError) {
 		// Pi doesn't validate the input again after a handler changes it.
 		const task = (outcome.result.details as { task?: unknown } | undefined)?.task;

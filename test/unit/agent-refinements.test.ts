@@ -86,6 +86,12 @@ describe("agent refinements", () => {
 		assert.equal(fs.existsSync(getAgentRefinementPath(tempDir, "missing")), false);
 	});
 
+	it("names the subagent_refine call when the agent is missing", async () => {
+		const result = await handleRefinementAction("refine.show", {}, { cwd: tempDir, state: state(), signal: new AbortController().signal, launchProposalChild: async () => ({ details: { results: [] } }) });
+		assert.equal(result.isError, true);
+		assert.equal(firstText(result), 'subagent_refine requires agent. Use /subagents-refine <agent> or subagent_refine({op:"show", agent:"<agent>"}).');
+	});
+
 	it("does not launch or write when no bounded evidence exists", async () => {
 		writeProjectAgent();
 		let launched = false;

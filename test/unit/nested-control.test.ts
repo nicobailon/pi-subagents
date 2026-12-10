@@ -247,7 +247,7 @@ describe("nested control routing", () => {
 			assert.match(text(result), /^Status target: run root-control\nSpawn budget:/);
 			assert.match(text(result), /Run: root-control/);
 			assert.match(text(result), /↳ worker \[nested-foreground\] running/);
-			assert.match(text(result), /Status: subagent\(\{ action: "status", id: "nested-foreground" \}\)/);
+			assert.match(text(result), /Status: subagent_status\(\{id:"nested-foreground"\}\)/);
 
 			const transcript = await createExecutor(state).execute("transcript", { action: "status", id: "root-control", index: 0, view: "transcript" }, new AbortController().signal, undefined, ctx(root));
 			assert.equal(transcript.isError, undefined);
@@ -870,7 +870,7 @@ describe("nested control routing", () => {
 			const makePi = () => ({
 				on() {},
 				events: { emit() {}, on() { return () => {}; } },
-				registerTool() { registrations.push("subagent"); },
+				registerTool(tool: { name: string }) { if (tool.name === "subagent") registrations.push(tool.name); },
 				getSessionName() { return "child"; },
 			}) as any;
 			const firstPi = makePi();

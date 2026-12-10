@@ -107,7 +107,7 @@ describe("retained child roster", () => {
 			assert.equal(children[0]?.taskSummary.startsWith("Task 52 with spacing"), true);
 			assert.deepEqual(children[0]?.tokenTotals, { input: 52, output: 53, total: 105 });
 			assert.equal(children[0]?.resumability.state, "resumable");
-			assert.match(formatted, /resumability: resumable\n  session: .*child-52\.jsonl\n  resume: subagent\(\{ action: "resume", id: "child-52", message: "\.\.\." \}\)/);
+			assert.match(formatted, /resumability: resumable\n  session: .*child-52\.jsonl\n  resume: subagent_resume\(\{id:"child-52", message:"\.\.\."\}\)/);
 			assert.equal(children.some((child) => child.runId === "child-50" || child.runId === "child-51"), false);
 			assert.doesNotMatch(formatted, /Launch a same-role fallback/);
 		} finally {
@@ -124,8 +124,8 @@ describe("retained child roster", () => {
 			const formatted = formatRetainedChildren(children);
 
 			assert.deepEqual(children, []);
-			assert.match(formatted, /children\.list is workflow-only and is not an exhaustive list of direct native children/);
-			assert.match(formatted, /action: "status".*status identifies the candidate.*action: "resume".*authoritatively checks eligibility and may reject it/);
+			assert.match(formatted, /The children view is workflow-only and is not an exhaustive list of direct native children/);
+			assert.match(formatted, /subagent_status\(.*status identifies the candidate.*subagent_resume\(.*authoritatively checks eligibility and may reject it/);
 			assert.match(formatted, /fallback.*only when there is no known candidate or resume rejects eligibility/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
@@ -144,7 +144,7 @@ describe("retained child roster", () => {
 			assert.equal(children.length, 11);
 			assert.deepEqual(children.map((child) => child.runId), Array.from({ length: 11 }, (_, offset) => `child-${10 - offset}`));
 			assert.equal(formatted.match(/^- child-/gm)?.length, 10);
-			assert.match(formatted, /resume: subagent\(\{ action: "resume", id: "child-0"/);
+			assert.match(formatted, /resume: subagent_resume\(\{id:"child-0"/);
 			assert.doesNotMatch(formatted, /No resumable retained child is listed/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
@@ -187,7 +187,7 @@ describe("retained child roster", () => {
 			assert.match(formatted, /resumability: not resumable \(no persisted session file\)/);
 			assert.doesNotMatch(formatted, /resume: subagent/);
 			assert.match(formatted, /No resumable retained workflow child is listed/);
-			assert.match(formatted, /action: "status".*status identifies the candidate.*action: "resume".*authoritatively checks eligibility and may reject it/);
+			assert.match(formatted, /subagent_status\(.*status identifies the candidate.*subagent_resume\(.*authoritatively checks eligibility and may reject it/);
 			assert.match(formatted, /fallback.*only when there is no known candidate or resume rejects eligibility/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });

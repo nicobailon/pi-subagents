@@ -250,7 +250,7 @@ describe("SubagentParams schema", { skip: !schemasAvailable ? "typebox not avail
 		const description = String(actionSchema.description ?? "");
 		assert.match(description, /Management\/control only; omit for execution/);
 		assert.match(description, /validate accepts workflow: true or a script path/);
-		assert.match(description, /\{action:"guide",options:\{topic:"tool-reference"\}\}/);
+		assert.match(description, /docs\/tool-reference\.md/);
 		assert.doesNotMatch(description, /orchestration\./);
 	});
 

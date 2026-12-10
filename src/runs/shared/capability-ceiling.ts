@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { SUBAGENT_TOOL_NAMES } from "../../shared/subagent-tool-names.ts";
 
 export const SUBAGENT_CAPABILITY_CEILING_VERSION = 1 as const;
 export const SUBAGENT_CAPABILITY_CEILING_REGISTRY_KEY = "pi-subagents.capability-ceiling.v1";
@@ -147,7 +148,9 @@ export function intersectSubagentCapabilityCeilings(...ceilings: Array<ResolvedS
 	const intersectLists = (field: "allowedTools" | "allowedAgents"): string[] | undefined => {
 		const definedLists = active.filter((ceiling) => ceiling[field] !== undefined).map((ceiling) => new Set(ceiling[field]));
 		if (definedLists.length === 0) return undefined;
-		return [...definedLists[0]!].filter((entry) => definedLists.every((list) => list.has(entry))).sort();
+		// In a tool ceiling, `subagent` allows all nine subagent tools, so it also meets a ceiling that names one of them.
+		const allows = (list: Set<string>, entry: string) => list.has(entry) || (field === "allowedTools" && SUBAGENT_TOOL_NAMES.has(entry) && list.has("subagent"));
+		return [...new Set(definedLists.flatMap((list) => [...list]))].filter((entry) => definedLists.every((list) => allows(list, entry))).sort();
 	};
 	const allowedTools = intersectLists("allowedTools");
 	const allowedAgents = intersectLists("allowedAgents");

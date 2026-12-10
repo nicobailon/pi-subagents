@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { isUnexplainedProcessSignal } from "../runs/shared/process-signal.ts";
 import { formatParallelHandoffLines } from "../runs/shared/kept-branch-text.ts";
+import { toolCall } from "../shared/tool-call.ts";
 import {
 	type Details,
 	type IntercomEventBus,
@@ -225,11 +226,11 @@ function asyncResumeGuidance(input: {
 	if (input.source !== "async" || !input.asyncId) return undefined;
 	const resumable = input.children.filter((child) => typeof child.sessionPath === "string" && fs.existsSync(child.sessionPath));
 	if (input.children.length === 1 && resumable.length === 1) {
-		return `Revive: subagent({ action: "resume", id: "${input.asyncId}", message: "..." })`;
+		return `Revive: ${toolCall("subagent_resume", { id: input.asyncId, message: "..." })}`;
 	}
 	if (resumable.length > 0) {
 		const firstIndex = resumable[0]?.index ?? input.children.indexOf(resumable[0]!);
-		return `Revive child: subagent({ action: "resume", id: "${input.asyncId}", message: "...", options: { index: ${firstIndex} } })`;
+		return `Revive child: ${toolCall("subagent_resume", { id: input.asyncId, message: "...", index: firstIndex })}`;
 	}
 	return "Resume: unavailable; no child session file was persisted.";
 }

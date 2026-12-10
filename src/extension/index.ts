@@ -20,8 +20,7 @@ import { getAgentDir } from "../shared/utils.ts";
 import { isStaleExtensionContextError, withCachedUiContext } from "../shared/extension-context.ts";
 import { currentCompletionOwnerId } from "../shared/completion-owner.ts";
 import { cleanupOldChainDirs } from "../shared/settings.ts";
-import { capFoldedMainWindowResult, clearLegacyResultAnimationTimer, renderSubagentResult, renderSubagentSummary, setInlineWorkflowCoverage } from "../tui/render.ts";
-import { guideView, withTeachingNotes } from "../tui/teaching-notes.ts";
+import { clearLegacyResultAnimationTimer, renderSubagentResult, renderSubagentSummary, setInlineWorkflowCoverage, subagentToolCallFields, withLaunchFacts } from "../tui/render.ts";
 import { getInspectorPlugins, registerInspectorEventListener } from "../inspectors/plugins.ts";
 import { SubagentFleetStatus, resolveFleetViewPlacement } from "../tui/fleet-status.ts";
 import { readMainThinkingLevel, setMainThinkingLevelSource } from "../tui/running-tone.ts";
@@ -49,7 +48,6 @@ import { listHerdrProjectPaneRoots, restoreHerdrProjectPaneSnapshots } from "../
 import { registerSubagentRpcBridge } from "./rpc.ts";
 import { clearSlashSnapshots, getSlashRenderableSnapshot, resolveSlashMessageDetails, restoreSlashFinalSnapshots, type SlashMessageDetails } from "../slash/slash-live-state.ts";
 import { createWaitExecute } from "../runs/background/wait-tool.ts";
-import { buildGuide, callNotes, createGuidedSubagentTool, noticeNotes, type CallFacts, type GuideReply, type TaughtState } from "./guided-tool.ts";
 import { registerPinnedTool, setDeclarationPinning } from "./declaration-pinning.ts";
 import { buildActiveRunsSection } from "./active-runs-prompt.ts";
 import { createWaitSubscriptionManager } from "../runs/background/wait-subscriptions.ts";
@@ -66,7 +64,7 @@ import { runtimeReplacedAbortReason } from "../workflows/workflow-reuse.ts";
 import { autoResumeFailureText, cancelPendingWorkflowAutoResumes, finishWorkflowAutoResume, planWorkflowAutoResumes, WORKFLOW_AUTO_RESUME_MESSAGE_TYPE, type PendingWorkflowAutoResume } from "../workflows/workflow-auto-resume.ts";
 import { recordWorkflowResumeRefusal, releaseWorkflowResumeClaim, resumedRunStarted } from "../workflows/workflow-resume-claim.ts";
 import { workflowResumeRefusal } from "../workflows/workflow-resume.ts";
-import { flattenSubagentToolOptions, liftArgsFields } from "./subagent-options.ts";
+import { flattenSubagentToolOptions } from "./subagent-options.ts";
 import { collectGoalContinuationNotices } from "../missions/goal-driver.ts";
 import { restoreForegroundRunHistory } from "../runs/foreground/foreground-history.ts";
 import { createInterruptedElsewhereCollector } from "../runs/background/interrupted-elsewhere.ts";
@@ -95,6 +93,10 @@ import {
 } from "./control-notices.ts";
 import { showUpgradeNotice } from "./upgrade-notice.ts";
 import { registerSubagentLaunchTool } from "./subagent-launch-tool.ts";
+import { registerRareTools } from "./rare-tools.ts";
+import { registerFronts, type FrontDeps } from "./typed-tools.ts";
+import { coreFronts, launchFacts, type LaunchFacts } from "./core-tools.ts";
+import { isSubagentToolName } from "../shared/subagent-tool-names.ts";
 
 const SLOW_RELOAD_PHASE_MS = 250;
 // Long enough for Pi to finish starting; loading the executor blocks the event loop for tens of ms.
@@ -351,11 +353,9 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	const waitSubscriptionManager = createWaitSubscriptionManager(wakingPi, state);
 	const mainWatchdog = registerMainWatchdog(pi, { slashCommand: slashCommandsEnabled });
 	const resultDeliveryOwnership = createResultDeliveryOwnership(state);
-	let taughtState: TaughtState | undefined;
 	const completionNotifier = registerSubagentNotify(wakingPi, state, {
 		batchConfig: config.completionBatch,
 		ownership: resultDeliveryOwnership,
-		noticeNotes: (runs) => taughtState ? noticeNotes(runs, taughtState) : undefined,
 	});
 	// Ended async runs whose result has not reached the notifier yet.
 	const owedResultRunIds = new Set<string>();
@@ -730,12 +730,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	});
 
 	const agentsFor = (ctx: ExtensionContext) => discoverAgentsForRuntime(ctx.cwd, "both", ctx.model?.provider, { projectTrusted: typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : undefined }).agents;
-	const guideFor = async (ctx: ExtensionContext): Promise<GuideReply> => {
-		await waitForAgentDiscovery();
-		return buildGuide(agentsFor(ctx), { canLaunch: true, disabled: disabledFeatures });
-	};
-	const callFacts = (request: SubagentParamsLike, result: AgentToolResult<Details>, ctx: ExtensionContext): CallFacts => {
-		const facts: CallFacts = {};
+	const launchFactsFor = (request: SubagentParamsLike, result: AgentToolResult<Details>, ctx: ExtensionContext): LaunchFacts => {
+		const facts: LaunchFacts = {};
 		if (result.isError || request.action !== undefined) return facts;
 		const launchCwd = path.resolve(ctx.cwd, typeof request.cwd === "string" ? request.cwd : ".");
 		if (request.worktree !== true) {
@@ -762,49 +758,33 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		}
 		return facts;
 	};
-	const { tool, taught } = createGuidedSubagentTool(pi, {
-		guide: guideFor,
-		flatten: (params) => flattenSubagentToolOptions(params, disabledFeatures),
-		authorityPolicy: config.authorityPolicy,
-		disabled: disabledFeatures,
-		notes: (request, result, ctx) => callNotes(request, result, callFacts(request, result, ctx)),
-		run: (id, request, nested, signal, onUpdate, ctx) => nested
-			? executeSubagentReady(id, request, new AbortController().signal, onUpdate, ctx)
-			: executeSubagentCollapsed(id, request, signal ?? new AbortController().signal, onUpdate, ctx),
-		renderCall(callArgs, theme) {
-			const args = liftArgsFields(callArgs);
-			const gap = " ".repeat(config.mainWindowRenderer?.horizontalSpacing ?? 1);
-			const title = theme.fg("toolTitle", theme.bold("subagent"));
-			const options = args.options && typeof args.options === "object" ? args.options as Record<string, unknown> : {};
-			if (typeof args.action === "string") {
-				const target = typeof args.agent === "string" ? args.agent : "";
-				return new Text(
-					`${title}${gap}${args.action}${target ? `${gap}${theme.fg("accent", target)}` : ""}`,
-					0, 0,
-				);
-			}
-			if (Object.keys(args).length === 0) return new Text(`${title}${gap}guide`, 0, 0);
-			const preflight = options.preflight ?? args.preflight;
-			if (args.workflow !== undefined)
-				return new Text(
-					`${title}${gap}${theme.fg("accent", args.workflow === true || args.workflow === "true" ? "workflow (reply block)" : `workflow ${String(args.workflow)}`)}${args.async === true ? `${gap}${theme.fg("warning", "[async]")}` : ""}${preflight !== undefined ? `${gap}${theme.fg("dim", formatWorkflowPreflightCall(preflight))}` : ""}`,
-					0, 0,
-				);
-			const asyncLabel = args.async === true ? `${gap}${theme.fg("warning", "[async]")}` : "";
-			return new Text(`${title}${gap}${theme.fg("accent", typeof args.agent === "string" ? args.agent : "?")}${asyncLabel}`, 0, 0);
-		},
-		renderResult(result, options, theme, context) {
-			clearLegacyResultAnimationTimer(context);
-			const renderedResult = { ...result, isError: context.isError };
-			const guide = context.isError || (options.expanded && !summaryInlineToolDisplay) ? undefined : guideView(result.details, theme, summaryInlineToolDisplay);
-			if (guide) return summaryInlineToolDisplay ? guide : withTeachingNotes(capFoldedMainWindowResult(guide, config.mainWindowRenderer, theme), renderedResult, false, theme);
-			return summaryInlineToolDisplay
-				? renderSubagentSummary(renderedResult, options, theme)
-				: withTeachingNotes(renderSubagentResult(renderedResult, options, theme, undefined, config.mainWindowRenderer, foregroundDetachShortcut), renderedResult, options.expanded, theme);
-		},
+	// A script's launch outlives the script, so it does not take the script's signal.
+	const runTool: FrontDeps["run"] = (id, request, nested, signal, onUpdate, ctx) => nested
+		? executeSubagentReady(id, request, new AbortController().signal, onUpdate, ctx)
+		: executeSubagentCollapsed(id, request, signal ?? new AbortController().signal, onUpdate, ctx);
+	const flattenToolCall = (params: Record<string, unknown>) => flattenSubagentToolOptions(params, disabledFeatures);
+	const renderToolResult: NonNullable<FrontDeps["renderResult"]> = (tool, result, options, theme, context) => {
+		clearLegacyResultAnimationTimer(context);
+		const renderedResult = { ...result, isError: context.isError };
+		if (summaryInlineToolDisplay) return renderSubagentSummary(renderedResult, options, theme, tool);
+		const rendered = renderSubagentResult(renderedResult, options, theme, undefined, config.mainWindowRenderer, foregroundDetachShortcut);
+		// Only a launch reply carries facts after its first text block.
+		return tool === "subagent" ? withLaunchFacts(rendered, result, options.expanded, theme) : rendered;
+	};
+	const renderToolCall: NonNullable<FrontDeps["renderCall"]> = (tool, args, theme) => {
+		const gap = " ".repeat(config.mainWindowRenderer?.horizontalSpacing ?? 1);
+		const fields = subagentToolCallFields(tool, args);
+		const options = args.options && typeof args.options === "object" ? args.options as Record<string, unknown> : {};
+		const asyncLabel = args.async === true ? `${gap}${theme.fg("warning", "[async]")}` : "";
+		const preflight = options.preflight !== undefined ? `${gap}${theme.fg("dim", formatWorkflowPreflightCall(options.preflight))}` : "";
+		return new Text(`${theme.fg("toolTitle", theme.bold(tool))}${fields.length ? `${gap}${theme.fg("accent", fields.join(" "))}` : ""}${asyncLabel}${preflight}`, 0, 0);
+	};
+	const toolDeps: FrontDeps = { flatten: flattenToolCall, run: runTool, authorityPolicy: config.authorityPolicy, renderResult: renderToolResult, renderCall: renderToolCall };
+	registerFronts(pi, coreFronts({ disabled: disabledFeatures, rareTools: true }), {
+		...toolDeps,
+		facts: (tool, request, result, ctx) => tool === "subagent" ? launchFacts(request, result, launchFactsFor(request, result, ctx)) : [],
 	});
-	pi.registerTool(tool);
-	taughtState = taught;
+	registerRareTools(pi, toolDeps, disabledFeatures);
 	// Declared with the same definition children use, so a fork's tool list equals this session's.
 	registerPinnedTool(pi, topLevelSupervisorTool());
 	registerSubagentLaunchTool(pi);
@@ -916,7 +896,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	];
 
 	pi.on("tool_result", (event, ctx) => {
-		if (event.toolName !== "subagent") return;
+		if (!isSubagentToolName(event.toolName)) return;
 		if (!ctx.hasUI) return;
 		state.lastUiContext = ctx;
 		const activeJobCount = state.asyncJobs.size;

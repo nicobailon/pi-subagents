@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
+import { toolCall } from "../../shared/tool-call.ts";
 import { PROJECT_SUBAGENTS_RELATIVE_DIR } from "../../shared/artifacts.ts";
 import { DEFAULT_STALE_TERMINAL_ACTIVE_MARKER_MS, activeRunMarkerAgeMs } from "../background/active-run-index.ts";
 import type {
@@ -884,7 +885,7 @@ export function formatWorktreeCleanupPlan(created: CreatedWorktreeCleanupPlan): 
 		"",
 		`Plan saved: ${planPath}`,
 		"Plan-only mode: no worktrees or branches were removed.",
-		`Apply this reviewed plan: subagent({ action: "worktree.cleanup", options: { mode: "apply", repo: ${JSON.stringify(plan.repoRoot)}, planId: ${JSON.stringify(plan.planId)} } })`,
+		`Apply this reviewed plan: ${toolCall("subagent_worktree", { op: "cleanup", mode: "apply", repo: plan.repoRoot, planId: plan.planId })}`,
 	];
 	return lines.join("\n");
 }

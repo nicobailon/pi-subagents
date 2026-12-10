@@ -18,7 +18,7 @@ import type { ForegroundRunControl, ForegroundSteerInput, SubagentState } from "
 import { DIRS, SUBAGENT_ASYNC_STARTED_EVENT } from "../../src/shared/types.ts";
 import { runSync } from "../../src/runs/foreground/execution.ts";
 import { setChildSessionFactory, type ChildSessionFactory, type ChildSessionLaunch, type ChildSessionEvent } from "../../src/runs/shared/child-session.ts";
-import { createEventBus, guideTaughtEntries, makeAgent } from "../support/helpers.ts";
+import { createEventBus, makeAgent } from "../support/helpers.ts";
 import { buildInProcessChildLaunch } from "../../src/runs/shared/child-launch.ts";
 
 const createdChannels: string[] = [];
@@ -53,7 +53,7 @@ function makeCtx(sessionId: string, sessionFile: string | null = null): { cwd: s
 			getSessionId: () => sessionId,
 			getSessionFile: () => sessionFile,
 			getEntries: () => [],
-			buildContextEntries: guideTaughtEntries,
+			buildContextEntries: () => [],
 		},
 	};
 }
@@ -243,10 +243,9 @@ describe("supervisor ask registration", () => {
 				const workflowPath = path.join(root, "inspect.js");
 				fs.writeFileSync(workflowPath, "return runs.run('inspect', { agent: 'leaf', task: 'Inspect read-only and report progress.', async: false, output: false });");
 				for (const mode of ["foreground", "workflow"] as const) {
-					const params = mode === "foreground"
-						? { agent: "leaf", task: "Inspect read-only and report progress.", async: false, output: false }
-						: { workflow: workflowPath, async: false };
-					const result = await runtime.call("subagent", params);
+					const result = mode === "foreground"
+						? await runtime.call("subagent", { agent: "leaf", task: "Inspect read-only and report progress.", async: false, output: false })
+						: await runtime.call("subagent_workflow", { file: workflowPath, async: false });
 					assert.notEqual(result.isError, true, text(result));
 					assert.equal(leaves.at(-1)!.closed, true, "child starts and completes without a timer tick");
 					assert.equal(polling.intervals.size, 1, "final mailbox drain remains scheduled");
@@ -258,7 +257,7 @@ describe("supervisor ask registration", () => {
 					assert.equal(polling.intervals.size, 0, "last drain retires the poller");
 					const scans = polling.scans.length;
 					polling.tick();
-					await runtime.call("subagent", { action: "status" }).catch(() => undefined);
+					await runtime.call("subagent_status", {}).catch(() => undefined);
 					assert.equal(polling.scans.length, scans, "retired mailboxes are not scanned by idle queries");
 					assert.equal(runtime.notices.length, 0, "progress updates do not notify the parent");
 				}
@@ -310,7 +309,7 @@ describe("supervisor ask registration", () => {
 					assert.equal(fs.existsSync(path.join(dir, "requests", `${progress}.json`)), false);
 					assert.equal(fs.existsSync(path.join(dir, "requests", `${foreign}.json`)), true, "foreign requests are never accepted or deleted");
 					assert.equal(polling.intervals.size, 0);
-					await runtime.call("subagent", { action: "status" }).catch(() => undefined);
+					await runtime.call("subagent_status", {}).catch(() => undefined);
 					polling.tick();
 					assert.equal(polling.scans.length, scans + 1);
 					assert.equal(runtime.notices.length, 0);
@@ -365,13 +364,10 @@ describe("supervisor ask registration", () => {
 						async prompt() {
 							await runtime.emit("agent_start");
 							if (launch.runtime.agent === "coordinator") {
-								assert.ok(runtime.active().includes("subagent"), "B answers its children through subagent");
+								assert.ok(runtime.active().includes("subagent_reply"), "B answers its children through subagent_reply");
 								const workflowPath = path.join(root, "inspect.js");
 								fs.writeFileSync(workflowPath, "return runs.run('inspect', { agent: 'leaf', task: 'Inspect the repository read-only and ask which option to report.', async: false });");
-								const receipt = await runtime.call("subagent", {
-									workflow: workflowPath,
-									async: true,
-								});
+								const receipt = await runtime.call("subagent_workflow", { file: workflowPath, async: true });
 								assert.notEqual(receipt.isError, true, text(receipt));
 								workflows.push(receipt.details.asyncDir);
 								// Enter B's real prompt-runtime final drain before C writes its delayed ask.
@@ -380,16 +376,16 @@ describe("supervisor ask registration", () => {
 								assert.equal(cReturned, false, "the owner drain must yield before C is replied to");
 								// No explicit pending scan: executor activation must discover C's delayed ask.
 								await waitForCondition(() => runtime.notices.length > 0, "B to discover C's ask without a manual scan");
-								const status = await runtime.call("subagent", { action: "status" });
+								const status = await runtime.call("subagent_status", {});
 								assert.match(status.content.map(part => part.text ?? "").join("\n"), /Child questions waiting for an answer/);
 								cRequest = runtime.notices[0]!.details!.requestId;
 								assert.equal(cReturned, false);
 								await assert.rejects(parent.runParentAction({ action: "reply", replyTo: cRequest, message: "A cannot answer C" }), /No pending supervisor request found/);
-								await assert.rejects(runtime.call("subagent", { action: "reply", replyTo: "wrong-request-id", message: "Wrong" }), /No pending supervisor request found/);
+								await assert.rejects(runtime.call("subagent_reply", { replyTo: "wrong-request-id", message: "Wrong" }), /No pending supervisor request found/);
 								const escalation = await runtime.call("contact_supervisor", { reason: "need_decision", message: "C needs a choice; may I approve option A?" });
 								assert.match(text(escalation), /Approve option A/);
 								assert.equal(cReturned, false, "A's answer to B must not unblock C");
-								const reply = await runtime.call("subagent", { action: "reply", replyTo: cRequest, message: "Use option A" });
+								const reply = await runtime.call("subagent_reply", { replyTo: cRequest, message: "Use option A" });
 								assert.match(text(reply), new RegExp(`Replied to supervisor request ${cRequest}`));
 								bReturned = true;
 							} else {
@@ -443,7 +439,7 @@ describe("supervisor ask registration", () => {
 				}
 				for (const runtime of runtimes) assert.equal(runtime.closed, true);
 				const stale = writeRequest({ sessionId: runtimes[0]!.owner, runId: randomUUID() });
-				await assert.rejects(runtimes[0]!.call("subagent", { action: "reply", replyTo: stale, message: "No authority after shutdown" }), /No pending supervisor request found/);
+				await assert.rejects(runtimes[0]!.call("subagent_reply", { replyTo: stale, message: "No authority after shutdown" }), /No pending supervisor request found/);
 			} finally {
 				abort.abort();
 				setChildSessionFactory(undefined);
@@ -483,7 +479,7 @@ describe("supervisor ask registration", () => {
 			// Attach rejection handling before any assertion can abort the child.
 			void request!.catch(() => {});
 			await waitForCondition(() => runtime.notices.length > 0, "direct async ask notification");
-			await runtime.call("subagent", { action: "reply", replyTo: runtime.notices[0]!.details!.requestId, message: "Use option A" });
+			await runtime.call("subagent_reply", { replyTo: runtime.notices[0]!.details!.requestId, message: "Use option A" });
 			assert.match(text(await request), /Use option A/);
 		} finally {
 			abort.abort();
@@ -508,8 +504,8 @@ describe("supervisor ask registration", () => {
 			const requestId = writeRequest({ sessionId: runtime.owner, runId });
 			const status = JSON.stringify({ runId, sessionId: runtime.sessionFile, state: "running", mode: "single", pid: process.pid, startedAt: Date.now(), steps: [{ agent: "worker", status: "running" }] });
 			fs.writeFileSync(path.join(root, "status.json"), status);
-			await assert.rejects(runtime.call("subagent", { action: "steer", options: { dir: root }, message: "After the decision, inspect docs." }), (error: Error) => {
-				assert.ok(error.message.includes(`"replyTo":"${requestId}"`), error.message);
+			await assert.rejects(runtime.call("subagent_steer", { id: path.basename(root), message: "After the decision, inspect docs." }), (error: Error) => {
+				assert.ok(error.message.includes(`subagent_reply({replyTo:"${requestId}"`), error.message);
 				assert.match(error.message, /not delivered or queued/);
 				return true;
 			});
@@ -556,7 +552,7 @@ describe("supervisor ask registration", () => {
 				assert.equal(result.isError, true);
 				assert.match(text(result), /not delivered or queued/);
 				assert.match(text(result), /ambiguous/);
-				for (const id of [first, second]) assert.ok(text(result).includes(`"replyTo":"${id}"`));
+				for (const id of [first, second]) assert.ok(text(result).includes(`subagent_reply({replyTo:"${id}"`));
 				assert.equal(result.details?.steering, undefined);
 			}
 			assert.deepEqual(fs.readdirSync(root), ["status.json"]);
@@ -733,7 +729,7 @@ describe("supervisor ask registration", () => {
 					ui: { setWidget() {}, requestRender() {}, onTerminalInput() { return () => {}; }, notify() {}, theme: { fg(_name, text) { return text; }, bold(text) { return text; } } },
 					sessionManager: {
 						getSessionId() { if (stale) throw new Error("stale session manager"); return owner; },
-						getSessionFile() { return sessionFile; }, getEntries() { return []; }, buildContextEntries() { return [{ type: "message", message: { role: "toolResult", details: { taught: ["guide"] } } }]; },
+						getSessionFile() { return sessionFile; }, getEntries() { return []; }, buildContextEntries() { return []; },
 					},
 					modelRegistry: { getAvailable() { return []; } },
 				};
@@ -742,8 +738,8 @@ describe("supervisor ask registration", () => {
 				stale = true;
 				// Exercise the production stale-context clearing path, not direct state assignment.
 				for (const handler of handlers.get("session_before_compact") ?? []) await handler({ reason: "threshold", signal: new AbortController().signal });
-				const live = { cwd: root, hasUI: false, isIdle() { return false; }, ui: ctx.ui, modelRegistry: ctx.modelRegistry, sessionManager: { getSessionId() { return owner; }, getSessionFile() { return sessionFile; }, getEntries() { return []; }, buildContextEntries() { return [{ type: "message", message: { role: "toolResult", details: { taught: ["guide"] } } }]; } } };
-				const tool = tools.get("subagent");
+				const live = { cwd: root, hasUI: false, isIdle() { return false; }, ui: ctx.ui, modelRegistry: ctx.modelRegistry, sessionManager: { getSessionId() { return owner; }, getSessionFile() { return sessionFile; }, getEntries() { return []; }, buildContextEntries() { return []; } } };
+				const tool = tools.get("subagent_reply");
 				return { call: (params) => tool.execute(randomUUID(), params, undefined, undefined, live), shutdown: async () => { for (const handler of handlers.get("session_shutdown") ?? []) await handler(); } };
 			}
 			function ask(owner) {
@@ -760,16 +756,16 @@ describe("supervisor ask registration", () => {
 				const owner = randomUUID();
 				runtime = await start(owner);
 				const first = ask(owner);
-				assert.match(JSON.stringify(await runtime.call({ action: "reply", replyTo: first, message: "Approved" })), new RegExp(first));
+				assert.match(JSON.stringify(await runtime.call({ replyTo: first, message: "Approved" })), new RegExp(first));
 				await runtime.shutdown();
 				const afterShutdown = ask(owner);
-				await assert.rejects(runtime.call({ action: "reply", replyTo: afterShutdown, message: "No authority" }), /No pending supervisor request found/);
+				await assert.rejects(runtime.call({ replyTo: afterShutdown, message: "No authority" }), /No pending supervisor request found/);
 				runtime = undefined;
 				const replacement = randomUUID();
 				runtime = await start(replacement);
-				await assert.rejects(runtime.call({ action: "reply", replyTo: afterShutdown, message: "Foreign" }), /No pending supervisor request found/);
+				await assert.rejects(runtime.call({ replyTo: afterShutdown, message: "Foreign" }), /No pending supervisor request found/);
 				const next = ask(replacement);
-				assert.match(JSON.stringify(await runtime.call({ action: "reply", replyTo: next, message: "Approved" })), new RegExp(next));
+				assert.match(JSON.stringify(await runtime.call({ replyTo: next, message: "Approved" })), new RegExp(next));
 			} finally {
 				await runtime?.shutdown();
 				// No process or watcher of this script holds these; Windows can briefly hold a just-written file.
