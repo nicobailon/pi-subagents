@@ -160,7 +160,7 @@ describe("subagent async widget rendering", () => {
 				: [parent, child];
 			const full = buildWidgetLines(jobs, theme, 180).join("\n");
 			assert.equal(full.match(new RegExp(`[├└]─ (?:live )?${runningGlyphPattern} live-worker`, "g"))?.length, 1, full);
-			assert.match(full, status === "queued" ? /1 queued/ : /id: parent · 1\.0s/);
+			assert.match(full, status === "queued" ? /1 queued/ : /─ background\n\s+1\.0s\n/);
 			for (const rows of [12, 23]) withStdoutSize(rows, 100, () => {
 				resetWidgetLayout();
 				const { ctx, widgets } = createUiContext();
@@ -296,15 +296,54 @@ describe("subagent async widget rendering", () => {
 		assert.doesNotMatch(compact, /Plan:|next:|output:/i);
 
 		const narrow = buildWidgetLines([job], theme, 72);
-		assert.match(narrow[1] ?? "", /id: workflow · 1\/2 done · 1 active/);
+		assert.match(narrow[1] ?? "", /^\s+1\/2 done · 1 active/);
 		for (const line of narrow) assert.ok(visibleWidth(line) <= 72, `workflow row exceeds width: ${visibleWidth(line)}`);
 		const tightHeader = buildWidgetLines([{ ...job, description: "backlog-wave" }], theme, 40)[0] ?? "";
 		assert.match(tightHeader, /async workflow backlog-wave · background/);
 		assert.doesNotMatch(tightHeader, /workflow:/);
 		const longJob = { ...job, steps: job.steps.map((step, index) => ({ ...step, label: `${step.label} ${"with a deliberately long lane description ".repeat(4)}`, description: index === 1 ? `${step.description} ${"and more detail ".repeat(8)}` : step.description })) };
 		const truncated = buildWidgetLines([longJob], theme, 72);
-		assert.match(truncated[1] ?? "", /id: workflow · 1\/2 done · 1 active/);
+		assert.match(truncated[1] ?? "", /^\s+1\/2 done · 1 active/);
 		assert.ok(truncated.some((line) => line.includes("...")), "narrow lane rows should be truncated");
+	});
+
+	it("drops a lane's role only when its row renders that agent, not when a task mentions it", () => {
+		const job = {
+			asyncId: "role-run", asyncDir: "/tmp/role-run", status: "running", mode: "parallel", agents: ["worker", "worker"],
+			steps: [
+				{ index: 0, agent: "worker", status: "running", phase: "tests", workflowKey: "ask", sessionName: "worker: Ask worker to run tests" },
+				{ index: 1, agent: "worker", status: "running", phase: "routing", workflowKey: "fix", label: "Fix coworker routing" },
+			],
+		};
+		const text = buildWidgetLines([job], theme, 180).join("\n");
+		// The first row shows only the session task, which mentions `worker`; the lane line keeps the assignment.
+		assert.match(text, /Ask worker to run tests · running[^\n]*\n\s+ask · role:worker\n/, text);
+		// The second row renders `(worker)` after a label that contains `coworker`.
+		assert.match(text, /Fix coworker routing \(worker\) · running/, text);
+		assert.equal(text.match(/role:worker/g)?.length, 1, text);
+	});
+
+	it("cuts a long step label so the row keeps its badge and state, and the lane line keeps the rest", () => {
+		const label = "Review the long-running status surface for every renderer that formats parallel rows";
+		assert.ok(label.length > 80, "the label must not fit an 80-column row");
+		const job = {
+			asyncId: "long-label-run", asyncDir: "/tmp/long-label-run", status: "running", mode: "parallel", agents: ["reviewer", "writer"],
+			steps: [
+				{ index: 0, agent: "reviewer", status: "running", context: "fork", phase: "review", workflowKey: "review", label },
+				{ index: 1, agent: "writer", status: "pending", phase: "fix", workflowKey: "fix", label: "Fix" },
+			],
+		};
+		const lines = buildWidgetLines([job], theme, 80);
+		const text = lines.join("\n");
+		const row = lines.find((line) => line.includes("Review the long"))!;
+		assert.match(row, /… \[fork\] · running$/, text);
+		assert.match(text, /role:reviewer/, `the cut row no longer shows the agent, so the lane line does:\n${text}`);
+
+		// The same run as a workflow lane's child, on an expanded card next to another job, sits under two more prefixes.
+		const workflow = { asyncId: "wf-long", asyncDir: "/tmp/wf-long", mode: "workflow", status: "running", description: "wf", preflight: { version: 1, coverage: "complete", lanes: [{ key: "alpha" }] }, steps: [{ index: 0, workflowKey: "alpha", agent: "worker", label: "Alpha", status: "running", runId: job.asyncId }] };
+		const other = { asyncId: "other-run", asyncDir: "/tmp/other-run", status: "running", mode: "single", agents: ["worker"], steps: [{ index: 0, agent: "worker", status: "running" }] };
+		const nested = buildWidgetLines([workflow, { ...job, parentWorkflowRunId: workflow.asyncId, workflowKey: "alpha" }, other], theme, 80, true);
+		assert.match(nested.find((line) => line.includes("Review the long"))!, /… \[fork\] · running$/, nested.join("\n"));
 	});
 
 	it("projects known workflow metadata into a compact lane row", () => {
@@ -343,10 +382,14 @@ describe("subagent async widget rendering", () => {
 			chips: ["fresh"],
 		});
 		const text = buildWidgetLines([job], theme, 180).join("\n");
-		assert.match(text, /Review #1610 — Inspect the current status surface · role:reviewer · running/);
-		assert.match(text, /phase:fresh-review · gate:review required · next:review output · out:review\.md · ref:review · \[fresh\]/);
+		// The row names the lane, its role and state, so no identity line repeats them under it.
+		assert.match(text, /Review #1610 — Inspect the current status surface \(reviewer\) \[fresh\] · running/);
+		assert.doesNotMatch(text, /role:reviewer/);
+		// The row's badge already says [fresh], so the lane details leave the chip out.
+		assert.match(text, /phase:fresh-review · gate:review required · next:review output · out:review\.md · ref:review$/m);
 		assert.match(text, /Fix candidate/);
-		assert.match(text, /Fix candidate · role:writer · pending/);
+		assert.match(text, /Fix candidate \(writer\) · pending/);
+		assert.doesNotMatch(text, /role:writer/);
 		assert.match(text, /phase:implementation · next:await launch · out:fix\.md/);
 		assert.doesNotMatch(text, /lane:/);
 	});
@@ -441,6 +484,53 @@ describe("subagent async widget rendering", () => {
 		// A sibling directory whose bounded display matches the session's is a different directory.
 		const sibling = { ...job, asyncId: "long-sibling-dir-run", cwd: `${sessionDir}-sibling` };
 		assert.match(buildWidgetLines([sibling], theme, 180, true, undefined, sessionDir).join("\n"), /workspace:/);
+	});
+
+	it("states each fact of a running worktree child once in its card and its row", () => {
+		const now = Date.now();
+		const worker = (name: string) => ({
+			asyncId: `run-${name}`,
+			asyncDir: `/tmp/run-${name}`,
+			cwd: `/work/worktrees/app.${name}`,
+			status: "running",
+			mode: "single",
+			context: "fresh",
+			agents: ["worker"],
+			workflowKey: name,
+			activityState: "active_long_running",
+			lastActivityAt: now,
+			currentTool: "bash",
+			turnCount: 50,
+			toolCount: 73,
+			startedAt: now - 60_000,
+			updatedAt: now,
+			steps: [{ index: 0, agent: "worker", status: "running", context: "fresh", activityState: "active_long_running" }],
+		});
+		const jobs = [worker("feature-a"), worker("feature-b")];
+		const count = (text: string, pattern: RegExp) => text.match(new RegExp(pattern.source, "g"))?.length ?? 0;
+
+		const card = buildWidgetLines(jobs, theme, 180, false, undefined, "/work/session").join("\n");
+		const first = card.split(/├─|└─/)[1]!;
+		assert.match(first, /worker \[fresh\] · 73 tool uses · 1m0s/);
+		assert.match(first, /⎿ {2}active but long-running · last activity now · bash · 50 turns\n/);
+		assert.match(first, /workspace:\/work\/worktrees\/app\.feature-a$/m);
+		assert.doesNotMatch(first, /role:worker/, "the row already names the agent and its state");
+		assert.equal(count(first, /\[fresh\]/), 1, first);
+		assert.equal(count(first, /long-running/), 1, first);
+		assert.doesNotMatch(first, /73 tools/, "the row's stats already count tool uses");
+
+		// Failed, partial and rejected rows share one glyph, so a finished run's lane line keeps its state.
+		const failed = buildWidgetLines([{ ...jobs[0]!, status: "failed", activityState: undefined }, jobs[1]!], theme, 180, false, undefined, "/work/session").join("\n");
+		assert.match(failed, /^\s+failed$/m, failed);
+
+		resetWidgetLayout();
+		withStdoutSize(40, 200, () => {
+			const ui = createUiContext();
+			renderWidget(ui.ctx as never, jobs, false, "rows");
+			const row = renderWidgetLines(ui.widgets.at(-1), 200)[1]!.trim();
+			assert.match(row, /^\S worker \[fresh\] · running · \[long-running\] · workspace:\/work\/worktrees\/app\.feature-a · 73 tool uses · 1m0s · active but long-running · last activity now · bash · 50 turns$/);
+		});
+		resetWidgetLayout();
 	});
 
 	it("keeps a lane's workspace when it is Pi's launch directory but not the session's", () => {
@@ -569,7 +659,7 @@ describe("subagent async widget rendering", () => {
 
 		const text = buildWidgetLines([job], theme, 180).join("\n");
 		assert.match(text, /async workflow: host-run ─ background/);
-		assert.match(text, /id: host-run · 0\/2 done · 1 active · 1 blocked/);
+		assert.match(text, /^\s+0\/2 done · 1 active · 1 blocked/m);
 		assert.match(text, /ci-1 · active · CI checks/);
 		assert.match(text, /gate-1 · blocked · Review gate/);
 		assert.match(text, /bottleneck · gate-1 · blocked/);
@@ -1443,7 +1533,7 @@ describe("subagent async widget rendering", () => {
 			const lines = buildWidgetLines([job], theme, 220);
 			const text = lines.join("\n");
 			assert.match(text, /async workflow: workflow ─ background/);
-			assert.match(text, /id: workflow · 7\/9 done · 1 active · 1 queued/);
+			assert.match(text, /^\s+7\/9 done · 1 active · 1 queued/m);
 			assert.match(text, /issue-1695\.minimality-challenge · worker · active/);
 			assert.match(text, /issue-1695\.fresh-review · worker · queued/);
 			assert.doesNotMatch(text, /bottleneck ·/);
@@ -1579,8 +1669,15 @@ describe("subagent async widget rendering", () => {
 		};
 		for (const expanded of [false, true]) {
 			const text = buildWidgetLines([single], theme, 160, expanded).join("\n");
-			assert.match(text, /Fix it — Fix the bug in render · role:worker · running/, `${expanded ? "expanded" : "folded"}:\n${text}`);
+			// `Step 1/1: worker · running` already gives the role and state; the lane line keeps the label.
+			assert.match(text, /Step 1\/1: worker · running[^\n]*\n\s+Fix it — Fix the bug in render\n/, `${expanded ? "expanded" : "folded"}:\n${text}`);
+			assert.doesNotMatch(text, /role:worker/);
 		}
+		// A generated session name starts with the agent, so the row shows it there.
+		const named = { ...single, steps: [{ ...single.steps[0]!, sessionName: "worker: Fix it" }] };
+		const namedText = buildWidgetLines([named], theme, 160, false).join("\n");
+		assert.match(namedText, /Step 1\/1: worker: Fix it · running/, namedText);
+		assert.doesNotMatch(namedText, /role:worker/, namedText);
 	});
 
 	it("marks the workflow's own state on its expanded card, even when every lane finished", () => {
@@ -1636,6 +1733,9 @@ describe("subagent async widget rendering", () => {
 		const text = buildWidgetLines([parent, child], theme, 200, true).join("\n");
 		assert.match(text, /[├└]─ solo \S+ solo-session \(worker\) · active \(openai\/solo-model · thinking high\)/, text);
 		assert.match(text, /[├└]─ kid \S+ kid-session \(reviewer\) \[fork\] · active \(anthropic\/kid-model · thinking medium\)/, text);
+		// A one-stage lane's row carries its badge, so the stage details under it don't repeat it.
+		const kid = text.slice(text.search(/[├└]─ kid /), text.search(/[├└]─ done /));
+		assert.equal(kid.match(/\[fork\]/g)?.length, 1, kid);
 		assert.match(text, /[├└]─ done ✓ scout \(openai\/done-model · thinking low\)/, `a finished lane keeps its model on its row:\n${text}`);
 	});
 
@@ -1655,6 +1755,19 @@ describe("subagent async widget rendering", () => {
 		assert.match(lines[1] ?? "", /77M token/, `the workflow's tokens stay on its stats line:\n${text}`);
 		assert.match(text, /^ {4}external-cli · 4 turns · 42\.0s$/m, `the external runner and its own elapsed time:\n${text}`);
 		assert.match(text, /alpha\.check · reviewer · failed · 5 tool uses · 13\.0s/, `each unfinished stage keeps its own duration:\n${text}`);
+	});
+
+	it("keeps each stage's context chip in an expanded lane, whose stage rows have no badge", () => {
+		const workflow = {
+			asyncId: "wf-ctx", asyncDir: "/tmp/wf-ctx", mode: "workflow", status: "running", description: "mixed context", startedAt: 1_000, updatedAt: 100_000,
+			preflight: { version: 1, coverage: "complete", lanes: [{ key: "alpha" }] },
+			steps: [
+				{ index: 0, workflowKey: "alpha.writer", agent: "worker", label: "Write", status: "complete", context: "fresh", durationMs: 7_000, error: "left a stub" },
+				{ index: 1, workflowKey: "alpha.check", agent: "reviewer", label: "Check", status: "running", context: "fork", durationMs: 13_000 },
+			],
+		};
+		const text = buildWidgetLines([workflow], theme, 200, true).join("\n");
+		assert.match(text, /alpha\.check · reviewer · active[^\n]*\n[^\n]*\[fork\]/, text);
 	});
 
 	it("keeps what a finished lane still has to say: its error, an open gate or warning, a blocked acceptance", () => {
@@ -1779,7 +1892,7 @@ describe("subagent async widget rendering", () => {
 			steps: keys.map((key, index) => ({ index, workflowKey: key, agent: "worker", label: `Implement ${key}`, status: index < 14 ? "complete" : "running" })) };
 
 		const expanded = buildWidgetLines([workflow], theme, 160, true);
-		assert.match(expanded[1] ?? "", /id: wf · 14\/15 done · 1 active/, expanded.join("\n"));
+		assert.match(expanded[1] ?? "", /^\s+\S+ 14\/15 done · 1 active/, expanded.join("\n"));
 		// One row per lane: the active lane leads, the newest done lanes follow, older history folds.
 		assert.match(expanded.join("\n"), /… 10 earlier done\n[\s\S]*s11 ✓ worker · Implement s11/);
 		assert.match(expanded.join("\n"), /s14 ✓ worker · Implement s14/);
