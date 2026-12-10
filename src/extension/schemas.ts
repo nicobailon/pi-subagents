@@ -286,7 +286,7 @@ const StructuredTask = { type: "object", properties: { agent: { type: "string", 
 const StructuredWorkflowProperties = {
 	action: Type.Optional(Type.String({ minLength: 1, description: "Management/control only; omit for execution. Actions: docs/tool-reference.md." })),
 	task: Type.Optional(Type.String({ description: "One-child task with agent, or the original request ({task}) with chain/tasks." })),
-	tasks: Type.Optional(Type.Unsafe({ type: "array", minItems: 1, items: StructuredTask, description: "Parallel children; results in order." })),
+	tasks: Type.Optional(Type.Unsafe({ type: "array", minItems: 1, items: { ...StructuredTask, properties: { ...StructuredTask.properties, label: ModelTopLevelProperties.label } }, description: "Parallel children; results in order." })),
 	// Flattened step: {agent, task?, as?} or {parallel}; no object-shape union for provider converters.
 	chain: Type.Optional(Type.Unsafe({
 		type: "array",

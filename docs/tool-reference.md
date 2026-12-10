@@ -12,11 +12,11 @@ Rules that hold for every tool:
 
 ## The nine tools
 
-Every session declares these, plus `contact_supervisor`. The descriptions are what the model reads.
+Every session declares these, plus `contact_supervisor`. The table summarizes what each tool does.
 
 | Tool | Description |
 |------|-------------|
-| [`subagent`](#subagent) | Start child agents: one with agent and task, several in parallel with tasks. A background run wakes you when it finishes. |
+| [`subagent`](#subagent) | Start one child with `agent` and `task`, or several in one `tasks` array. In a batch, omit top-level `agent` and `task`. Background completion wakes the session. |
 | [`subagent_agents`](#subagent_agents) | List the agents you can launch, or describe one. Schedules, missions, worktree cleanup, agent files, lanes, watchdog, panes, spawn budgets, child commands and dismissing runs have tools of their own: find them with tool_search if not listed. |
 | [`subagent_status`](#subagent_status) | Show runs and child questions, or one run by id or prefix. |
 | [`subagent_steer`](#subagent_steer) | Redirect a running run; a finished run takes subagent_resume. |
@@ -44,7 +44,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: { 
 |-------|------|---------|--------------|
 | `agent` | string | - | Agent name: scout reads, worker edits, reviewer reviews; `subagent_agents` lists all. Goes with `task`; excludes `tasks`. |
 | `task` | string | agent default | The child starts cold: goal, paths, what to return. |
-| `tasks` | array of `{ agent, task, cwd?, model? }`, at least 1 | - | Children that run in parallel; their results come back in order. Excludes `agent` and `task`. With `workflow-scripts` disabled, see [Chain and tasks without workflow scripts](configuration.md#chain-and-tasks-without-workflow-scripts). |
+| `tasks` | array of `{ agent, task, cwd?, model?, label? }`, at least 1 | - | Children that run in parallel; their results come back in order. Use `label` inside each item to name that child. Excludes top-level `agent` and `task`. With `workflow-scripts` disabled, see [Chain and tasks without workflow scripts](configuration.md#chain-and-tasks-without-workflow-scripts). |
 | `cwd` | string | session cwd | The child's working directory. With `options.machine`, the directory on that machine. |
 | `model` | string | agent default | An exact `provider/id`; bare ids resolve only if unique, and agent names are not model ids. An unknown or ambiguous model fails with up to 5 closest registry ids to copy; `/subagents-models` lists them all. A suffix such as `provider/id:high` (`off/minimal/low/medium/high/xhigh/max`) overrides the agent's thinking level. On the `claude-code` and `claude-code-writer` adapters the model is Claude Code's own alias or id, and the same suffix becomes its `--effort`, bounded by `subagents.maxThinking` and by an enforced `subagents.modelScope`. |
 | `context` | `fresh \| fork` | config or agent default, else `fresh` | `fork`: the child gets this chat. An explicit value wins. When omitted, [`defaultSubagentContext`](configuration.md#defaultsubagentcontext) wins over the agent's `defaultContext`, and an implicit fork falls back to fresh when the parent has no persisted session and leaf yet. An explicit fork never falls back. The packaged `worker` defaults to `fresh`; `oracle` and `advisor` default to `fork`. See [Fork context details](#fork-context-details). |
