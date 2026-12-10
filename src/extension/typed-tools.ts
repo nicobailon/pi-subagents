@@ -29,6 +29,8 @@ export interface Front {
 	/** Changes what requests declare while this tool is active; see Pi's `ToolDefinition.prepareLoadout`. */
 	prepareLoadout?: ToolDefinition<TSchema, Details>["prepareLoadout"];
 	structured?(result: AgentToolResult<Details>): Record<string, unknown>;
+	/** Lines an error reply ends with, such as what to do when a launch could not start. */
+	errorFacts?(result: AgentToolResult<Details>): string[];
 }
 
 type Run = (id: string, request: SubagentParamsLike, nested: boolean, signal: AbortSignal | undefined, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext) => Promise<AgentToolResult<Details>>;
@@ -164,7 +166,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 				let result = ids
 					? await runList(ids, request, { nested, signal, ctx, authorityPolicy: deps.authorityPolicy }, runOne)
 					: await runOne(request);
-				const facts = result.isError ? [] : await deps.facts?.(front.name, request, result, ctx) ?? [];
+				const facts = result.isError ? front.errorFacts?.(result) ?? [] : await deps.facts?.(front.name, request, result, ctx) ?? [];
 				if (facts.length) result = { ...result, content: [...result.content, ...facts.map((text) => ({ type: "text" as const, text }))] };
 				if (front.structured && !result.isError) result = { ...result, structuredContent: front.structured(result) as AgentToolResult<Details>["structuredContent"] };
 				return finalizeToolResult(result);
