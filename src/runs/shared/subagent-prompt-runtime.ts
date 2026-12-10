@@ -25,7 +25,7 @@ import { inheritedNestedRouteOf } from "./nested-events.ts";
 import { createWaitExecute } from "../background/wait-tool.ts";
 import { drainOutstandingWork } from "../background/auto-drain.ts";
 import { MODEL_ONLY_TOOL } from "../../shared/extension-context.ts";
-import { waitFront } from "../../extension/core-tools.ts";
+import { SCRIPT_ONLY_HINT_END, scriptOnlyTools, waitFront } from "../../extension/core-tools.ts";
 import { registerFronts } from "../../extension/typed-tools.ts";
 import type { SubagentParamsLike } from "../foreground/subagent-executor.ts";
 import {
@@ -325,6 +325,16 @@ const PROMPT_CACHE_KEY_APIS = new Set([
 ]);
 
 const isSystemMessage = <T extends { role: string }>(message: T): message is T & SystemMessage => message.role === "system";
+
+/** A system message without the `hidden` tools' declarations, as Pi sends it while a loadout hides them. */
+function withoutDeclarations<T extends { role: string }>(message: T, hidden: ReadonlySet<string>): T {
+	if (!isSystemMessage(message) || (!message.toolsAdded && !message.toolsRemoved)) return message;
+	const { toolsAdded, toolsRemoved, ...rest } = message;
+	const added = toolsAdded?.filter((tool) => !hidden.has(tool.name)) ?? [];
+	const removed = toolsRemoved?.filter((tool) => !hidden.has(tool.name)) ?? [];
+	return { ...rest, ...(added.length > 0 ? { toolsAdded: added } : {}), ...(removed.length > 0 ? { toolsRemoved: removed } : {}) } as unknown as T;
+}
+
 const writtenBefore = (message: { timestamp?: unknown }, forkedAt: number) => typeof message.timestamp === "number" && message.timestamp < forkedAt;
 const promptText = (message: SystemMessage | undefined) => typeof message?.content === "string" ? message.content : (message?.content ?? []).map((block) => block.text).join("");
 
@@ -414,9 +424,18 @@ function prependText<T>(message: T, text: string): T {
  * Only what a request sends changes; the session keeps Pi's own record. Once a compaction in the
  * child left no inherited message, there is no parent prefix to match: the child's own prompt is
  * sent, with the boundary added as a section.
+ *
+ * A parent that left the `scriptOnlyTools` declarations out of its requests (its `subagent_wait`
+ * declaration then ends with `SCRIPT_ONLY_HINT_END`; Pi drops them from every system message) sent
+ * them without those, so the fork drops them from the inherited system messages too.
  */
-export function projectForkRequest<T extends { role: string }>(messages: T[], inherited: readonly T[], forkedAt: number, options: { boundary?: string } = {}): T[] {
+export function projectForkRequest<T extends { role: string }>(sent: T[], parentSystem: readonly T[], forkedAt: number, options: { boundary?: string } = {}): T[] {
 	const own = (message: T) => !writtenBefore(message as { timestamp?: unknown }, forkedAt);
+	const parentDeclared = getCurrentTools(parentSystem);
+	const parentHid = parentDeclared.some((tool) => tool.name === "subagent_wait" && tool.description.endsWith(SCRIPT_ONLY_HINT_END));
+	const hidden = new Set(parentHid ? scriptOnlyTools(parentDeclared.map((tool) => tool.name)) : []);
+	const inherited = hidden.size > 0 ? parentSystem.map((message) => withoutDeclarations(message, hidden)) : parentSystem;
+	const messages = hidden.size > 0 ? sent.map((message) => own(message) ? message : withoutDeclarations(message, hidden)) : sent;
 	if (inherited.length === 0 || !messages.some((message) => !isSystemMessage(message) && !own(message))) {
 		if (!options.boundary) return messages;
 		const at = messages.findIndex((message) => !isSystemMessage(message));

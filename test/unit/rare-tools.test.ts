@@ -6,6 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, type Message } from "@earendil-works/pi-ai";
 import { createCodemodeExtension, createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession, type ExtensionAPI, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import registerSubagentExtension from "../../src/extension/index.ts";
+import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { rareFronts } from "../../src/extension/rare-tools.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
@@ -42,13 +43,17 @@ function writeConfig(config: Record<string, unknown>): void {
 
 type Step = [string, Record<string, unknown>] | string;
 
-/** Runs one prompt in a Pi session that loads pi-subagents; returns every request's messages, the tool results and the registered tools. */
-async function runSession(options: { steps: Step[]; sessionManager?: SessionManager; extensions?: ExtensionFactory[]; config?: Record<string, unknown> }) {
+/**
+ * Runs prompts (default one) in a Pi session that loads pi-subagents, with `/reload` before each later one when
+ * `reload` is set; returns every request's messages, the tool results and the registered tools.
+ */
+async function runSession(options: { steps: Step[]; sessionManager?: SessionManager; extensions?: ExtensionFactory[]; config?: Record<string, unknown>; tools?: string[]; prompts?: number; reload?: boolean }) {
 	writeConfig(options.config ?? {});
 	const faux = fauxProvider({ provider: "rare-tools", models: [{ id: "local" }], tokensPerSecond: 100_000 });
 	const requests: Message[][] = [];
 	const steps = [...options.steps];
-	faux.setResponses(Array.from({ length: steps.length + 1 }, () => (context) => {
+	const prompts = options.prompts ?? 1;
+	faux.setResponses(Array.from({ length: steps.length + prompts }, () => (context) => {
 		requests.push(context.messages);
 		const next = steps.shift() ?? "done";
 		return typeof next === "string" ? fauxAssistantMessage(next) : fauxAssistantMessage([fauxToolCall(next[0], next[1])], { stopReason: "toolUse" });
@@ -63,11 +68,14 @@ async function runSession(options: { steps: Step[]; sessionManager?: SessionMana
 	await resourceLoader.reload();
 	const modelRuntime = await ModelRuntime.create({ authPath: path.join(agentDir, "auth.json"), modelsPath: path.join(agentDir, "models.json"), allowModelNetwork: false });
 	const sessionManager = options.sessionManager ?? SessionManager.inMemory(cwd);
-	const { session } = await createAgentSession({ cwd, agentDir, settingsManager, resourceLoader, modelRuntime, model: faux.getModel("local"), sessionManager, noTools: "builtin" });
+	const { session } = await createAgentSession({ cwd, agentDir, settingsManager, resourceLoader, modelRuntime, model: faux.getModel("local"), sessionManager, noTools: "builtin", ...(options.tools ? { tools: options.tools } : {}) });
 	try {
 		await session.bindExtensions({});
 		const registered = api!.getAllTools().map((tool) => tool.name);
-		await session.prompt("Go.");
+		for (let prompt = 0; prompt < prompts; prompt++) {
+			if (prompt > 0 && options.reload) await session.reload();
+			await session.prompt("Go.");
+		}
 		const results = (session.messages as Array<{ role: string; toolName?: string; isError?: boolean; content?: Array<{ text?: string }>; details?: { schedules?: { records?: Array<Record<string, unknown>> } } }>)
 			.filter((message) => message.role === "toolResult")
 			.map((message) => ({ tool: message.toolName, isError: message.isError === true, text: (message.content ?? []).map((part) => part.text ?? "").join("\n"), schedules: message.details?.schedules?.records }));
@@ -235,5 +243,124 @@ return refusal + "\\n" + await tools.subagent_schedule({ op: "list" });` }]],
 		});
 		assert.match(results[0]!.text, /subagent_schedule create cannot run from a codemode script: authorityPolicy\.scheduleCreate is "confirm"/);
 		assert.doesNotMatch(results[0]!.text, /refused-nightly/, "no schedule was stored");
+	});
+});
+
+describe("a session with codemode active", () => {
+	const MANAGEMENT = ["subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_reply", "subagent_workflow"];
+	const script = `return [await tools.subagent_agents({}), await tools.subagent_status({}), await tools.subagent_schedule({ op: "list" })].join("\\n---\\n");`;
+	const waitDescription = (messages: Message[]) => getCurrentTools(messages).find((tool) => tool.name === "subagent_wait")!.description;
+	const HINT = /Scripts call subagent_status\(\{id\}\), subagent_stop\(\{ids\}\)/;
+
+	it("declares subagent and subagent_wait of the nine, a script calls the others, and a rare tool a search loads is declared for direct calls", { timeout: 60_000 }, async () => {
+		const { requests, results } = await runSession({
+			tools: ["+codemode"],
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false })],
+			steps: [["codemode", { code: script }], ["tool_search", { query: "refine an agent" }]],
+		});
+		const first = declared(requests[0]!);
+		assert.ok(first.includes("codemode") && first.includes("subagent") && first.includes("subagent_wait") && first.includes("tool_search"), first.join(", "));
+		for (const name of [...MANAGEMENT, ...rareFronts(undefined).map((front) => front.name)]) assert.ok(!first.includes(name), `${name} is not declared: ${first.join(", ")}`);
+		assert.match(waitDescription(requests[0]!), HINT, "subagent_wait says how scripts reach the others");
+		assert.equal(results[0]?.isError, false, results[0]?.text);
+		assert.match(results[0]!.text, /---[\s\S]*---/);
+		const afterSearch = declared(requests[2]!);
+		assert.ok(afterSearch.includes("subagent_refine"), `scripts refuse subagent_refine, so the model calls it: ${afterSearch.join(", ")}`);
+		assert.ok(declaresNone(afterSearch), afterSearch.join(", "));
+	});
+
+	it("declares the rare tools from the start when Pi has no tool_search, as without codemode", { timeout: 60_000 }, async () => {
+		const { requests } = await runSession({ tools: ["+codemode"], extensions: [createCodemodeExtension({ models: false })], steps: [] });
+		const first = declared(requests[0]!);
+		assert.ok(declaresNone(first) && first.includes("subagent_wait"), first.join(", "));
+		for (const front of rareFronts(undefined)) assert.ok(first.includes(front.name), `${front.name} is declared: ${first.join(", ")}`);
+	});
+
+	const toggle: ExtensionFactory = (pi) => pi.registerTool({
+		name: "toggle_codemode", label: "Toggle", description: "Turns codemode on or off.", parameters: Type.Object({}),
+		async execute() {
+			const active = pi.getActiveTools();
+			pi.setActiveTools(active.includes("codemode") ? active.filter((name) => name !== "codemode") : [...active, "codemode"]);
+			return { content: [{ type: "text", text: "ok" }], details: undefined };
+		},
+	});
+	const declaresAll = (tools: string[]) => MANAGEMENT.every((name) => tools.includes(name));
+	const declaresNone = (tools: string[]) => MANAGEMENT.every((name) => !tools.includes(name));
+
+	it("keeps all nine declared when codemode turns on after the session's first request", { timeout: 60_000 }, async () => {
+		const { requests } = await runSession({
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false }), toggle],
+			steps: [["toggle_codemode", {}]],
+		});
+		const [off, on] = requests.map(declared);
+		assert.ok(declaresAll(off!) && !off!.includes("codemode"), off!.join(", "));
+		assert.ok(declaresAll(on!) && on!.includes("codemode"), on!.join(", "));
+		assert.doesNotMatch(waitDescription(requests[1]!), HINT);
+	});
+
+	it("keeps the nine declared after /reload when codemode turned on after the session's first request", { timeout: 60_000 }, async () => {
+		const { requests } = await runSession({
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false }), toggle],
+			steps: [["toggle_codemode", {}]],
+			prompts: 2,
+			reload: true,
+		});
+		const [beforeReload, afterReload] = requests.slice(-2).map(declared);
+		assert.ok(declaresAll(beforeReload!) && beforeReload!.includes("codemode"), beforeReload!.join(", "));
+		assert.deepEqual(afterReload, beforeReload, "the request after /reload declares what the one before it did");
+	});
+
+	it("keeps the nine declared after a resume when codemode turned on after the session's first request", { timeout: 60_000 }, async () => {
+		const dir = path.join(root, "resumed-sessions");
+		const first = await runSession({
+			sessionManager: SessionManager.create(cwd, dir),
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false }), toggle],
+			steps: [["toggle_codemode", {}]],
+		});
+		const beforeResume = declared(first.requests.at(-1)!);
+		// Codemode is active again when the session resumes, as Pi's MCP support or --tools would make it.
+		const resumed = await runSession({
+			sessionManager: SessionManager.open(first.sessionManager.getSessionFile()!, dir),
+			tools: ["+codemode"],
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false }), toggle],
+			steps: [],
+		});
+		const afterResume = declared(resumed.requests[0]!);
+		assert.ok(declaresAll(beforeResume) && beforeResume.includes("codemode"), beforeResume.join(", "));
+		assert.ok(declaresAll(afterResume) && afterResume.includes("codemode"), afterResume.join(", "));
+		assert.doesNotMatch(waitDescription(resumed.requests[0]!), HINT);
+	});
+
+	it("declares the other seven while codemode is off, after it was on at the session's first request", { timeout: 60_000 }, async () => {
+		const { requests } = await runSession({
+			tools: ["+codemode"],
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false }), toggle],
+			steps: [["toggle_codemode", {}], ["toggle_codemode", {}]],
+		});
+		const [on, off, onAgain] = requests.map(declared);
+		assert.ok(declaresNone(on!), on!.join(", "));
+		assert.ok(declaresAll(off!) && !off!.includes("codemode"), off!.join(", "));
+		assert.doesNotMatch(waitDescription(requests[1]!), HINT);
+		assert.ok(declaresNone(onAgain!) && onAgain!.includes("codemode"), onAgain!.join(", "));
+	});
+
+	it("leaves subagent_workflow out of the hint when workflow scripts are disabled", { timeout: 60_000 }, async () => {
+		const { requests } = await runSession({
+			config: { disabledFeatures: ["workflow-scripts"] },
+			tools: ["+codemode"],
+			extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false })],
+			steps: [],
+		});
+		const hint = waitDescription(requests[0]!);
+		assert.match(hint, HINT);
+		assert.doesNotMatch(hint, /subagent_workflow/);
+		assert.match(hint, /searchTools finds one by task \("schedule"\)\.$/);
+	});
+
+	it("declares the nine and turns tool_search on when codemode is off, with subagent_wait's own description", { timeout: 60_000 }, async () => {
+		const { requests } = await runSession({ extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false })], steps: [] });
+		const first = declared(requests[0]!);
+		assert.ok(declaresAll(first) && first.includes("subagent_wait") && first.includes("tool_search") && !first.includes("codemode"), first.join(", "));
+		assert.equal(waitDescription(requests[0]!), "Block until runs finish; only when this turn needs the result.");
 	});
 });

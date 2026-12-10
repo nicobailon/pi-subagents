@@ -10,7 +10,7 @@
 
 ## What's new in 0.91
 
-https://github.com/user-attachments/assets/859acad5-2fc0-4d10-b915-77c184de5c12
+https://github.com/user-attachments/assets/164a2b67-cd88-4efe-8ffa-e6f6086b3524
 
 Your agent gets nine small tools in place of 0.90's one large tool and its skill. `subagent` starts children, and `subagent_agents`, `subagent_status`, `subagent_steer`, `subagent_resume`, `subagent_stop`, `subagent_wait`, `subagent_reply` and `subagent_workflow` manage them. Every field is declared, so the tools work the same on every model. Schedules, missions, agent files and the other rarely used features are tools that Pi's tool search loads only when your agent needs them. Once your agent delegates, it uses less than a third of the context 0.90 did (about 2,300 tokens for the nine tools and `contact_supervisor`), with every feature kept. In an interactive session, background runs without a `timeoutMs` no longer stop at 30 minutes; your agent gets a check-in instead. If your AGENTS.md, prompts or permission rules name the `subagent` tool or load the `pi-subagents` skill, see the [changelog](CHANGELOG.md) for what to change, and for everything else.
 
@@ -50,7 +50,7 @@ Pi is the parent session. A subagent is a focused child Pi session with its own 
 
 When you ask for a subagent, Pi starts the child, gives it the task, and brings the result back. Foreground children run as sessions inside the parent Pi process and stream in the conversation. Background children run as sessions inside a detached runner process that keeps working and can be checked later.
 
-Every session declares nine small tools, plus `contact_supervisor`, and they never change during the session:
+Every session without Pi's codemode declares nine small tools, plus `contact_supervisor`, and they never change during the session:
 
 | Tool | What it does |
 |------|--------------|
@@ -65,6 +65,8 @@ Every session declares nine small tools, plus `contact_supervisor`, and they nev
 | `subagent_workflow` | Runs a workflow script: steps in order, in parallel, or both. |
 
 Together they take about 2,300 tokens per request (measured on Claude). In a test with no skills or project instructions, fresh agents asked to use subagents launched the right agents in all 12 sessions, and none of their calls to these tools failed ([how it was measured](docs/tool-reference.md#cold-start)). When to delegate is up to you and your project instructions; the tools only say what they do.
+
+With Pi's codemode on at a session's first request, the session declares only `subagent` and `subagent_wait`, about 1,050 tokens per request, and your agent calls the other seven from codemode scripts; see [Configuration](docs/configuration.md#the-subagent-tools).
 
 Schedules, missions, worktree cleanup, agent files and the other rarely used features are tools of their own that are not declared up front. Your agent finds them with Pi's tool search, by what it wants to do, such as "schedule". pi-subagents adds Pi's tool search to the session for this, which adds about 267 tokens per request, and a search loads up to eight of these tools at once: about 2,800 tokens once per session on Claude, read from the prompt cache afterwards. Pi includes tool search unless it is started with `--no-extensions` or its settings remove it; then these tools are declared from the start and take about 4,100 tokens per request; see [Configuration](docs/configuration.md#the-subagent-tools).
 
