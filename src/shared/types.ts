@@ -2056,6 +2056,8 @@ export interface AsyncStatus {
 		label?: string;
 		workflowKey?: string;
 		lane?: WorkflowLaneMetadata;
+		/** A workflow child's explicit cwd, recorded at launch so an indexed revive starts there instead of the workflow cwd. */
+		cwd?: string;
 		/** Worktree path copied at setup; the handoff stays authoritative for the cwd. */
 		worktreePath?: string;
 		/** Display-only branch copied at launch; handoff remains authoritative. */
