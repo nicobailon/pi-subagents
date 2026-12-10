@@ -296,7 +296,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	const summaryInlineToolDisplay = config.inlineToolDisplay === "summary";
 	const tempArtifactsDir = getArtifactsDir(null);
 	const artifactCleanupDays = config.artifactConfig?.cleanupDays ?? DEFAULT_ARTIFACT_CONFIG.cleanupDays;
-	cleanupAllArtifactDirs(artifactCleanupDays);
+	cleanupAllArtifactDirs(artifactCleanupDays, config.defaultSessionDir ? path.resolve(expandTilde(config.defaultSessionDir)) : undefined);
 	let resultIndexCleanupTimer: ReturnType<typeof setTimeout> | undefined;
 
 	const state: SubagentState = {
@@ -756,7 +756,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		const sessionFile = ctx.sessionManager.getSessionFile();
 		if (sessionFile && (request.context === "fork" || result.details.context === "fork" || result.details.context === "mixed")) {
 			try {
-				const folder = path.join(path.dirname(sessionFile), path.basename(sessionFile, ".jsonl"), "forks");
+				const folder = result.details.forkSessionsDir ?? path.join(path.dirname(sessionFile), path.basename(sessionFile, ".jsonl"), "forks");
 				let freeBytes: number | undefined;
 				try {
 					const disk = fs.statfsSync(fs.existsSync(folder) ? folder : path.dirname(sessionFile));

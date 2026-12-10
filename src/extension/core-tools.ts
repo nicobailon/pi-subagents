@@ -18,8 +18,9 @@ const index = Type.Optional(Type.Integer({ minimum: 0 }));
 const timeoutMs = Type.Optional(Type.Integer({ minimum: 1 }));
 const object = (description?: string) => Type.Optional(Type.Unsafe<Record<string, unknown>>({ type: "object", ...(description ? { description } : {}) }));
 const strict = (properties: Record<string, TSchema>) => Type.Object(properties, { additionalProperties: false });
+const childLabel = Type.Optional(Type.String({ minLength: 1, maxLength: 80 }));
 
-const TASK = strict({ agent: Type.String(), task: Type.String(), cwd: str(), model: str("Omit: the top-level model, else the agent's, else this session's; a CLI agent without one uses its CLI's default") });
+const TASK = strict({ agent: Type.String(), task: Type.String(), cwd: str(), model: str("Omit: the top-level model, else the agent's, else this session's; a CLI agent without one uses its CLI's default"), label: childLabel });
 
 const LAUNCH = strict({
 	agent: str("Agent name: scout reads, worker edits, reviewer reviews; subagent_agents lists all"),
@@ -30,7 +31,7 @@ const LAUNCH = strict({
 	context: Type.Optional(Type.String({ enum: ["fresh", "fork"], description: "fork: the child gets this chat" })),
 	worktree: bool("Own git worktree from a clean checkout; one writer per folder"),
 	output: Type.Optional(Type.Union([Type.String(), Type.Boolean()], { description: "Report file; false: none" })),
-	label: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
+	label: childLabel,
 	timeoutMs,
 	async: bool("Omit: runs in the background. false: waits for the result here (not from codemode scripts)"),
 	options: object("Rare launch fields: docs/tool-reference.md"),
@@ -141,6 +142,14 @@ export function waitFront(): Front {
 	return WAIT;
 }
 
+function rejectMixedBatch(agent: unknown, task: unknown): void {
+	const hasAgent = agent !== undefined && agent !== null;
+	const hasTask = task !== undefined && task !== null;
+	if (!hasAgent && !hasTask) return;
+	const fields = hasAgent && hasTask ? "agent and task" : hasAgent ? "agent" : "task";
+	throw new Error(`subagent: omit top-level ${fields} when passing tasks. Set agent and task inside each tasks entry.`);
+}
+
 function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 	return {
 		name: "subagent",
@@ -156,9 +165,12 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 			const action = params.action ?? packed;
 			if (action !== undefined) throw new Error(`${ACTION_REFUSAL}${options.rareTools ? RARE_TOOLS_HINT : ""}`);
 			if (params.workflow !== undefined || params.args !== undefined) throw new Error(scripts ? WORKFLOW_REFUSAL : STRUCTURED_REFUSAL);
+			if (typeof params.tasks === "string") throw new Error("subagent: pass tasks as a JSON array of objects, not a string.");
+			if (Array.isArray(params.tasks)) rejectMixedBatch(params.agent, params.task);
 		},
 		call: ({ tasks, agent, task, options: rawOptions, output, ...rest }) => {
-			if (tasks !== undefined && (agent !== undefined || task !== undefined)) throw new Error("subagent: pass agent and task, or tasks, not both.");
+			// A tool_call hook can still change the validated input.
+			if (tasks !== undefined) rejectMixedBatch(agent, task);
 			const { chain, ...launchOptions } = checkOptions("subagent", rawOptions, [...LAUNCH_OPTION_KEYS, ...TASKS_OPTION_KEYS, ...(scripts ? [] : ["chain"])]) ?? {};
 			// Pi's validation leaves "false" a string here, since output also takes a path.
 			const flat = { ...rest, output: output === "false" ? false : output, ...(chain !== undefined ? { chain } : {}), ...(Object.keys(launchOptions).length ? { options: launchOptions } : {}) };
