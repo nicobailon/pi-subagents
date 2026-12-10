@@ -15,6 +15,7 @@ import type { ResolvedToolBudget, SubagentState } from "../../shared/types.ts";
 import { INTERCOM_SESSION_IDENTITY_EVENT } from "../../shared/types.ts";
 import { resolveCurrentSessionId } from "../../shared/session-identity.ts";
 import { getAgentDir } from "../../shared/utils.ts";
+import { isSubagentToolName } from "../../shared/subagent-tool-names.ts";
 import { registerChildWatchdog } from "../../watchdog/register-child.ts";
 import type { ChildWatchdogConfig } from "../../watchdog/child-status.ts";
 import { requestWatchdogPermission, type WatchdogPermissionRequest, type WatchdogPermissionResult } from "../../watchdog/permission-arbiter.ts";
@@ -24,8 +25,9 @@ import { inheritedNestedRouteOf } from "./nested-events.ts";
 import { createWaitExecute } from "../background/wait-tool.ts";
 import { drainOutstandingWork } from "../background/auto-drain.ts";
 import { MODEL_ONLY_TOOL } from "../../shared/extension-context.ts";
-import { buildGuide, createGuidedSubagentTool } from "../../extension/guided-tool.ts";
-import { flattenSubagentToolOptions } from "../../extension/subagent-options.ts";
+import { SCRIPT_ONLY_HINT_END, scriptOnlyTools, waitFront } from "../../extension/core-tools.ts";
+import { registerFronts } from "../../extension/typed-tools.ts";
+import type { SubagentParamsLike } from "../foreground/subagent-executor.ts";
 import {
 	childSupervisorMetadata,
 	evaluateChildToolDiagnostic,
@@ -299,12 +301,12 @@ function isParentOnlySubagentMessage(message: unknown): boolean {
 
 function isSubagentToolResultMessage(message: unknown): boolean {
 	const m = message as { role?: string; toolName?: string };
-	return m?.role === "toolResult" && m.toolName === "subagent";
+	return m?.role === "toolResult" && isSubagentToolName(m.toolName);
 }
 
 function isSubagentToolCallBlock(block: unknown): boolean {
 	const b = block as { type?: string; name?: string };
-	return b?.type === "toolCall" && b.name === "subagent";
+	return b?.type === "toolCall" && isSubagentToolName(b.name);
 }
 
 const PORTABLE_TOOL_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
@@ -323,6 +325,16 @@ const PROMPT_CACHE_KEY_APIS = new Set([
 ]);
 
 const isSystemMessage = <T extends { role: string }>(message: T): message is T & SystemMessage => message.role === "system";
+
+/** A system message without the `hidden` tools' declarations, as Pi sends it while a loadout hides them. */
+function withoutDeclarations<T extends { role: string }>(message: T, hidden: ReadonlySet<string>): T {
+	if (!isSystemMessage(message) || (!message.toolsAdded && !message.toolsRemoved)) return message;
+	const { toolsAdded, toolsRemoved, ...rest } = message;
+	const added = toolsAdded?.filter((tool) => !hidden.has(tool.name)) ?? [];
+	const removed = toolsRemoved?.filter((tool) => !hidden.has(tool.name)) ?? [];
+	return { ...rest, ...(added.length > 0 ? { toolsAdded: added } : {}), ...(removed.length > 0 ? { toolsRemoved: removed } : {}) } as unknown as T;
+}
+
 const writtenBefore = (message: { timestamp?: unknown }, forkedAt: number) => typeof message.timestamp === "number" && message.timestamp < forkedAt;
 const promptText = (message: SystemMessage | undefined) => typeof message?.content === "string" ? message.content : (message?.content ?? []).map((block) => block.text).join("");
 
@@ -412,9 +424,18 @@ function prependText<T>(message: T, text: string): T {
  * Only what a request sends changes; the session keeps Pi's own record. Once a compaction in the
  * child left no inherited message, there is no parent prefix to match: the child's own prompt is
  * sent, with the boundary added as a section.
+ *
+ * A parent that left the `scriptOnlyTools` declarations out of its requests (its `subagent_wait`
+ * declaration then ends with `SCRIPT_ONLY_HINT_END`; Pi drops them from every system message) sent
+ * them without those, so the fork drops them from the inherited system messages too.
  */
-export function projectForkRequest<T extends { role: string }>(messages: T[], inherited: readonly T[], forkedAt: number, options: { boundary?: string } = {}): T[] {
+export function projectForkRequest<T extends { role: string }>(sent: T[], parentSystem: readonly T[], forkedAt: number, options: { boundary?: string } = {}): T[] {
 	const own = (message: T) => !writtenBefore(message as { timestamp?: unknown }, forkedAt);
+	const parentDeclared = getCurrentTools(parentSystem);
+	const parentHid = parentDeclared.some((tool) => tool.name === "subagent_wait" && tool.description.endsWith(SCRIPT_ONLY_HINT_END));
+	const hidden = new Set(parentHid ? scriptOnlyTools(parentDeclared.map((tool) => tool.name)) : []);
+	const inherited = hidden.size > 0 ? parentSystem.map((message) => withoutDeclarations(message, hidden)) : parentSystem;
+	const messages = hidden.size > 0 ? sent.map((message) => own(message) ? message : withoutDeclarations(message, hidden)) : sent;
 	if (inherited.length === 0 || !messages.some((message) => !isSystemMessage(message) && !own(message))) {
 		if (!options.boundary) return messages;
 		const at = messages.findIndex((message) => !isSystemMessage(message));
@@ -712,16 +733,10 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 	const nestedRootRunId = inheritedNestedRouteOf(config)?.rootRunId;
 	if (!config.fanoutChild && typeof pi.registerTool === "function") {
 		const wait = createWaitExecute(pi, waitState, undefined, { nestedRootRunId });
-		pi.registerTool(createGuidedSubagentTool(pi, {
-			guide: async () => buildGuide([], { canLaunch: false }),
-			canLaunch: false,
-			flatten: (params) => flattenSubagentToolOptions(params),
-			run: async (id, request, _nested, signal, onUpdate, ctx) => {
-				if (request.action === "wait") return wait(id, { id: request.id, all: request.all, nonBlocking: request.nonBlocking, timeoutMs: request.timeoutMs, stopOnAttention: request.stopOnAttention }, signal, onUpdate, ctx);
-				if (request.action === "status") return { content: [{ type: "text", text: "This child launched no runs; it cannot launch any." }], details: { mode: "management", results: [] } };
-				return { content: [{ type: "text", text: `This child cannot launch or manage runs; it can only wait for its own background work with subagent({action:"wait"}).` }], isError: true, details: { mode: "management", results: [] } };
-			},
-		}).tool);
+		registerFronts(pi, [waitFront()], {
+			flatten: (params) => params as SubagentParamsLike,
+			run: (id, request, _nested, signal, onUpdate, ctx) => wait(id, { id: request.id, all: request.all, nonBlocking: request.nonBlocking, timeoutMs: request.timeoutMs, stopOnAttention: request.stopOnAttention }, signal, onUpdate, ctx),
+		});
 	}
 	const supervisorMetadata = childSupervisorMetadata(config);
 	let nativeSupervisorClientRegistered = false;

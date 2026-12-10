@@ -1,5 +1,6 @@
 import { normalizeWorktreeBaseRef } from "../runs/shared/worktree.ts";
 import { REQUIRE_LAUNCHER_SCOPE_ERROR } from "../runs/shared/runner-launcher.ts";
+import { toolCall } from "../shared/tool-call.ts";
 
 export interface PublicSubagentExecutionParams {
 	action?: unknown;
@@ -56,9 +57,9 @@ export type PublicSubagentExecutionNormalization<T> =
 	| { ok: true; params: T }
 	| { ok: false; error: string; mode: PublicSubagentExecutionMode };
 
-const RAW_SCRIPT_FORMS = "workflow: true or a workflow script path";
-const REMOVED_WORKFLOW_SCRIPT = "workflowScript was removed; write the script in one ```js workflow block in this reply and call subagent({ workflow: true }), or pass a script file as workflow: \"./path/to/script.js\".";
-const REMOVED_WORKFLOW_SCRIPT_PATH = "workflowScriptPath was removed; pass the script file as workflow: \"./path/to/script.js\" (a workflow value containing '/' is a path).";
+// Typed tools pass a script as script or file, RPC callers as workflow; both read this text.
+const RAW_SCRIPT_FORMS = "a workflow script (script, file, or the reply's ```js workflow block)";
+const REMOVED_WORKFLOW_SCRIPT_PATH = `workflowScriptPath was removed; pass the script file as ${toolCall("subagent_workflow", { file: "./path/to/script.js" })}.`;
 
 /** A workflow value containing "/" or "\" is a script path; named workflow resource names contain neither. */
 export function isWorkflowScriptPath(workflow: string): boolean {
@@ -67,16 +68,6 @@ export function isWorkflowScriptPath(workflow: string): boolean {
 
 export function isWorkflowScriptText(workflow: string): boolean {
 	return /[\r\n]/.test(workflow.trim());
-}
-
-/**
- * Model tool calls supply script text through workflow: true (the reply block), a script path, or options.script,
- * which flattenSubagentToolOptions lowers to workflowScript, the internal carrier for every other launch path too.
- */
-export function removedModelWorkflowFieldError(params: object): string | undefined {
-	if (Object.hasOwn(params, "workflowScript")) return REMOVED_WORKFLOW_SCRIPT;
-	if (Object.hasOwn(params, "workflowScriptPath")) return REMOVED_WORKFLOW_SCRIPT_PATH;
-	return undefined;
 }
 
 export function validateWorkflowCapacityOverrides(params: PublicSubagentExecutionParams): string | undefined {
@@ -137,7 +128,7 @@ export function normalizePublicSubagentExecution<T extends PublicSubagentExecuti
 		// A named workflow runs as a generated script, so it takes the same concurrency cap (#3320).
 		const namedConcurrencyLimit = hasNamedWorkflow && params.maxSubagentSpawnsPerRun === undefined;
 		if ((params.action !== undefined && !validatesSpawnBudget) || (!hasRawScript && !namedConcurrencyLimit)) {
-			return { ok: false, error: `Workflow capacity overrides are only supported on top-level ${RAW_SCRIPT_FORMS} calls; named workflow calls accept globalConcurrencyLimit only; validate accepts maxSubagentSpawnsPerRun for static budget checks.`, mode: params.action === undefined ? "workflow" : "management" };
+			return { ok: false, error: `Workflow capacity overrides are only supported on a top-level call that runs ${RAW_SCRIPT_FORMS}; named workflow calls accept globalConcurrencyLimit only; validate accepts maxSubagentSpawnsPerRun for static budget checks.`, mode: params.action === undefined ? "workflow" : "management" };
 		}
 	}
 	if (params.preflight !== undefined && !hasWorkflowInput) {
@@ -195,7 +186,7 @@ export function normalizePublicSubagentExecution<T extends PublicSubagentExecuti
 	const hasStructuredWorkflow = options.structuredWorkflows === true && !legacyOrchestrationAction && (params.tasks !== undefined || params.chain !== undefined);
 	const hasLegacyOrchestration = (!hasStructuredWorkflow && (params.tasks !== undefined || params.chain !== undefined)) || params.parallel !== undefined || params.concurrency !== undefined || params.chainDir !== undefined;
 	if (hasLegacyOrchestration) {
-		return { ok: false, error: `Legacy top-level chain and parallel inputs were removed; use a workflow script (${RAW_SCRIPT_FORMS}).`, mode: normalizedAction ? "management" : "workflow" };
+		return { ok: false, error: `Legacy top-level chain and parallel inputs were removed; use ${RAW_SCRIPT_FORMS}.`, mode: normalizedAction ? "management" : "workflow" };
 	}
 	if (hasStructuredWorkflow) {
 		if (params.tasks !== undefined && params.chain !== undefined) {
@@ -220,7 +211,7 @@ export function normalizePublicSubagentExecution<T extends PublicSubagentExecuti
 			return { ok: false, error: "action='single' is not supported. Omit action and pass { agent, task } for one child.", mode: "workflow" };
 		}
 		if (legacyAction === "parallel" || legacyAction === "tasks" || legacyAction === "chain") {
-			return { ok: false, error: `Legacy top-level chain and parallel inputs were removed; use a workflow script (${RAW_SCRIPT_FORMS}).`, mode: "workflow" };
+			return { ok: false, error: `Legacy top-level chain and parallel inputs were removed; use ${RAW_SCRIPT_FORMS}.`, mode: "workflow" };
 		}
 		if (normalizedAction === "validate") {
 			if (params.agent !== undefined || params.task !== undefined || params.step !== undefined) {
@@ -249,7 +240,7 @@ export function normalizePublicSubagentExecution<T extends PublicSubagentExecuti
 		return { ok: true, params: { ...params, action: normalizedAction } };
 	}
 	if (params.step !== undefined) {
-		return { ok: false, error: `step is not a public execution field; use a workflow script (${RAW_SCRIPT_FORMS}) for orchestration.`, mode: "workflow" };
+		return { ok: false, error: `step is not a public execution field; use ${RAW_SCRIPT_FORMS} for orchestration.`, mode: "workflow" };
 	}
 	if (hasWorkflowInput && (params.agent !== undefined || params.task !== undefined)) {
 		return { ok: false, error: "Structured single-child execution cannot be combined with workflow.", mode: "workflow" };

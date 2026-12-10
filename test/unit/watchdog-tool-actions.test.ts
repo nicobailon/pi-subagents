@@ -75,6 +75,7 @@ describe("watchdog tool actions", () => {
 		const recommendation = handleWatchdogToolAction("watchdog.recommend-model", {}, ctx, runtime);
 		assert.equal(recommendation.isError, undefined);
 		assert.match(text(recommendation), /Keep configured watchdog: openai-codex\/gpt-5.5:off/);
+		assert.match(text(recommendation), /Apply temporarily with subagent_watchdog\(\{op:"configure", model:"recommended", scope:"session"\}\)\./);
 		assert.doesNotMatch(text(recommendation), /strong independent watchdog/);
 		const applied = handleWatchdogToolAction("watchdog.configure", { model: "recommended" }, ctx, runtime);
 		assert.equal(applied.isError, undefined);

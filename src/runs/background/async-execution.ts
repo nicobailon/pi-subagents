@@ -95,6 +95,7 @@ import { assertWorkflowLaneKey, normalizeWorkflowLaneMetadata } from "../shared/
 import { recoveryDescriptorPath } from "../shared/run-launch-folder.ts";
 import { assertRequiredChildExtensionsAdmitted, resolveRequiredChildExtensions, writeRetainedRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
 import { waitCall } from "../../shared/wait-call.ts";
+import { toolCall } from "../../shared/tool-call.ts";
 
 const require = nodeModule.createRequire(import.meta.url);
 // Cache failures as well as roots: management must remain loadable, and launches must not retry another SDK.
@@ -430,10 +431,10 @@ export function formatAsyncStartedMessage(headline: string, interactive: boolean
 	const guidance = interactive
 		? [
 			"Detached. Completion wakes you; keep working or end your turn. Do not sleep or poll for it.",
-			"One-shot check: subagent({ action: \"status\", id: \"...\" }).",
+			`One-shot check: ${toolCall("subagent_status", { id: "..." })}.`,
 		]
 		: [
-			`Detached non-interactive run: Pi auto-drains current-session subagent work at agent_end. Do not run sleep timers or polling loops. Use ${waitCall()} only when this turn needs the result, and subagent({ action: "status", id: "..." }) for a one-shot check.`,
+			`Detached non-interactive run: Pi auto-drains current-session subagent work at agent_end. Do not run sleep timers or polling loops. Use ${waitCall()} only when this turn needs the result, and ${toolCall("subagent_status", { id: "..." })} for a one-shot check.`,
 		];
 	return [headline, "", ...guidance].join("\n");
 }
@@ -685,6 +686,8 @@ interface SpawnRunnerResult {
 	error?: string;
 	terminationObserved?: boolean;
 	startupDidNotProceed?: boolean;
+	/** The error is the call's own cwd failing its preflight, not a runner that could not start. */
+	inputRefused?: boolean;
 }
 
 function isStaleExtensionContextError(error: unknown): boolean {
@@ -702,7 +705,7 @@ export function emitProcessTerminalEvent(ctx: AsyncExecutionContext, proof: unkn
 
 function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Omit<AsyncStatus, "pid" | "processTerminal">, initialStatusPath: string, launchParentSessionId: string | undefined, onProcessTerminal?: (proof: unknown) => void, onBeforeProceed?: (runnerProcessInstanceId: string) => void, requestedCwd = cwd): SpawnRunnerResult | Promise<SpawnRunnerResult> {
 	const cwdError = preflightLaunchCwd(requestedCwd, cwd);
-	if (cwdError) return { error: cwdError };
+	if (cwdError) return { error: cwdError, inputRefused: true };
 	if (launchParentSessionId !== undefined && (!launchParentSessionId || launchParentSessionId.trim() !== launchParentSessionId)) {
 		return { error: "Background runner parent session identity is invalid." };
 	}
@@ -1012,6 +1015,11 @@ function formatAsyncStartError(mode: SubagentRunMode, message: string): AsyncExe
 		isError: true,
 		details: { mode, results: [] },
 	};
+}
+
+/** A single launch that passed its checks but whose runner could not be started, unlike a refused call. */
+function formatAsyncLaunchFailure(message: string): AsyncExecutionResult {
+	return { content: [{ type: "text", text: message }], isError: true, details: { mode: "single", results: [], startFailed: true } };
 }
 
 class AsyncStartValidationError extends Error {}
@@ -2001,11 +2009,7 @@ export function executeAsyncSingle(
 		writeRunFanoutBudgetDescriptor(asyncDir, runFanoutBudget);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		return {
-			content: [{ type: "text", text: `Failed to create async run directory '${asyncDir}': ${message}` }],
-			isError: true,
-			details: { mode: "single" as const, results: [] },
-		};
+		return formatAsyncLaunchFailure(`Failed to create async run directory '${asyncDir}': ${message}`);
 	}
 
 	const effectiveOutput = normalizeSingleOutputOverride(params.output, agentConfig.output);
@@ -2239,7 +2243,7 @@ export function executeAsyncSingle(
 		try {
 			writePrivateAtomicJson(recoveryDescriptorPath(path.dirname(asyncDir), id), recoveryDescriptor);
 		} catch (error) {
-			return formatAsyncStartError("single", `Failed to persist async recovery descriptor for '${id}': ${error instanceof Error ? error.message : String(error)}`);
+			return formatAsyncLaunchFailure(`Failed to persist async recovery descriptor for '${id}': ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 	let spawnResultOrPromise: SpawnRunnerResult | Promise<SpawnRunnerResult> = {};
@@ -2397,7 +2401,7 @@ export function executeAsyncSingle(
 	} catch (error) {
 		params.activeAsyncCapacity?.rollback();
 		const message = error instanceof Error ? error.message : String(error);
-		return formatAsyncStartError("single", `Failed to start async run '${id}': ${message}`);
+		return formatAsyncLaunchFailure(`Failed to start async run '${id}': ${message}`);
 	}
 	const finishSpawnResult = (spawnResult: SpawnRunnerResult): AsyncExecutionResult => {
 	if (spawnResult.error) {
@@ -2406,11 +2410,12 @@ export function executeAsyncSingle(
 		}
 		else if (!spawnResult.pid || !spawnResult.runnerProcessInstanceId) params.activeAsyncCapacity?.rollback();
 		else params.activeAsyncCapacity?.markStarted(spawnResult.runnerProcessInstanceId);
-		return formatAsyncStartError("single", `Failed to start async run '${id}': ${spawnResult.error}`);
+		const message = `Failed to start async run '${id}': ${spawnResult.error}`;
+		return spawnResult.inputRefused ? formatAsyncStartError("single", message) : formatAsyncLaunchFailure(message);
 	}
 	if (!spawnResult.pid || !spawnResult.runnerProcessInstanceId) {
 		params.activeAsyncCapacity?.rollback();
-		return formatAsyncStartError("single", `Failed to start async run '${id}': runner identity unavailable`);
+		return formatAsyncLaunchFailure(`Failed to start async run '${id}': runner identity unavailable`);
 	}
 	if (spawnResult.pid) {
 		if (inheritedNestedRoute && nestedAddress) {

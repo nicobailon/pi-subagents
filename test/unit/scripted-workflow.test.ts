@@ -392,7 +392,7 @@ describe("scripted workflow runtime", () => {
 
 		for (const path of ["/tmp/x.json", "./wf.js", "~/flows/review.mjs"]) {
 			const [error] = validateWorkflowScript(` ${path}\n`).errors;
-			assert.ok(error?.message.endsWith(`. The script looks like a file path ('${path}'): options.script takes the script's source text; pass a script file as workflow: "${path}".`), path);
+			assert.ok(error?.message.endsWith(`. The script looks like a file path ('${path}'): script takes the script's source text; pass a script file as subagent_workflow({file:${JSON.stringify(path)}}).`), path);
 			assert.equal(error?.line, 1, path);
 		}
 		assert.match(validateWorkflowScript("/[/.test(args.text);").errors[0]!.message, /^Unterminated regular expression/);

@@ -104,7 +104,7 @@ describe("public subagent execution normalization", () => {
 	it("rejects the removed workflowScriptPath field and names the path form", () => {
 		const result = normalizePublicSubagentExecution({ workflowScriptPath: "workflow.js" });
 		assert.equal(result.ok, false);
-		if (!result.ok) assert.match(result.error, /workflowScriptPath was removed.*workflow: "\.\/path\/to\/script\.js"/);
+		if (!result.ok) assert.match(result.error, /workflowScriptPath was removed.*subagent_workflow\(\{file:"\.\/path\/to\/script\.js"\}\)/);
 	});
 
 	it("rejects named workflow combinations and caller-controlled provenance fields", () => {
@@ -159,7 +159,10 @@ describe("public subagent execution normalization", () => {
 	it("rejects preflight without a workflow input", () => {
 		const result = normalizePublicSubagentExecution({ agent: "worker", preflight: { version: 1, lanes: [] } });
 		assert.equal(result.ok, false);
-		if (!result.ok) assert.match(result.error, /preflight requires workflow: true or a workflow script path/);
+		if (!result.ok) assert.equal(result.error, "preflight requires a workflow script (script, file, or the reply's ```js workflow block).");
+		const named = normalizePublicSubagentExecution({ workflow: "review", args: { task: "x" }, maxSubagentSpawnsPerRun: 3 });
+		assert.equal(named.ok, false);
+		if (!named.ok) assert.match(named.error, /^Workflow capacity overrides are only supported on a top-level call that runs a workflow script \(script, file, or the reply's ```js workflow block\); named workflow calls accept globalConcurrencyLimit only/);
 	});
 
 	it("rejects private run fan-out fields at the public boundary", () => {

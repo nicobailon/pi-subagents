@@ -27,6 +27,7 @@ import { validatePermissionRules, type PermissionRules } from "../runs/shared/pe
 import { parseThinkingLevel, type ThinkingLevel } from "../shared/thinking-ceiling.ts";
 import { THINKING_LEVELS } from "../shared/model-info.ts";
 import { normalizeCapabilityCeilingAllowedAgents } from "../runs/shared/capability-ceiling.ts";
+import { toolCall } from "../shared/tool-call.ts";
 
 export type AgentScope = "user" | "project" | "both";
 
@@ -362,7 +363,7 @@ export function formatAvailableAgentLines(agents: readonly AgentConfig[]): strin
 		const short = description.length > MAX_LISTED_DESCRIPTION_CHARS ? `${description.slice(0, MAX_LISTED_DESCRIPTION_CHARS - 1).trimEnd()}…` : description;
 		return `- ${agent.name} (${agent.source})${short ? ` — ${short}` : ""}`;
 	});
-	if (sorted.length > MAX_LISTED_AGENTS) lines.push(`+${sorted.length - MAX_LISTED_AGENTS} more; {action:"list", options:{search:"<term>"}}`);
+	if (sorted.length > MAX_LISTED_AGENTS) lines.push(`+${sorted.length - MAX_LISTED_AGENTS} more; ${toolCall("subagent_agents", { search: "<term>" })}`);
 	return lines.length ? lines : ["- (none)"];
 }
 
@@ -1120,7 +1121,7 @@ function parseBuiltinOverrideEntry(
 		throw new Error(`Builtin override '${name}' in '${filePath}' uses removed field 'fallbackModels'; configure one model instead.`);
 	}
 	if (Object.hasOwn(input, "advertise")) {
-		throw new Error(`Builtin override '${name}' in '${filePath}' uses removed field 'advertise'; the subagent tool's guide now lists every enabled agent, so remove it.`);
+		throw new Error(`Builtin override '${name}' in '${filePath}' uses removed field 'advertise'; subagent_agents lists every enabled agent, so remove it.`);
 	}
 	if (Object.hasOwn(input, "launcher")) {
 		throw new Error(`Builtin override '${name}' in '${filePath}' sets 'launcher', which settings overrides do not support; set 'launcher' in a user agent file instead.`);

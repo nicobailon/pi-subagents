@@ -333,6 +333,63 @@ describe("a forked child session", () => {
 		assert.equal(result!.content[0]!.text, "Supervisor progress update queued.");
 	});
 
+	it("declares exactly its parent's tools when both have the subagent tools, so a fanout fork reuses the parent's prompt cache", async () => {
+		const { forkFile, parentTools, parentDeclarations } = await forkOfParent("fanout", { tools: ["read", "bash", "ls", "subagent"] });
+
+		const requests = await run({ sessionFile: forkFile, tools: ["read", "subagent"], replies: [fauxAssistantMessage("done")], forkCacheKey: "pi-fork:test" });
+
+		assert.deepEqual(parentTools.filter((name) => name.startsWith("subagent")), ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"]);
+		for (const request of requests) assert.equal(request.declarations, parentDeclarations, "the same tools, order and definitions as the parent");
+	});
+
+	const callFromScript = (code: string) => [fauxAssistantMessage(fauxToolCall("codemode", { code }, { id: "call_codemode_1" }), { stopReason: "toolUse" }), fauxAssistantMessage("done")];
+	const scriptResult = (request: Request) => request.results.find((entry) => (entry as { toolName?: string }).toolName === "codemode") as (Message & { isError?: boolean; content: Array<{ text?: string }> }) | undefined;
+	const MANAGEMENT = ["subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_reply", "subagent_workflow"];
+
+	it("with subagent and codemode in its tools, declares subagent and subagent_wait and calls the other subagent tools from a script", async () => {
+		const requests = await run({ sessionFile: path.join(root, "codemode-child.jsonl"), tools: ["read", "subagent", "codemode"], replies: callFromScript("return await tools.subagent_agents({});") });
+
+		assert.equal(requests[0]!.aborted, false, "the allowlist check accepts the left-out declarations");
+		assert.deepEqual(requests[0]!.tools.filter((name) => name.startsWith("subagent") || name === "codemode"), ["subagent", "subagent_wait", "codemode"]);
+		const result = scriptResult(requests[1]!);
+		assert.notEqual(result?.isError, true, JSON.stringify(result?.content));
+		assert.match(result!.content.map((part) => part.text ?? "").join("\n"), /^Script completed[\s\S]*Executable agents/);
+	});
+
+	it("sends the tool declarations a codemode parent sent, which left out the subagent tools its scripts call, and declares its own after them", async () => {
+		const { forkFile, parentTools, parentSystem } = await forkOfParent("codemode", { tools: ["read", "bash", "ls", "subagent", "codemode"] });
+
+		const plain = await run({ sessionFile: forkFile, tools: ["read", "codemode"], replies: [fauxAssistantMessage("done")], forkCacheKey: "pi-fork:test" });
+		const fanout = await run({ sessionFile: forkFile, tools: ["read", "subagent", "codemode"], replies: callFromScript("return await tools.subagent_status({ id: 'none' }).catch((error) => error.message);"), forkCacheKey: "pi-fork:test" });
+
+		assert.deepEqual(parentTools.filter((name) => name.startsWith("subagent") || name === "codemode"), ["subagent", "subagent_wait", "codemode"]);
+		const firstDeclarations = (messages: Message[]) => JSON.stringify((messages.find((entry) => entry.role === "system") as SystemMessage).toolsAdded);
+		for (const request of [...plain, ...fanout]) {
+			assert.equal(request.aborted, false);
+			assert.equal(firstDeclarations(request.messages), firstDeclarations(parentSystem), "the parent's tool declarations, byte for byte");
+		}
+		for (const request of fanout) assert.ok(MANAGEMENT.every((name) => request.tools.includes(name)), `a fork declares its own subagent tools: ${request.tools.join(", ")}`);
+		assert.notEqual(scriptResult(fanout[1]!)?.isError, true, JSON.stringify(scriptResult(fanout[1]!)?.content));
+	});
+
+	it("sends the tool declarations a codemode parent sent when workflow scripts are disabled, whose hint does not name subagent_workflow", async () => {
+		const configDir = path.join(process.env.PI_CODING_AGENT_DIR!, "extensions", "subagent");
+		fs.mkdirSync(configDir, { recursive: true });
+		fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ disabledFeatures: ["workflow-scripts"] }));
+		try {
+			const { forkFile, parentTools, parentSystem } = await forkOfParent("codemode-no-scripts", { tools: ["read", "bash", "ls", "subagent", "codemode"] });
+
+			const plain = await run({ sessionFile: forkFile, tools: ["read", "codemode"], replies: [fauxAssistantMessage("done")], forkCacheKey: "pi-fork:test" });
+
+			assert.deepEqual(parentTools.filter((name) => name.startsWith("subagent") || name === "codemode"), ["subagent", "subagent_wait", "codemode"]);
+			const firstDeclarations = (messages: Message[]) => JSON.stringify((messages.find((entry) => entry.role === "system") as SystemMessage).toolsAdded);
+			assert.doesNotMatch(firstDeclarations(parentSystem), /subagent_workflow/);
+			for (const request of plain) assert.equal(firstDeclarations(request.messages), firstDeclarations(parentSystem), "the parent's tool declarations, byte for byte");
+		} finally {
+			fs.rmSync(path.join(configDir, "config.json"), { force: true });
+		}
+	});
+
 	it("keeps its working contact_supervisor in a background runner that loads this package as an ambient extension", async () => {
 		const extensions = path.join(process.env.PI_CODING_AGENT_DIR!, "extensions");
 		fs.mkdirSync(extensions, { recursive: true });
@@ -452,5 +509,16 @@ describe("a child's context handler", () => {
 
 		assert.deepEqual(contextHandler({})(messages), [messages[0], messages[4], wait, waited]);
 		assert.deepEqual(contextHandler({ fanoutChild: true })(messages), [messages[0], messages[4], wait, waited]);
+	});
+
+	it("treats every subagent tool like subagent: strips the parent's calls and results, keeps the child's own wait", () => {
+		const parentCall = (timestamp: number, name: string) => ({ role: "assistant", content: [{ type: "toolCall", id: `call_${timestamp}`, name, arguments: {} }], timestamp });
+		const parentResult = (timestamp: number, toolName: string) => ({ role: "toolResult", toolCallId: `call_${timestamp}`, toolName, content: [], isError: false, timestamp });
+		const wait = { role: "assistant", content: [{ type: "toolCall", id: "call_wait", name: "subagent_wait", arguments: { id: "r-1" } }], timestamp: FORKED_AT + 3 };
+		const waited = { role: "toolResult", toolCallId: "call_wait", toolName: "subagent_wait", content: [{ type: "text", text: "Run r-1 is done" }], isError: false, timestamp: FORKED_AT + 4 };
+		const messages = [user(10), parentCall(30, "subagent_status"), parentResult(40, "subagent_status"), parentCall(50, "subagent_workflow"), parentResult(60, "subagent_workflow"), user(FORKED_AT + 1), wait, waited];
+
+		assert.deepEqual(contextHandler({})(messages), [messages[0], messages[5], wait, waited]);
+		assert.deepEqual(contextHandler({ fanoutChild: true })(messages), [messages[0], messages[5], wait, waited]);
 	});
 });

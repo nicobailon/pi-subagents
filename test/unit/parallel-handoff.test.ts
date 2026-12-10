@@ -313,9 +313,9 @@ describe("parallel handoff", () => {
 			assert.equal(recorded.manifest.supersession, undefined);
 			assert.equal(recorded.reference.cleanupEligibility?.state, "terminal-eligible");
 			assert.match(recorded.text, /Cleanup eligibility: terminal-eligible/);
-			assert.match(recorded.text, /action: "worktree\.cleanup"/);
+			assert.match(recorded.text, /subagent_worktree\(\{op:"cleanup"/);
 			assert.match(recorded.text, /handoffPath:/);
-			assert.match(recorded.text, /mode: "plan"/);
+			assert.match(recorded.text, /mode:"plan"/);
 			const recordedManifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as ParallelHandoffManifest;
 			assert.equal(recordedManifest.merge?.prNumber, 1623);
 			assert.equal(recordedManifest.supersession, undefined);
@@ -434,7 +434,7 @@ describe("parallel handoff", () => {
 			const pending = formatStoredParallelHandoffCleanup(manifestPath);
 			assert.match(pending, /Cleanup eligibility: active/);
 			assert.match(pending, /child owner is still active/);
-			assert.match(pending, /mode: "plan"/);
+			assert.match(pending, /mode:"plan"/);
 			const merge = {
 				prNumber: 1623,
 				reviewedHead: "6666666666666666666666666666666666666666",

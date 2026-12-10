@@ -4,6 +4,7 @@ import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { discoverAgents, formatUnknownAgentError, resolveAgentName, unknownAgentDiagnosticContext, type AgentConfig } from "./agents.ts";
 import { getProjectSubagentsDir } from "../shared/artifacts.ts";
+import { toolCall } from "../shared/tool-call.ts";
 import type { Details, JsonSchemaObject, SingleResult, SubagentState } from "../shared/types.ts";
 
 const REFINEMENT_FORMAT_VERSION = 1;
@@ -545,7 +546,7 @@ function resolveOneAgent(cwd: string, agentName: string): { ok: true; agent: Age
 
 export async function handleRefinementAction(action: RefinementAction, params: { agent?: string }, ctx: RefinementActionContext): Promise<AgentToolResult<Details>> {
 	const requestedAgent = params.agent?.trim();
-	if (!requestedAgent) return result(`${action} requires agent. Use /subagents-refine <agent> or subagent({ action: "${action}", agent: "<agent>" }).`, true);
+	if (!requestedAgent) return result(`subagent_refine requires agent. Use /subagents-refine <agent> or ${toolCall("subagent_refine", { op: action === "refine" ? "refine" : action.slice("refine.".length), agent: "<agent>" })}.`, true);
 	let resolved: { ok: true; agent: AgentConfig } | { ok: false; error: string };
 	try { resolved = resolveOneAgent(ctx.cwd, requestedAgent); } catch (error) { return result(error instanceof Error ? error.message : String(error), true); }
 	if (!resolved.ok) return result(resolved.error, true);

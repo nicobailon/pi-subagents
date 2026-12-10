@@ -2,6 +2,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { THINKING_LEVELS, type ThinkingLevel } from "../shared/model-info.ts";
 import type { Details } from "../shared/types.ts";
+import { toolCall } from "../shared/tool-call.ts";
 import { buildWatchdogStatus } from "./register-main.ts";
 import type { MainWatchdogRuntime } from "./runtime.ts";
 import { formatWatchdogRecommendation, parseWatchdogThinkingInput, recommendStrongWatchdogModel, recommendWatchdogModel, resolveWatchdogModelInput } from "./model-selection.ts";
@@ -84,8 +85,8 @@ function buildRecommendationText(ctx: ExtensionContext, runtime?: MainWatchdogRu
 		"Subagent watchdog recommended model",
 		recommendation.source === "configured" ? formatWatchdogRecommendation(recommendation) : `Recommended: ${recommendation.model}:${recommendation.thinking}`,
 		`Reason: ${recommendation.reason}`,
-		"Apply temporarily with subagent({ action: \"watchdog.configure\", model: \"recommended\", options: { scope: \"session\" } }).",
-		"Persist with options.scope \"project\" or \"user\" only when the user asks for that scope.",
+		`Apply temporarily with ${toolCall("subagent_watchdog", { op: "configure", model: "recommended", scope: "session" })}.`,
+		"Persist with scope \"project\" or \"user\" only when the user asks for that scope.",
 	].join("\n");
 }
 

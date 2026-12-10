@@ -122,21 +122,21 @@ describe("main watchdog runtime", () => {
 			assert.match(requests[0]!.delta, /explicitly held pending CI/);
 			assert.match(requests[0]!.delta, /waits\/holds are not evidence of neglect/);
 			assert.equal(runtime.getSnapshot().lastWarning, undefined, "a pending/held outcome is evidence, not an automatic finding");
-			runtime.handleTurnEnd(activityTurn("subagent", { action: "wait", id: "ci-gate" }, "CI gate completed successfully"), ctx);
+			runtime.handleTurnEnd(activityTurn("subagent_wait", { id: "ci-gate" }, "CI gate completed successfully"), ctx);
 			await runtime.handleAgentEnd({}, ctx);
 			assert.equal(requests.length, 1, "one additional activity review per prompt");
 			runtime.handleBeforeAgentStart({ prompt: "Side question: explain this acronym" }, ctx);
 			await runtime.handleAgentEnd({}, ctx);
 			assert.equal(requests.length, 2, "unreviewed delivered completion survives skipped boundary and new prompt");
 			for (const text of ["original implementation", "Side question", "CI gate completed successfully", "Implementation remains active", "Side questions are additive"]) assert.ok(requests[1]!.delta.includes(text));
-			runtime.handleTurnEnd(activityTurn("subagent", { action: "status", id: "ci-gate" }, "Warning continuation status"), ctx);
+			runtime.handleTurnEnd(activityTurn("subagent_status", { id: "ci-gate" }, "Warning continuation status"), ctx);
 			await runtime.handleAgentEnd({}, ctx);
 			runtime.handleBeforeAgentStart({ prompt: "Continue" }, ctx);
 			await runtime.handleAgentEnd({}, ctx);
 			assert.equal(requests.length, 2, "warning continuations and side prompts alone cannot create fresh activity");
 			runtime.reset("compact", { clearScope: true });
 			runtime.handleBeforeAgentStart({ prompt: "New scope" }, ctx);
-			runtime.handleTurnEnd(activityTurn("subagent", { action: "reply", replyTo: "r-1", message: "ok" }, "No pending requests"), ctx);
+			runtime.handleTurnEnd(activityTurn("subagent_reply", { replyTo: "r-1", message: "ok" }, "No pending requests"), ctx);
 			await runtime.handleAgentEnd({}, ctx);
 			assert.doesNotMatch(requests.at(-1)!.delta, /CI gate completed successfully/);
 		} finally { runtime.dispose(); }
@@ -149,23 +149,23 @@ describe("main watchdog runtime", () => {
 		const runtime = new MainWatchdogRuntime({ cwd: ctx.cwd, resolveConfig: () => configResult(config), reviewChangesOnly: true, repoChangeSignature: () => undefined, displayClarification: () => {}, review: (r) => { requests.push(r); return r.allowClarification ? { clarification: { question: "Is the gate held?", evidence: "Delivered gate status is unclear" } } : {}; } });
 		try {
 			runtime.handleBeforeAgentStart({ prompt: "Finish task" }, ctx);
-			const unmatched = activityTurn("subagent", { action: "status" }, "unmatched");
+			const unmatched = activityTurn("subagent_status", {}, "unmatched");
 			unmatched.toolResults[0]!.toolCallId = "other";
 			runtime.handleTurnEnd(unmatched, ctx);
 			runtime.handleTurnEnd(activityTurn("bash", { command: "echo subagent" }, "not orchestration evidence"), ctx);
 			await runtime.handleAgentEnd({}, ctx);
 			assert.equal(requests.length, 0);
-			runtime.handleTurnEnd(activityTurn("subagent", { action: "status", id: "gate" }, "Gate state unclear"), ctx);
+			runtime.handleTurnEnd(activityTurn("subagent_status", { id: "gate" }, "Gate state unclear"), ctx);
 			await runtime.handleAgentEnd({}, ctx);
-			runtime.handleTurnEnd(activityTurn("subagent", { action: "watchdog.status" }, "status"), ctx);
+			runtime.handleTurnEnd(activityTurn("subagent_watchdog", { op: "status" }, "status"), ctx);
 			await runtime.handleAgentEnd({}, ctx);
 			runtime.handleBeforeAgentStart({ prompt: "Next task" }, ctx);
 			await runtime.handleAgentEnd({}, ctx);
 			assert.equal(requests.length, 1, "question continuation and watchdog status did not create activity");
-			runtime.handleTurnEnd(activityTurn("subagent", { action: "wait" }, `New unclear outcome ${"x".repeat(40_000)}`), ctx);
+			runtime.handleTurnEnd(activityTurn("subagent_wait", {}, `New unclear outcome ${"x".repeat(40_000)}`), ctx);
 			await runtime.handleAgentEnd({}, ctx);
 			assert.ok(requests.at(-1)!.delta.length <= 24_000, "activity and delta share the input cap");
-			runtime.handleTurnEnd(activityTurn("subagent", { action: "wait" }, "Gate changed again"), ctx);
+			runtime.handleTurnEnd(activityTurn("subagent_wait", {}, "Gate changed again"), ctx);
 			await runtime.handleAgentEnd({}, ctx);
 			assert.equal(requests.length, 2, "one additional activity review per prompt");
 		} finally { runtime.dispose(); }
@@ -241,7 +241,7 @@ describe("main watchdog runtime", () => {
 		for (const [enabled, main] of [[false, true], [true, false]]) {
 			const f = clarificationFixture(enabled, main);
 			try {
-				const disabled = activityTurn("subagent", { action: "status" }, "disabled");
+				const disabled = activityTurn("subagent_status", {}, "disabled");
 				Object.defineProperty(disabled.toolResults[0], "toolCallId", { get() { throw new Error("disabled activity must not correlate results"); } });
 				f.runtime.handleTurnEnd(disabled, f.ctx);
 				assert.equal(f.runtime.getSnapshot().failedReviews, 0);

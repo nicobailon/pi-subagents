@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeAtomicJson } from "../shared/atomic-json.ts";
+import { toolCall } from "../shared/tool-call.ts";
 import { currentBootId, currentRecordedPid } from "../runs/background/boot-id.ts";
 import { currentPidNamespaceScope } from "../runs/background/pid-namespace.ts";
 import { checkRecordedPidLiveness, isRecordedPid, type PidLiveness, type RecordedPid } from "../runs/background/stale-run-reconciler.ts";
@@ -222,7 +223,7 @@ function readWorkflowResumeRefusal(asyncDir: string): WorkflowResumeRefusal | un
 }
 
 export function resumeByHandText(runId: string): string {
-	return `Resume by hand: subagent({ action: "resume", id: "${runId}" })`;
+	return `Resume by hand: ${toolCall("subagent_resume", { id: runId })}`;
 }
 
 export function relaunchByHandText(runId: string): string {
