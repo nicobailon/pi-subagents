@@ -7,7 +7,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall, toToolDeclaration, ty
 import { createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Value } from "typebox/value";
 import registerSubagentExtension from "../../src/extension/index.ts";
-import { CHILD_LAUNCH_FACT, coreFronts, launchFacts, waitFront, type CoreToolOptions } from "../../src/extension/core-tools.ts";
+import { CHILD_LAUNCH_FACT, coreFronts, forkedReviewer, launchFacts, waitFront, type CoreToolOptions } from "../../src/extension/core-tools.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
 import { registerFronts } from "../../src/extension/typed-tools.ts";
 import { resolveDisabledFeatureSurface } from "../../src/shared/disabled-features.ts";
@@ -164,6 +164,65 @@ describe("launch reply facts", () => {
 		assert.deepEqual(launchFacts({ agent: "worker", task: "t" }, reply({}, true), { child: true }), []);
 		assert.deepEqual(launchFacts({ action: "status" }, reply({}), { child: true }), []);
 	});
+
+	it("tell a reviewer launched with this chat that it works better fresh, and say nothing for a forked worker or a fresh reviewer", () => {
+		const agents = [
+			{ name: "worker", acceptanceRole: "writer", defaultContext: "fresh" },
+			{ name: "reviewer", acceptanceRole: "read-only" },
+			{ name: "oracle", acceptanceRole: "read-only", defaultContext: "fork" },
+		];
+		const fork = { sessionBytes: 2048, folder: "/sessions/forks" };
+		const reviewerLine = "⚠ reviewer reviews from a fork; reviewers usually work better with fresh context, since a fork inherits the conversation it should judge.";
+		const factsFor = (request: Record<string, unknown>, details: Partial<Details> = {}) => {
+			const result = reply({ asyncId: "abcdef12-run", ...details });
+			const reviewer = forkedReviewer(request, result, agents);
+			return launchFacts(request, result, { fork, ...(reviewer ? { forkedReviewer: reviewer } : {}) });
+		};
+		for (const request of [
+			{ agent: "reviewer", task: "t", context: "fork" },
+			{ tasks: [{ agent: "worker", task: "a" }, { agent: "reviewer", task: "b" }], context: "fork" },
+			{ workflow: "parallel", args: { tasks: [{ agent: "worker", task: "a" }, { agent: "reviewer", task: "b" }] }, context: "fork" },
+		]) {
+			const facts = factsFor(request);
+			assert.equal(facts.length, 2, JSON.stringify(request));
+			assert.match(facts[0]!, /^Fork: /);
+			assert.equal(facts[1], reviewerLine);
+		}
+		assert.equal(factsFor({ agent: "reviewer", task: "t" }, { context: "fork" })[1], reviewerLine, "a configured default fork forks the reviewer too");
+		for (const [request, details] of [
+			[{ agent: "worker", task: "t", context: "fork" }, {}],
+			[{ agent: "oracle", task: "t", context: "fork" }, {}],
+			[{ tasks: [{ agent: "oracle", task: "a" }, { agent: "reviewer", task: "b" }] }, { context: "mixed" }],
+		] as Array<[Record<string, unknown>, Partial<Details>]>) {
+			const facts = factsFor(request, details);
+			assert.equal(facts.length, 1, JSON.stringify(request));
+			assert.match(facts[0]!, /^Fork: /);
+		}
+		assert.equal(forkedReviewer({ agent: "reviewer", task: "t", context: "fresh" }, reply({ context: "fresh" }), agents), undefined);
+		assert.deepEqual(launchFacts({ agent: "reviewer", task: "t" }, reply({ asyncId: "abcdef12-run" }), {}), [], "a fresh launch gets no fact");
+	});
+
+	it("end the error reply of a launch that could not start with what to do, and leave refused calls as they were", async () => {
+		const startLine = "Retry the same call once; if it fails again, report this error and the run's state to the user, since doing the work another way needs their approval.";
+		const replies: Array<{ content: Array<{ type: "text"; text: string }>; isError: true; details: Details }> = [];
+		const tools = new Map<string, Execute>();
+		registerFronts({ on: () => undefined, registerTool: (tool: { name: string; execute: Execute }) => tools.set(tool.name, tool.execute) } as never, coreFronts(), {
+			flatten: (params) => flattenSubagentToolOptions(params),
+			run: async () => replies.shift()!,
+		});
+		// A failed call reaches Pi as the error it throws, with the reply's text parts on their own lines.
+		const call = async (tool: string, params: Record<string, unknown>, details?: Partial<Details>): Promise<string> => {
+			if (details) replies.push({ content: [{ type: "text", text: "failed" }], isError: true, details: { mode: "single", results: [], ...details } as Details });
+			return tools.get(tool)!("c1", params, undefined, undefined, {}).then(() => assert.fail("the call succeeded"), (error: Error) => error.message);
+		};
+		assert.equal(await call("subagent", { agent: "probe", task: "t" }, { startFailed: true }), `failed\n${startLine}`, "a background runner that could not start");
+		assert.equal(await call("subagent_workflow", { script: "return 1;", async: false }, { mode: "workflow", workflow: { failureKind: "runtime" } as never }), `failed\n${startLine}`, "a workflow whose runtime failed");
+		assert.equal(await call("subagent", { agent: "probe", task: "t" }, {}), "failed", "an executor refusal");
+		assert.equal(await call("subagent_workflow", { script: "return 1;", async: false }, { mode: "workflow", workflow: { failureKind: "validation" } as never }), "failed", "a refused workflow");
+		const refused = await call("subagent", { agent: "probe", task: "t", options: { bogus: 1 } });
+		assert.match(refused, /^subagent: unknown options key 'bogus'\./);
+		assert.ok(!refused.includes(startLine), refused);
+	});
 });
 
 describe("core tool definitions", () => {
@@ -309,6 +368,39 @@ describe("the parent session's subagent tools", () => {
 			assert.deepEqual([launched!.timeoutMs, resumed!.timeoutMs], ui ? [undefined, undefined] : [1_800_000, 1_800_000], results(session).map((reply) => reply.text).join("\n---\n"));
 			assert.equal(resumedTimed!.timeoutMs, 7_200_000, resumedTimed!.text);
 		}
+	});
+
+	it("end a background launch whose runner could not start with what to do, and leave a refused cwd or workflow script as it was", { timeout: 60_000 }, async () => {
+		const startLine = "Retry the same call once; if it fails again, report this error and the run's state to the user, since doing the work another way needs their approval.";
+		mockPi.reset();
+		const session = await startParent([
+			["subagent", { agent: "probe", task: "Inspect" }],
+			["subagent", { agent: "probe", task: "Inspect", cwd: path.join(root, "missing") }],
+			["subagent_workflow", { script: "return (", async: false }],
+			"done",
+		]);
+		const execPath = process.execPath;
+		const pathEnv = process.env.PATH;
+		// No node to start the background runner with.
+		process.execPath = path.join(root, "pi");
+		process.env.PATH = root;
+		try {
+			await session.prompt("go");
+		} finally {
+			process.execPath = execPath;
+			process.env.PATH = pathEnv;
+		}
+		const [failed, missingCwd, badScript] = results(session);
+		assert.equal(failed!.isError, true);
+		assert.match(failed!.text, /\nFailed to start async run '[^']+': /);
+		assert.ok(failed!.text.endsWith(`\n${startLine}`), failed!.text);
+		assert.equal(missingCwd!.isError, true);
+		assert.match(missingCwd!.text, /cwd does not exist/);
+		assert.ok(!missingCwd!.text.includes(startLine), missingCwd!.text);
+		assert.equal(badScript!.isError, true);
+		assert.match(badScript!.text, /Unexpected token/);
+		assert.ok(!badScript!.text.includes(startLine), badScript!.text);
+		assert.equal(mockPi.callCount(), 0, "nothing ran");
 	});
 
 	it("give a whole workflow the deadline in options.timeoutMs, and run a workflow another extension registered by name", { timeout: 60_000 }, async () => {

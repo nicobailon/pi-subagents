@@ -95,7 +95,7 @@ import { showUpgradeNotice } from "./upgrade-notice.ts";
 import { registerSubagentLaunchTool } from "./subagent-launch-tool.ts";
 import { registerRareTools } from "./rare-tools.ts";
 import { registerFronts, type FrontDeps } from "./typed-tools.ts";
-import { coreFronts, launchFacts, scriptOnlyLoadout, type LaunchFacts } from "./core-tools.ts";
+import { coreFronts, forkedReviewer, launchFacts, scriptOnlyLoadout, type LaunchFacts } from "./core-tools.ts";
 import { isSubagentToolName } from "../shared/subagent-tool-names.ts";
 
 const SLOW_RELOAD_PHASE_MS = 250;
@@ -755,6 +755,10 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 				} catch {}
 				facts.fork = { sessionBytes: fs.statSync(sessionFile).size, folder, ...(freeBytes !== undefined ? { freeBytes } : {}) };
 			} catch {}
+			if (facts.fork) {
+				const reviewer = forkedReviewer(request, result, agentsFor(ctx));
+				if (reviewer) facts.forkedReviewer = reviewer;
+			}
 		}
 		return facts;
 	};
