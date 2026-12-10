@@ -8,7 +8,7 @@ Rules that hold for every tool:
 - A reply is the result of the call, plus the facts listed under each tool. Replies carry no tips.
 - The tools act on runs this Pi session started. They don't send messages to another Pi session that is already open; use a messaging tool for that.
 - Codemode scripts can call every tool except `subagent_wait`. A launch from a script always runs in the background, and `async: false` is refused. Any call whose [`authorityPolicy`](configuration.md#authoritypolicy) decision is `"confirm"` is refused from scripts too, because it would wait for the user. So is `subagent_refine`, because it waits for a foreground reviewer child.
-- When codemode is active at a session's first request, the session declares only `subagent` and `subagent_wait` of the nine; scripts call the others and the rarely used tools, and `subagent_wait`'s description ends with a sentence that says so. This is chosen at the session's first request, and a resumed or reloaded session keeps the choice its earlier requests show; [the subagent tools](configuration.md#the-subagent-tools) has the details.
+- When codemode is active at a session's first request, the session declares only `subagent` and `subagent_wait` of the nine; scripts call the others, and `subagent_wait`'s description ends with a sentence that says so. The rarely used tools and `tool_search` are unchanged. This is chosen at the session's first request, and a resumed or reloaded session keeps the choice its earlier requests show; [the subagent tools](configuration.md#the-subagent-tools) has the details.
 - Which tools a child gets, and how `disabledFeatures` removes tools, is in [the subagent tools](configuration.md#the-subagent-tools).
 
 ## The nine tools
@@ -300,7 +300,7 @@ subagent_workflow({ file: "./workflows/review.js", validate: true })
 
 ## Rarely used tools
 
-These tools are not declared up front. When a parent session starts, pi-subagents turns on Pi's `tool_search` if Pi registered it and at least one of these tools is registered, unless codemode is already active, whose scripts find these tools with `searchTools()`; then `tool_search` is turned on at the first prompt after codemode turns off. `tool_search` adds about 267 tokens per request. The model searches by what it wants to do, for example "schedule", and Pi loads the matching tools. One search loads up to eight of these tools at once: about 2,800 tokens once per session on Claude (about 1,100 on GPT), read from the prompt cache afterwards.
+These tools are not declared up front. When a parent session starts, pi-subagents turns on Pi's `tool_search` if Pi registered it and at least one of these tools is registered; `tool_search` adds about 267 tokens per request. The model searches by what it wants to do, for example "schedule", and Pi loads the matching tools. One search loads up to eight of these tools at once: about 2,800 tokens once per session on Claude (about 1,100 on GPT), read from the prompt cache afterwards.
 
 Pi registers its built-in tool search by default. With `--no-extensions`, or a `-builtin:tool-search` entry in Pi's settings, it is not there to load these tools, so pi-subagents declares all of them when the session starts instead. They then work like the nine tools, and cost about 4,100 more tokens per request on Claude, read from the prompt cache after the first. To keep them off the request until they are needed, load the built-in with `-e builtin:tool-search` or remove that settings entry.
 

@@ -163,9 +163,6 @@ const DISMISS: Family = {
 
 const FAMILIES: readonly Family[] = [SCHEDULE, MISSION, LANE, WORKTREE, AGENT_EDIT, REFINE, WATCHDOG, INSPECTOR, PROJECT, SPAWN_BUDGET, CHILD_COMMAND, DISMISS];
 
-/** Every rare tool's name, whichever of them this session's config keeps. */
-export const RARE_TOOL_NAMES: ReadonlySet<string> = new Set(FAMILIES.map((family) => family.name));
-
 function front(family: Family): Front {
 	const opValues = Object.keys(family.actions);
 	const single = opValues.length === 1;
@@ -192,29 +189,18 @@ export function rareFronts(disabled: DisabledFeatureSurface | undefined): Front[
  * Registers the rare tools and turns on tool_search, which finds them, in every session that has any.
  * Without Pi's tool_search (Pi started with --no-extensions, or settings removing the built-in) nothing
  * could load them, so the session declares them all from the start instead.
- * A codemode script finds and calls them without tool_search, so a session that starts with codemode
- * active does not get tool_search, and `scriptOnlyLoadout` leaves declared ones out of its requests.
- * If codemode is gone at a later run, that run gets what the session would have had without it.
  */
 export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: DisabledFeatureSurface | undefined): string[] {
 	const names = registerFronts(pi, rareFronts(disabled), deps);
 	if (names.length === 0) return names;
-	let leftOutForCodemode = false;
-	const reach = (skipForCodemode: boolean) => {
+	pi.on("session_start", () => {
 		// A stand-in ExtensionAPI (the package's own test doubles) may answer with no tool list at all.
 		const registered: ReturnType<ExtensionAPI["getAllTools"]> | undefined = pi.getAllTools();
 		const active: string[] | undefined = pi.getActiveTools();
 		if (!registered || !active) return;
-		const toolSearch = registered.some((tool) => tool.name === "tool_search");
-		leftOutForCodemode = skipForCodemode && toolSearch && active.includes("codemode");
-		if (leftOutForCodemode) return;
-		const wanted = toolSearch ? ["tool_search"] : names;
+		const wanted = registered.some((tool) => tool.name === "tool_search") ? ["tool_search"] : names;
 		const missing = wanted.filter((name) => !active.includes(name));
 		if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
-	};
-	pi.on("session_start", () => reach(true));
-	pi.on("before_agent_start", () => {
-		if (leftOutForCodemode && !pi.getActiveTools().includes("codemode")) reach(false);
 	});
 	return names;
 }

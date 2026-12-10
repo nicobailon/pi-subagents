@@ -7,7 +7,6 @@ import type { DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { closestMatch } from "../shared/edit-distance.ts";
 import { SUBAGENT_TOOL_NAMES } from "../shared/subagent-tool-names.ts";
 import type { Details } from "../shared/types.ts";
-import { RARE_TOOL_NAMES } from "./rare-tools.ts";
 import { defined, scriptPath, type Front } from "./typed-tools.ts";
 
 // The nine tools a session launches and manages child agents with. A fork child sends its parent's
@@ -77,12 +76,14 @@ const WORKFLOW_REFUSAL = "subagent: for several children at once pass tasks:[{ag
 const STRUCTURED_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}], or steps in order as options.chain.";
 
 /**
- * The subagent tools a codemode script calls in place of the model: every declared one but `subagent`
- * and `subagent_wait`, which scripts cannot call. None unless codemode and `subagent` are declared.
+ * The subagent tools a codemode script calls in place of the model: the declared ones of the nine but
+ * `subagent` and `subagent_wait`, which scripts cannot call. None unless codemode and `subagent` are
+ * declared. The rarely used tools are not among them: scripts refuse `subagent_refine` and the actions
+ * the user has to confirm, so the model keeps tool_search and its direct calls to reach those.
  */
 export function scriptOnlyTools(declared: readonly string[]): string[] {
 	if (!declared.includes("codemode") || !declared.includes("subagent")) return [];
-	return declared.filter((name) => name !== "subagent" && name !== "subagent_wait" && (SUBAGENT_TOOL_NAMES.has(name) || RARE_TOOL_NAMES.has(name)));
+	return declared.filter((name) => name !== "subagent" && name !== "subagent_wait" && SUBAGENT_TOOL_NAMES.has(name));
 }
 
 /** How every version of the hint ends; a declared `subagent_wait` ending with it shows the session left the other tools out. */
