@@ -1603,6 +1603,45 @@ export default function() {
 		});
 	});
 
+	it("revives a workflow child by index in its own explicit cwd, not the workflow cwd", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
+		const childCwd = fs.mkdtempSync(path.join(tempDir, "child-checkout-"));
+		// A workflow child is revived only under its launch's persisted admission ceiling.
+		const ceiling = { version: 1 as const, allowedAgents: ["builder"], denyExtensions: false, sources: ["workflow-parent"] };
+		const ctx = makeMinimalCtx(tempDir);
+		const executor = createSubagentExecutor!({
+			pi: { events: createEventBus(), getSessionName: () => undefined, sendMessage() {} },
+			state: { baseCwd: tempDir, currentSessionId: "session-123", asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null },
+			config: {},
+			asyncByDefault: false,
+			tempArtifactsDir: tempDir,
+			getSubagentSessionRoot: () => tempDir,
+			expandTilde: (value: string) => value,
+			discoverAgents: () => ({ agents: [makeAgent("builder")] }),
+			childRuntime: { capabilityCeiling: ceiling },
+		});
+		mockPi.onCall({ output: "Built" });
+		const launch = await executor.execute(
+			"workflow-child-cwd-launch",
+			{ workflowScript: `return await runs.run("build", { agent: "builder", task: "Build", cwd: ${JSON.stringify(childCwd)}, worktree: false, acceptance: false })`, async: true, mission: false, capabilityCeiling: ceiling },
+			new AbortController().signal, undefined, ctx,
+		) as AsyncExecutionResult;
+		assert.ok(!launch.isError, launch.content[0]?.text);
+		assert.ok(launch.details.asyncId);
+		await readAsyncPayload(launch.details.asyncId);
+
+		mockPi.onCall({ output: "Repaired" });
+		const resumed = await executor.execute(
+			"workflow-child-cwd-resume", { action: "resume", id: launch.details.asyncId, index: 0, message: "Repair", acceptance: false },
+			new AbortController().signal, undefined, ctx,
+		) as AsyncExecutionResult;
+		assert.ok(!resumed.isError, resumed.content[0]?.text);
+		assert.ok(resumed.details.asyncId);
+		await readAsyncPayload(resumed.details.asyncId);
+		const childCwds = fs.readdirSync(mockPi.dir).filter((name) => name.startsWith("call-")).sort()
+			.map((name) => (JSON.parse(fs.readFileSync(path.join(mockPi.dir, name), "utf-8")) as { cwd?: string }).cwd);
+		assert.deepEqual(childCwds, [childCwd, childCwd]);
+	});
+
 	it("fails closed when a retained workflow child lacks original-authority metadata", { skip: !createSubagentExecutor ? "executor not available" : undefined }, async () => {
 		const runId = `legacy-workflow-resume-${Date.now().toString(36)}`;
 		const asyncDir = path.join(ASYNC_DIR, runId);
