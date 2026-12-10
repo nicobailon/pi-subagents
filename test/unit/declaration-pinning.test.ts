@@ -4,12 +4,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { it } from "node:test";
 import { fauxAssistantMessage, fauxProvider, getCurrentSystemMessage, type AssistantMessage, type Message } from "@earendil-works/pi-ai";
-import { DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession } from "@earendil-works/pi-coding-agent";
+import { createCodemodeExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import registerSubagentExtension from "../../src/extension/index.ts";
-import { SubagentFlatParams } from "../../src/extension/schemas.ts";
+import { createSubagentParamsSchema } from "../../src/extension/schemas.ts";
+import { resolveDisabledFeatureSurface } from "../../src/shared/disabled-features.ts";
 
 /** A temporary Pi agent directory and project that load pi-subagents, and a way to run one session in them. */
-function pinningHarness() {
+function pinningHarness(extensions: ExtensionFactory[] = []) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-declaration-pinning-"));
 	const cwd = path.join(root, "project");
 	const agentDir = path.join(root, "agent");
@@ -32,7 +33,7 @@ function pinningHarness() {
 		const resourceLoader = new DefaultResourceLoader({
 			cwd, agentDir, settingsManager,
 			noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-			extensionFactories: [registerSubagentExtension, (pi) => pi.registerProvider(faux.provider)],
+			extensionFactories: [registerSubagentExtension, ...extensions, (pi) => pi.registerProvider(faux.provider)],
 		});
 		await resourceLoader.reload();
 		const modelRuntime = await ModelRuntime.create({ authPath: path.join(agentDir, "auth.json"), modelsPath: path.join(agentDir, "models.json"), allowModelNetwork: false });
@@ -71,11 +72,12 @@ it("keeps a resumed session on the contact_supervisor it declared, gives a sessi
 		const entry = older.find((candidate) => candidate.type === "message" && candidate.message.role === "system");
 		assert.ok(entry?.type === "message" && entry.message.role === "system");
 		const system = entry.message;
-		// A session from before the typed tools declared one subagent tool and none of the other eight.
+		// With scripts off, the legacy tool had tasks but still exposed action.
 		system.toolsAdded = system.toolsAdded!.filter((candidate) => candidate.name === "subagent" || !nine.includes(candidate.name));
 		const subagent = system.toolsAdded!.find((candidate) => candidate.name === "subagent")!;
 		subagent.description = "Older subagent description.";
-		subagent.parameters = JSON.parse(JSON.stringify(SubagentFlatParams));
+		const disabled = resolveDisabledFeatureSurface({ disabledFeatures: ["workflow-scripts"] });
+		subagent.parameters = JSON.parse(JSON.stringify(createSubagentParamsSchema(disabled)));
 		system.toolsAdded!.push({ name: "bg_wait", description: "Older bg_wait description.", parameters: { type: "object", properties: {} } });
 		system.toolsAdded!.find((candidate) => candidate.name === "contact_supervisor")!.description = "Older contact_supervisor description.";
 
@@ -91,6 +93,40 @@ it("keeps a resumed session on the contact_supervisor it declared, gives a sessi
 		fs.writeFileSync(path.join(agentDir, "extensions", "subagent", "config.json"), JSON.stringify({ pinToolDeclarations: false }));
 		const [refreshed] = await run(SessionManager.inMemory(cwd, undefined, structuredClone(older)), [fauxAssistantMessage("ok")]);
 		assert.deepEqual(tool(refreshed!, "contact_supervisor"), tool(first!, "contact_supervisor"));
+	} finally {
+		dispose();
+	}
+});
+
+it("preserves an earlier typed batch declaration on resume, including its Codemode footer, unless pinning is off", { timeout: 30_000 }, async () => {
+	const { cwd, agentDir, run, dispose } = pinningHarness([
+		createCodemodeExtension({ models: false }),
+		(pi) => pi.on("session_start", () => pi.setActiveTools([...pi.getActiveTools(), "codemode"])),
+	]);
+	const launchTool = (messages: Message[]) => getCurrentSystemMessage(messages)!.toolsAdded!.find((tool) => tool.name === "subagent")!;
+	try {
+		const original = SessionManager.inMemory(cwd);
+		const [fresh] = await run(original, [fauxAssistantMessage("ok")]);
+		const entries = structuredClone(original.getEntries());
+		const system = entries.find((entry) => entry.type === "message" && entry.message.role === "system" && entry.message.toolsAdded?.some((tool) => tool.name === "subagent"));
+		assert.ok(system?.type === "message" && system.message.role === "system");
+		const recorded = system.message.toolsAdded!.find((tool) => tool.name === "subagent")!;
+		assert.match(recorded.description, /\n\nCodemode: `tools\.subagent\(args\)`/);
+		recorded.description = recorded.description.replace(/^[^\n]+/, "Earlier typed launch description.");
+		const params = recorded.parameters as unknown as { properties: { tasks: { items: { properties: Record<string, unknown> } } } };
+		delete params.properties.tasks.items.properties.label;
+
+		const [resumed] = await run(SessionManager.inMemory(cwd, undefined, structuredClone(entries)), [fauxAssistantMessage("ok")]);
+		assert.deepEqual(launchTool(resumed!), recorded, "keep both the earlier schema and one Codemode footer");
+		for (const message of resumed!.slice(1)) {
+			if (message.role === "system") assert.ok(!message.toolsAdded?.some((tool) => tool.name === "subagent") && !message.toolsRemoved?.some((tool) => tool.name === "subagent"), "no declaration delta for subagent");
+		}
+
+		const configDir = path.join(agentDir, "extensions", "subagent");
+		fs.mkdirSync(configDir, { recursive: true });
+		fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ pinToolDeclarations: false }));
+		const [refreshed] = await run(SessionManager.inMemory(cwd, undefined, structuredClone(entries)), [fauxAssistantMessage("ok")]);
+		assert.deepEqual(launchTool(refreshed!), launchTool(fresh!), "opt-out gets the current schema and description");
 	} finally {
 		dispose();
 	}

@@ -5,12 +5,12 @@ import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { collapseSystemMessages, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, type FauxResponseFactory, type Message, type SystemMessage, type Tool } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { buildInProcessChildLaunch, type InProcessChildCapture } from "../../src/runs/shared/child-launch.ts";
 import { formatChildToolDiagnostic } from "../../src/runs/shared/tool-availability.ts";
 import { topLevelSupervisorTool } from "../../src/intercom/native-supervisor-channel.ts";
 import { createDefaultChildSessionFactory } from "../../src/runs/shared/child-session.ts";
-import registerSubagentPromptRuntime, { applyForkSessionAffinity, modelBefore, projectForkRequest, stripParentOnlySubagentMessages, systemMessagesBefore } from "../../src/runs/shared/subagent-prompt-runtime.ts";
+import registerSubagentPromptRuntime, { applyForkSessionAffinity, modelBefore, projectForkRequest, systemMessagesBefore } from "../../src/runs/shared/subagent-prompt-runtime.ts";
 import type { ChildRuntimeConfig } from "../../src/runs/shared/child-runtime-config.ts";
 
 const FORKED_AT = 1_000;
@@ -340,6 +340,26 @@ describe("a forked child session", () => {
 
 		assert.deepEqual(parentTools.filter((name) => name.startsWith("subagent")), ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"]);
 		for (const request of requests) assert.equal(request.declarations, parentDeclarations, "the same tools, order and definitions as the parent");
+	});
+
+	it("does not redeclare subagent when a fanout child resumes with an earlier typed batch schema", async () => {
+		const sessionFile = path.join(root, "fanout-resume.jsonl");
+		const options = { sessionFile, tools: ["read", "subagent"], replies: [fauxAssistantMessage("done")] };
+		await run(options);
+		const entries: SessionEntry[] = fs.readFileSync(sessionFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		const initial = entries.find((entry) => entry.type === "message" && entry.message.role === "system" && entry.message.toolsAdded?.some((tool) => tool.name === "subagent"));
+		assert.ok(initial?.type === "message" && initial.message.role === "system");
+		const recorded = initial.message.toolsAdded!.find((tool) => tool.name === "subagent")!;
+		recorded.description = "Earlier typed fanout launch description.";
+		const params = recorded.parameters as unknown as { properties: { tasks: { items: { properties: Record<string, unknown> } } } };
+		delete params.properties.tasks.items.properties.label;
+		fs.writeFileSync(sessionFile, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+
+		const [resumed] = await run(options);
+		assert.deepEqual(getCurrentTools(resumed!.messages).find((tool) => tool.name === "subagent"), recorded);
+		const changes = resumed!.messages.filter((message) => message.role === "system");
+		assert.equal(changes.flatMap((message) => message.toolsAdded ?? []).filter((tool) => tool.name === "subagent").length, 1);
+		assert.ok(changes.every((message) => !message.toolsRemoved?.some((tool) => tool.name === "subagent")));
 	});
 
 	it("keeps its working contact_supervisor in a background runner that loads this package as an ambient extension", async () => {

@@ -5,8 +5,8 @@ import type { TSchema } from "typebox";
 // Pi records each declared tool definition and prompt section in the session transcript and
 // re-declares any difference before the next request. A changed tool or prompt section makes
 // the provider re-read the whole conversation without its prompt cache, so a session keeps the
-// pi-subagents definitions and prompt text it already declared. Only a session that never
-// declared a tool gets its current definition. Setting `pinToolDeclarations` to false turns this
+// compatible pi-subagents definitions and prompt text it already declared. Sessions without
+// a compatible declaration get the current definition. Setting `pinToolDeclarations` to false turns this
 // off, so a resumed session gets the current definitions at the cost of one prompt-cache miss. (#2852)
 
 type PinnableTool = ToolDefinition<TSchema, unknown>;
@@ -32,20 +32,25 @@ const GUIDELINES_PLACEHOLDER = "\u0000pi-subagents guidelines";
 /**
  * A recorded description without the text a host appends to each declared tool, such as Pi's
  * codemode note on script-callable tools. The host decorates whatever is registered, so reusing a
- * decorated description would add the note again on every session start (#2889). Drops a repeated
- * trailing paragraph, then a trailing paragraph added after the current description.
+ * decorated description would add the note again on every session start (#2889). Remove the
+ * Codemode footer on direct tools even when their current description is different.
  */
-function undecorated(recorded: string, current: string): string {
+function undecorated(recorded: string, tool: PinnableTool): string {
 	const paragraphs = recorded.split("\n\n");
-	while (paragraphs.length > 1 && paragraphs.at(-1) === paragraphs.at(-2)) paragraphs.pop();
+	const codemodePrefix = `Codemode: \`tools.${tool.name}(args)\` resolves to `;
+	while (paragraphs.length > 1) {
+		const last = paragraphs.at(-1)!;
+		if (last !== paragraphs.at(-2) && !(tool.exposure === "direct" && last.startsWith(codemodePrefix) && last.endsWith("."))) break;
+		paragraphs.pop();
+	}
 	const stripped = paragraphs.join("\n\n");
-	return stripped.startsWith(`${current}\n\n`) ? current : stripped;
+	return stripped.startsWith(`${tool.description}\n\n`) ? tool.description : stripped;
 }
 
 function pinnedDefinition(tool: PinnableTool, pin: DeclaredPin | undefined): PinnableTool {
 	const { constrainedSampling, promptSnippet, promptGuidelines, ...rest } = tool;
 	// An unchanged declaration keeps the registered schema object rather than its JSON copy.
-	const recorded = pin ? { ...pin.declaration, description: undecorated(pin.declaration.description, rest.description) } : undefined;
+	const recorded = pin ? { ...pin.declaration, description: undecorated(pin.declaration.description, tool) } : undefined;
 	const declaration = recorded && !declarationsEqual(recorded, tool) ? recorded : undefined;
 	const definition: PinnableTool = { ...rest, description: declaration?.description ?? rest.description, parameters: declaration?.parameters ?? rest.parameters };
 	const sampling = declaration ? declaration.constrainedSampling : constrainedSampling;
@@ -126,10 +131,16 @@ function recordedSystemMessage(ctx: ExtensionContext | undefined): SystemMessage
 
 function declaredPins(pi: ExtensionAPI, pins: Pins, ctx: ExtensionContext | undefined, system: SystemMessage | undefined): Map<string, DeclaredPin> {
 	if (!ctx || !system) return new Map();
-	const declarations = system.toolsAdded ?? [];
+	const declarations = (system.toolsAdded ?? []).filter((tool) => {
+		if (!pins.current.has(tool.name)) return false;
+		if (tool.name !== "subagent") return true;
+		// The legacy tool always declared action, even when scripts were off and it exposed tasks.
+		const fields = "properties" in tool.parameters ? tool.parameters.properties : undefined;
+		return !!fields && typeof fields === "object" && Object.hasOwn(fields, "tasks") && !Object.hasOwn(fields, "action");
+	});
 	const snippets = sectionLines(system.sections?.tools ?? undefined, "tools");
 	const rules = sectionLines(system.sections?.rules ?? undefined, "rules");
-	const guidelines = rules ? recordedGuidelines(pi, ctx, rules, declarations.map((tool) => tool.name).filter((name) => pins.current.has(name))) : new Map<string, string[]>();
+	const guidelines = rules ? recordedGuidelines(pi, ctx, rules, declarations.map((tool) => tool.name)) : new Map<string, string[]>();
 	return new Map(declarations.map((declaration) => {
 		const pin: DeclaredPin = { declaration };
 		// Pi renders each snippet on one line as "- <tool>: <snippet>".
@@ -158,7 +169,7 @@ function pinsFor(pi: ExtensionAPI): Pins {
 
 /**
  * Register a pi-subagents tool so a session keeps the definition, prompt snippet and guidelines
- * its transcript already declared. Only a session that never declared the tool gets this definition.
+ * its transcript already declared. Sessions without a compatible declaration get this definition.
  */
 export function registerPinnedTool<TParams extends TSchema, TDetails>(pi: ExtensionAPI, tool: ToolDefinition<TParams, TDetails>): void {
 	const pins = pinsFor(pi);
