@@ -2392,7 +2392,8 @@ async function resumeAsyncRun(input: {
 	}
 	if (paneClose.failures.length) return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': its pane is still open and could not be closed (${paneClose.failures.join("; ")}). Close the pane, then resume again.` }], isError: true, details: { mode: "management", results: [] } };
 	const runId = randomUUID();
-	const topLevelResume = depth === 0 && !inheritedNestedRoute(input.deps) && !input.params.workflowParentRunId;
+	const inheritedResumeRoute = inheritedNestedRoute(input.deps);
+	const topLevelResume = depth === 0 && !inheritedResumeRoute && !input.params.workflowParentRunId;
 	let activeAsyncCapacity: ActiveAsyncCapacityHandle | undefined;
 	try {
 		activeAsyncCapacity = !topLevelResume ? undefined : target.source === "async"
@@ -2419,7 +2420,19 @@ async function resumeAsyncRun(input: {
 	const artifactsDir = recoveryDescriptor?.artifactsDir ?? getArtifactsDir(parentSessionFile, effectiveCwd, artifactConfig.dir);
 	const availableModels = input.ctx.modelRegistry.getAvailable().map(toModelInfo);
 	const parentModel = input.parentModel;
-	const revivalAsyncDir = path.join(DIRS.async, runId);
+	// A revival issued by an already nested session reuses the caller's validated route
+	// and parent address; a top-level revival gets a fresh root route keyed by the new
+	// run id, so its descendants are visible from the owning session like an ordinary launch.
+	let nestedRoute: NestedRoute;
+	try {
+		nestedRoute = inheritedResumeRoute ?? createNestedRoute(runId);
+	} catch (error) {
+		activeAsyncCapacity?.rollback();
+		return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': could not prepare nested routing for its revival (${error instanceof Error ? error.message : String(error)}).` }], isError: true, details: { mode: "management", results: [] } };
+	}
+	const revivalAsyncDir = inheritedResumeRoute
+		? path.join(nestedRunScope(inheritedResumeRoute.rootRunId).asyncDirRoot, runId)
+		: path.join(DIRS.async, runId);
 	const revivalOutputBaseDir = resolveSingleRunOutputBaseDir(input.deps, artifactsDir, runId);
 	const inheritedOutput = foregroundContract?.output ?? recoveryDescriptor?.outputPath;
 	// The original run owns its saved output, so a resume without its own output writes next to it instead of over it.
@@ -2508,6 +2521,7 @@ async function resumeAsyncRun(input: {
 		...(resumeTimeout.timeoutMs !== undefined ? { timeoutMs: resumeTimeout.timeoutMs } : {}),
 		...(input.absoluteDeadlineAt !== undefined ? { absoluteDeadlineAt: input.absoluteDeadlineAt } : {}),
 		...(input.params.toolBudget !== undefined ? { toolBudget: input.params.toolBudget } : {}),
+		nestedRoute,
 		// Recovery descriptors, remembered foreground runs, and current workflow roots
 		// preserve parent authority before the selected agent's descendant ceiling.
 		capabilityCeiling: intersectSubagentCapabilityCeilings(recoveryDescriptor?.capabilityCeiling ?? (target.source === "foreground" || (target.source === "async" && target.mode === "workflow") ? target.capabilityCeiling : undefined), resolveCurrentSubagentCapabilityCeiling(input.ctx.sessionManager.getSessionId() ?? undefined)),
@@ -8010,6 +8024,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		// blocks are stripped from the inherited transcript by the resolver (they are bound
 		// to the parent session), which is not a reason to disable the child's own reasoning.
 		let sessionRunId: string | undefined;
+		let forkSessionsDir: string | undefined;
 		try {
 			assertLaunchableAgentsAllowedBeforeFork();
 			const pruneSession = contextPolicy.usesFork && deps.config.forkContext?.mode === "pruned"
@@ -8024,6 +8039,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						if (!sessionRunId) throw new Error("A fork session was requested before the launch's run id was assigned.");
 						return sessionRunId;
 					},
+					forksDir: () => forkSessionsDir,
 				},
 			);
 			prepareForkSessionForIndex = forkContextResolver.prepareSessionForIndex;
@@ -8148,6 +8164,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				: deps.getSubagentSessionRoot(parentSessionFile);
 			sessionRoot = path.join(baseSessionRoot, sessionRunId);
 		}
+		// With a configured session directory, fork copies go inside this run's own root, which the
+		// fleet, the inspector and fork cleanup already read; otherwise they stay next to the parent session.
+		if (effectiveParams.sessionDir || deps.config.defaultSessionDir) forkSessionsDir = path.join(sessionRoot, "forks");
 		try {
 			fs.mkdirSync(sessionRoot, { recursive: true });
 		} catch (error) {
@@ -8220,6 +8239,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			missionWarning = `Mission tracking unavailable: ${error instanceof Error ? error.message : String(error)}`;
 		}
 
+		const withForkFolder = (result: AgentToolResult<Details>): AgentToolResult<Details> =>
+			forkSessionsDir && contextPolicy.usesFork ? { ...result, details: { ...result.details, forkSessionsDir } } : result;
 		const attachMission = (result: AgentToolResult<Details>): AgentToolResult<Details> => {
 			if (!missionBinding) return missionWarning ? { ...result, details: { ...result.details, missionWarning } } : result;
 			try {
@@ -8475,7 +8496,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			const asyncResult = await runAsyncPath(execData, deps);
 			if (asyncResult) {
 				asyncLaunchFailed = asyncResult.isError === true;
-				return attachMission(withRunFanoutBudget(withResolvedContext(asyncResult, contextPolicy.contextSummary), runFanoutBudget));
+				return attachMission(withRunFanoutBudget(withForkFolder(withResolvedContext(asyncResult, contextPolicy.contextSummary)), runFanoutBudget));
 			}
 			if (foregroundControl) {
 				writeNestedForegroundEvent("subagent.nested.started");
@@ -8485,7 +8506,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			if (hasSingle) {
 				const result = await runSinglePath(execData, deps);
 				writeNestedForegroundEvent("subagent.nested.completed", result);
-				return attachMission(withRunFanoutBudget(withResolvedContext(result, contextPolicy.contextSummary), runFanoutBudget, { annotateContent: runFanoutAnnotateContent }));
+				return attachMission(withRunFanoutBudget(withForkFolder(withResolvedContext(result, contextPolicy.contextSummary)), runFanoutBudget, { annotateContent: runFanoutAnnotateContent }));
 			}
 		} catch (error) {
 			asyncLaunchFailed = effectiveAsync;

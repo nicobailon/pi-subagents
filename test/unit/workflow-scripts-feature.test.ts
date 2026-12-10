@@ -46,7 +46,8 @@ describe("workflow-scripts tool surface", () => {
 		const validator = Compile(schema);
 		assert.equal(validator.Check({ task: "ship it", tasks: [{ agent: "scout", task: "a" }, { agent: "reviewer", task: "b" }] }), true);
 		assert.equal(validator.Check({ task: "ship it", chain: [{ agent: "scout", task: "{task}", as: "scan" }, { parallel: [{ agent: "reviewer", task: "{outputs.scan}" }] }, { agent: "writer" }] }), true);
-		assert.equal(validator.Check({ tasks: [{ agent: "scout", task: "a", cwd: "/repo", model: "p/m" }], chain: [{ agent: "a", task: "t", cwd: "/r", model: "p/m" }, { parallel: [{ agent: "b", task: "t", cwd: "/r", model: "p/m" }] }] }), true, "children accept cwd and model");
+		assert.equal(validator.Check({ tasks: [{ agent: "scout", task: "a", cwd: "/repo", model: "p/m", label: "Scout results" }], chain: [{ agent: "a", task: "t", cwd: "/r", model: "p/m" }, { parallel: [{ agent: "b", task: "t", cwd: "/r", model: "p/m" }] }] }), true, "tasks accept cwd, model, and label");
+		assert.equal(validator.Check({ tasks: [{ agent: "scout", task: "a", label: "x".repeat(81) }] }), false, "task labels are limited to 80 characters");
 		assert.equal(validator.Check({ tasks: [{ agent: "scout" }] }), false, "tasks items require task");
 		assert.equal(validator.Check({ chain: [{ agent: "scout", thinking: "x" }] }), false, "chain steps reject other fields");
 		assert.equal(validator.Check({ chain: [] }), false, "chain needs a step");

@@ -79,7 +79,7 @@ describe("each core tool", () => {
 	it("refuses mixed or unknown fields with a text naming the valid ones", async () => {
 		const { tools, requests } = coreToolsWithRecorder();
 		const refusals: Array<[string, Record<string, unknown>, RegExp]> = [
-			["subagent", { agent: "a", task: "t", tasks: [{ agent: "a", task: "t" }] }, /^Error: subagent: pass agent and task, or tasks, not both\.$/],
+			["subagent", { agent: "a", task: "t", tasks: [{ agent: "a", task: "t" }] }, /^Error: subagent: omit top-level agent and task when passing tasks\. Set agent and task inside each tasks entry\.$/],
 			["subagent", { agent: "a", task: "t", options: { view: "fleet" } }, /^Error: subagent: unknown options key 'view'\. Valid options: acceptance, /],
 			["subagent_resume", { id: "r1", options: { view: "fleet" } }, /^Error: subagent_resume: unknown options key 'view'\. Valid options: acceptance, agentContract, agentScope, artifacts, async, baseRef, context, control, fast, lane, machine, maxOutput, model, output, outputMode, outputSchema, share, skill, timeoutMs, toolBudget, usageBudget, worktree\.$/],
 			["subagent_workflow", { script: "return 1;", file: "a.js" }, /^Error: subagent_workflow: pass one of script, file or name\.$/],
@@ -123,9 +123,10 @@ describe("each core tool", () => {
 		const disabled = resolveDisabledFeatureSurface({ disabledFeatures: ["workflow-scripts"] });
 		const { tools, requests } = coreToolsWithRecorder({ disabled });
 		assert.equal(tools.has("subagent_workflow"), false);
-		await tools.get("subagent")!("call", { tasks: [{ agent: "a", task: "x" }] }, undefined, undefined, {});
+		const tasks = [{ agent: "a", task: "x", label: "Review A" }];
+		await tools.get("subagent")!("call", { tasks }, undefined, undefined, {});
 		await tools.get("subagent")!("call", { task: "goal", options: { chain: [{ agent: "a" }, { agent: "b", task: "{previous}" }] } }, undefined, undefined, {});
-		assert.deepEqual(requests, [{ tasks: [{ agent: "a", task: "x" }] }, { task: "goal", chain: [{ agent: "a" }, { agent: "b", task: "{previous}" }] }]);
+		assert.deepEqual(requests, [{ tasks }, { task: "goal", chain: [{ agent: "a" }, { agent: "b", task: "{previous}" }] }]);
 		assert.throws(() => tools.get("subagent")!.prepare!({ workflow: "parallel", args: { tasks: [] } }), { message: "subagent: for several children at once pass tasks:[{agent, task}], or steps in order as options.chain." });
 		assert.throws(() => coreToolsWithRecorder().tools.get("subagent")!.prepare!({ args: {} }), { message: "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow." });
 	});
@@ -330,12 +331,52 @@ describe("the parent session's subagent tools", () => {
 		assert.equal(mockPi.callCount(), 0, "nothing launched");
 	});
 
-	it("launch several children from tasks, and end a foreground reply with how to continue it, with no tips and no notes on the notice", { timeout: 60_000 }, async () => {
+	for (const scripts of [true, false]) it(`corrects malformed batch calls before hooks or launches with workflow scripts ${scripts ? "on" : "off"}`, { timeout: 60_000 }, async () => {
+		mockPi.reset();
+		const configPath = path.join(agentDir, "extensions", "subagent", "config.json");
+		if (!scripts) {
+			fs.mkdirSync(path.dirname(configPath), { recursive: true });
+			fs.writeFileSync(configPath, JSON.stringify({ disabledFeatures: ["workflow-scripts"] }));
+		}
+		try {
+			const tasks = [{ agent: "probe", task: "a" }];
+			const steps: Step[] = [
+				["subagent", { tasks: JSON.stringify(tasks) }],
+				["subagent", { tasks: [{ task: "a" }], agent: "probe" }],
+				["subagent", { tasks, task: "extra brief" }],
+				"done",
+			];
+			let callsSeen = 0;
+			const session = await startParent(steps, { extensions: [(pi) => pi.on("tool_call", (event) => {
+				if (event.toolName === "subagent") callsSeen++;
+			})] });
+			await session.prompt("go");
+			const replies = results(session);
+			assert.equal(replies.length, 3);
+			assert.ok(replies.every((reply) => reply.isError));
+			assert.match(replies[0]!.text, /subagent: pass tasks as a JSON array of objects, not a string\./);
+			assert.match(replies[1]!.text, /subagent: omit top-level agent when passing tasks\./);
+			assert.match(replies[2]!.text, /subagent: omit top-level task when passing tasks\./);
+			assert.equal(callsSeen, 0, "invalid calls did not reach tool_call hooks");
+			assert.equal(mockPi.callCount(), 0, "nothing launched");
+
+			mockPi.onCall({ output: "done" });
+			steps.push(["subagent", { agent: null, task: null, tasks, async: false }], "done");
+			await session.prompt("go");
+			assert.equal(results(session).at(-1)!.isError, false, "optional JSON null is still omitted");
+			assert.equal(callsSeen, 1);
+			assert.equal(mockPi.callCount(), 1);
+		} finally {
+			if (!scripts) fs.rmSync(configPath);
+		}
+	});
+
+	it("launch several labeled children from tasks, and end a foreground reply with how to continue it, with no tips and no notes on the notice", { timeout: 60_000 }, async () => {
 		mockPi.reset();
 		mockPi.onCall({ output: "done" });
 		const steps: Step[] = [
-			["subagent", { tasks: [{ agent: "probe", task: "a" }, { agent: "probe", task: "b" }], async: false }],
-			["subagent", { agent: "probe", task: "Inspect", async: false }],
+			["subagent", { tasks: [{ agent: "probe", task: "a", label: "Review A" }, { agent: "probe", task: "b", label: "Review B" }], async: false }],
+			["subagent", { agent: "probe", task: "Inspect", label: "Inspect alone", async: false }],
 			["subagent", { agent: "reviewer", task: "Review" }],
 			"launched",
 		];
@@ -343,6 +384,9 @@ describe("the parent session's subagent tools", () => {
 		await session.prompt("go");
 		const [parallel, single, background] = results(session);
 		assert.equal(parallel!.isError, false, parallel!.text);
+		const [batchDetails, singleDetails] = session.messages.flatMap((message) => message.role === "toolResult" && message.toolName === "subagent" ? [message.details as Details] : []);
+		assert.deepEqual(batchDetails!.workflowChildren?.children.map((child) => child.sessionName).sort(), ["probe: Review A", "probe: Review B"]);
+		assert.equal(singleDetails!.results[0]?.sessionName, "probe: Inspect alone");
 		const id = /\nRun ([0-9a-f]{8}) is done\. To continue it: subagent_resume\(\{id:"\1", message\}\)$/.exec(single!.text)?.[1];
 		assert.ok(id, single!.text);
 		assert.equal(background!.isError, false, background!.text);
@@ -478,6 +522,22 @@ describe("the parent session's subagent tools", () => {
 		assert.equal(launched!.isError, false, launched!.text);
 		assert.match(launched!.text, /\nFork: the child got a copy/);
 		assert.equal(mockPi.callCount(), 1, "the child ran");
+	});
+
+	it("name the fork folder inside the run's sessionDir root in a fork launch's reply", { timeout: 60_000 }, async () => {
+		const sessionDir = path.join(root, "fork-session-dir");
+		mockPi.reset();
+		mockPi.onCall({ output: "done" });
+		const session = await startParent([["subagent", { agent: "probe", task: "Inspect", context: "fork", options: { agentScope: "user", sessionDir } }], "launched"], { persisted: true });
+		await session.prompt("go");
+		const deadline = Date.now() + 30_000;
+		while (mockPi.callCount() < 1 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+		const [launched] = results(session);
+		assert.equal(launched!.isError, false, launched!.text);
+		const runId = fs.readdirSync(sessionDir).find((name) => name !== "forks");
+		assert.ok(runId, launched!.text);
+		const folder = path.join(sessionDir, runId, "forks");
+		assert.ok(launched!.text.split("\n").some((line) => line.startsWith("Fork: the child got a copy of this session (") && (line.includes(` under ${folder};`) || line.includes(` under ${folder}.`))), launched!.text);
 	});
 
 	it("give a whole workflow the deadline in options.timeoutMs, and run a workflow another extension registered by name", { timeout: 60_000 }, async () => {
