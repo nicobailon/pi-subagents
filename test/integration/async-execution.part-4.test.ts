@@ -1213,6 +1213,135 @@ setTimeout(() => process.exit(90), 15000).unref();
 		for (const row of attention) assert.doesNotMatch(row.noticeText, /subagent_child_command\(/);
 	});
 
+	it("clears needs_attention once the long-open command that raised it has closed", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		mockPi.onCall({ steps: [
+			{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-slow", toolName: "bash", args: { command: "make" } }] },
+			{ delay: 3000, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-slow", toolName: "bash" }, events.toolResult("bash", "done")] },
+			{ delay: 3000, jsonl: [events.assistantMessage("Done")] },
+		] });
+		const id = `async-attention-clears-${Date.now().toString(36)}`;
+		executeAsyncSingle(id, {
+			agent: "worker", task: "Build then test", agentConfig: makeAgent("worker"),
+			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+			shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 500, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+		});
+		await waitForAsyncState(id, (status) => status.steps?.[0]?.activityState === "needs_attention");
+		// The command closed and the child is still working: the notice no longer describes the run.
+		const cleared = await waitForAsyncState(id, (status) => status.state === "running" && status.steps?.[0]?.activityState === undefined);
+		assert.equal(cleared.activityState, undefined);
+		const result = await readAsyncPayload(id);
+		assert.equal(result.success, true);
+	});
+
+	it("shows a child that was already long-running as long-running again once the command that raised attention closes", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		mockPi.onCall({ steps: [
+			{ jsonl: [events.toolStart("read", { path: "a.ts" }), events.toolEnd("read"), events.toolResult("read", "ok")] },
+			// The run crosses the long-running threshold before the command opens.
+			{ delay: 2000, jsonl: [{ type: "tool_execution_start", toolCallId: "bash-slow", toolName: "bash", args: { command: "make" } }] },
+			{ delay: 3000, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-slow", toolName: "bash" }, events.toolResult("bash", "done")] },
+			{ delay: 3000, jsonl: [events.assistantMessage("Done")] },
+		] });
+		const id = `async-attention-restores-long-running-${Date.now().toString(36)}`;
+		executeAsyncSingle(id, {
+			agent: "worker", task: "Build then test", agentConfig: makeAgent("worker"),
+			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+			shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 500, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+		});
+		await waitForAsyncState(id, (status) => status.steps?.[0]?.activityState === "active_long_running");
+		await waitForAsyncState(id, (status) => status.steps?.[0]?.activityState === "needs_attention");
+		const cleared = await waitForAsyncState(id, (status) => status.state === "running" && status.steps?.[0]?.activityState !== "needs_attention");
+		assert.equal(cleared.steps?.[0]?.activityState, "active_long_running");
+		await readAsyncPayload(id);
+	});
+
+	it("keeps needs_attention that a supervisor request or repeated failures raised while the long-open command was showing", { timeout: 40_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const failedEdit = [events.toolStart("edit", { path: "a.ts" }), events.toolEnd("edit"), events.toolResult("edit", "No exact match found for a.ts", true)];
+		const overlaps = {
+			supervisor: [{ type: "tool_execution_start", toolCallId: "decision", toolName: "contact_supervisor", args: { reason: "need_decision", message: "Choose" } }],
+			failures: [...failedEdit, ...failedEdit, ...failedEdit],
+		};
+		for (const [name, overlap] of Object.entries(overlaps)) {
+			const id = `async-attention-overlap-${name}-${Date.now().toString(36)}`;
+			const noticed = path.join(tempDir, `${id}.noticed`);
+			const release = path.join(tempDir, `${id}.release`);
+			mockPi.onCall({ steps: [
+				{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-slow", toolName: "bash", args: { command: "make" } }] },
+				{ waitForPath: noticed, jsonl: [...overlap, { type: "tool_execution_end", toolCallId: "bash-slow", toolName: "bash" }, events.toolResult("bash", "done")] },
+				{ waitForPath: release, jsonl: [events.assistantMessage("Done")] },
+			] });
+			executeAsyncSingle(id, {
+				agent: "worker", task: "Build", agentConfig: makeAgent("worker"),
+				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+				shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+				controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 500, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+			});
+			try {
+				await waitForAsyncState(id, (status) => status.steps?.[0]?.activityState === "needs_attention");
+				fs.writeFileSync(noticed, "");
+				await waitForAsyncState(id, (status) => status.steps?.[0]?.recentTools?.some((tool) => tool.tool === "bash") === true);
+				// Let the 1 s activity tick run after the command closed.
+				await new Promise((resolve) => setTimeout(resolve, 2_500));
+				const status = await waitForAsyncState(id, () => true);
+				assert.equal(status.steps?.[0]?.activityState, "needs_attention", name);
+			} finally {
+				fs.writeFileSync(release, "");
+				await waitForAsyncResultFile(id);
+			}
+		}
+	});
+
+	it("keeps needs_attention raised before a long-open command, and while another noticed command is still open", { timeout: 40_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const failedEdit = [events.toolStart("edit", { path: "a.ts" }), events.toolEnd("edit"), events.toolResult("edit", "No exact match found for a.ts", true)];
+		const open = (toolCallId: string) => ({ type: "tool_execution_start", toolCallId, toolName: "bash", args: { command: toolCallId } });
+		const close = (toolCallId: string) => [{ type: "tool_execution_end", toolCallId, toolName: "bash" }, events.toolResult("bash", "done")];
+		const cases = {
+			// Repeated failures raise attention first; a later long-open command must not take it over.
+			"failures first": { start: [...failedEdit, ...failedEdit, ...failedEdit, open("bash-slow")], notices: 1, closeOne: close("bash-slow"), closeRest: [] },
+			// Two noticed commands: closing the last-noticed one leaves the other open.
+			"two commands": { start: [open("bash-first"), open("bash-second")], notices: 2, closeOne: close("bash-second"), closeRest: close("bash-first") },
+		};
+		for (const [name, c] of Object.entries(cases)) {
+			const id = `async-attention-kept-${name.replace(" ", "-")}-${Date.now().toString(36)}`;
+			const noticed = path.join(tempDir, `${id}.noticed`);
+			const release = path.join(tempDir, `${id}.release`);
+			mockPi.onCall({ steps: [
+				{ jsonl: c.start },
+				{ waitForPath: noticed, jsonl: c.closeOne },
+				{ waitForPath: release, jsonl: [...c.closeRest, events.assistantMessage("Done")] },
+			] });
+			executeAsyncSingle(id, {
+				agent: "worker", task: "Build", agentConfig: makeAgent("worker"),
+				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+				shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+				controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 500, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+			});
+			try {
+				const eventsFile = path.join(ASYNC_DIR, id, "events.jsonl");
+				const noticeCount = () => fs.existsSync(eventsFile)
+					? fs.readFileSync(eventsFile, "utf8").trim().split("\n").filter((line) => line.includes("tool_open_threshold")).length
+					: 0;
+				for (let waited = 0; noticeCount() < c.notices; waited += 100) {
+					assert.ok(waited < 15_000, `${name}: expected ${c.notices} open-tool notices`);
+					await new Promise((resolve) => setTimeout(resolve, 100));
+				}
+				fs.writeFileSync(noticed, "");
+				// Let the 1 s activity tick run after the command closed.
+				await new Promise((resolve) => setTimeout(resolve, 2_500));
+				const status = await waitForAsyncState(id, () => true);
+				assert.equal(status.steps?.[0]?.activityState, "needs_attention", name);
+			} finally {
+				fs.writeFileSync(release, "");
+				await waitForAsyncResultFile(id);
+			}
+		}
+	});
+
 	it("checks in on a background run with no deadline instead of stopping it, and not on a run with a deadline", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		for (const timeoutMs of [undefined, 60_000]) {
 			mockPi.onCall({ steps: [
