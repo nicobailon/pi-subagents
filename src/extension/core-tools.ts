@@ -19,14 +19,14 @@ const timeoutMs = Type.Optional(Type.Integer({ minimum: 1 }));
 const object = (description?: string) => Type.Optional(Type.Unsafe<Record<string, unknown>>({ type: "object", ...(description ? { description } : {}) }));
 const strict = (properties: Record<string, TSchema>) => Type.Object(properties, { additionalProperties: false });
 
-const TASK = strict({ agent: Type.String(), task: Type.String(), cwd: str(), model: str("Omit: the top-level model, else the agent's, else this session's") });
+const TASK = strict({ agent: Type.String(), task: Type.String(), cwd: str(), model: str("Omit: the top-level model, else the agent's, else this session's; a CLI agent without one uses its CLI's default") });
 
 const LAUNCH = strict({
 	agent: str("Agent name: scout reads, worker edits, reviewer reviews; subagent_agents lists all"),
 	task: str("The child starts cold: goal, paths, what to return"),
 	tasks: Type.Optional(Type.Array(TASK, { minItems: 1 })),
 	cwd: str(),
-	model: str("Omit: the agent's configured model, else this session's"),
+	model: str("Omit: the agent's model, else this session's; a CLI agent without one uses its CLI's default"),
 	context: Type.Optional(Type.String({ enum: ["fresh", "fork"], description: "fork: the child gets this chat" })),
 	worktree: bool("Own git worktree from a clean checkout; one writer per folder"),
 	output: Type.Optional(Type.Union([Type.String(), Type.Boolean()], { description: "Report file; false: none" })),
@@ -293,30 +293,44 @@ export interface LaunchFacts {
 
 export const CHILD_LAUNCH_FACT = "Its result does not wake you: collect it with subagent_wait before you finish.";
 
-/** Ends the error reply of a launch that passed its checks but could not start, or whose workflow runtime failed. */
+/** Ends the error reply of a background launch whose run could not be created or whose runner could not start. */
 export const FAILED_START_FACT = "Retry the same call once; if it fails again, report this error and the run's state to the user, since doing the work another way needs their approval.";
 
 /**
- * The background runner could not start (`startFailed`), or a foreground workflow's runtime failed.
- * A refused call carries neither, and a foreground child that ran and failed is not told apart.
+ * Only where nothing ran (`startFailed`): a foreground run, a workflow among them, may have finished
+ * work before it failed, and a retry would repeat it. A refused call does not carry it either.
  */
 function failedStartFacts(result: AgentToolResult<Details>): string[] {
-	return result.details.startFailed === true || result.details.workflow?.failureKind === "runtime" ? [FAILED_START_FACT] : [];
+	return result.details.startFailed === true ? [FAILED_START_FACT] : [];
 }
 
 type AgentRole = { name: string; acceptanceRole?: string; defaultContext?: string };
 
+/** An agent a launch starts, with the `cwd` and `agentScope` of a `tasks` item that has its own. */
+export interface LaunchedAgent { name: string; cwd?: string; agentScope?: unknown }
+
+/** The agents a `subagent` launch starts, in order: `agent`, or each `tasks` item. */
+export function launchedAgents(request: SubagentParamsLike): LaunchedAgent[] {
+	const scriptTasks = request.workflow === "parallel" && Array.isArray(request.args?.tasks) ? request.args.tasks as Array<Record<string, unknown>> : [];
+	const tasks = (request.tasks ?? scriptTasks) as Array<Record<string, unknown>>;
+	return [
+		...(typeof request.agent === "string" ? [{ name: request.agent }] : []),
+		...tasks.flatMap((task) => typeof task.agent === "string"
+			? [{ name: task.agent, ...(typeof task.cwd === "string" ? { cwd: task.cwd } : {}), ...(task.agentScope !== undefined ? { agentScope: task.agentScope } : {}) }]
+			: []),
+	];
+}
+
 /**
- * The first launched agent that reviews and got this chat. A reviewer declares `acceptanceRole: read-only`
- * and does not ask for a fork itself (`defaultContext: fork`, as `oracle` does). Its fork follows from an
- * explicit `context: "fork"` or a run whose children all forked; in a mixed run only agents that ask for one fork.
+ * The first launched agent that reviews, when the call itself asked for `context: "fork"`. A config that
+ * forks every child is the user's choice and gets no warning. A reviewer declares `acceptanceRole: read-only`
+ * and does not ask for a fork itself (`defaultContext: fork`, as `oracle` does). `find` returns the agent the
+ * launch ran.
  */
-export function forkedReviewer(request: SubagentParamsLike, result: AgentToolResult<Details>, agents: readonly AgentRole[]): string | undefined {
-	if (request.context !== "fork" && result.details.context !== "fork") return undefined;
-	const scriptTasks = request.workflow === "parallel" && Array.isArray(request.args?.tasks) ? request.args.tasks as Array<{ agent?: unknown }> : [];
-	const names = [request.agent, ...(request.tasks ?? scriptTasks).map((task) => task.agent)];
-	for (const name of names) {
-		const agent = agents.find((candidate) => candidate.name === name);
+export function forkedReviewer(request: SubagentParamsLike, find: (launched: LaunchedAgent) => AgentRole | undefined): string | undefined {
+	if (request.context !== "fork") return undefined;
+	for (const launched of launchedAgents(request)) {
+		const agent = find(launched);
 		if (agent?.acceptanceRole === "read-only" && agent.defaultContext !== "fork") return agent.name;
 	}
 	return undefined;
