@@ -1,6 +1,7 @@
 /**
  * A top-level retained resume must give the revived child a nested-event route keyed to its
- * new run id, so the children it launches are visible to the owning session.
+ * new run id, so the children it launches are visible to the owning session, while the
+ * children its source run launched stay visible to the revived child.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -11,8 +12,9 @@ import { findNestedRouteForRootId, projectNestedEvents, type NestedRoute } from 
 import type { ChildRuntimeConfig } from "../../src/runs/shared/child-runtime-config.ts";
 import {
 	installAsyncExecutionHooks, available, isAsyncAvailable, executeAsyncSingle, tempDir, mockPi,
-	readAsyncPayload, makeAsyncExecutor, waitForMockPiRuntime,
+	readAsyncPayload, makeAsyncExecutor, waitForMockPiRuntime, createSubagentExecutor,
 } from "../support/async-execution-fixture.ts";
+import { createEventBus } from "../support/helpers.ts";
 
 // Resume revives a retained session, so the source run is a fork with pre-created
 // parent and child session files (same pattern as session-sharing-resume).
@@ -27,6 +29,35 @@ const forkCtx = (name: string) => {
 		return sessionFile;
 	} }) } };
 };
+
+// A child launched from inside a nested run, with a saved session a later resume can reopen.
+const launchDescendant = (id: string, runtime: Record<string, unknown>) => {
+	const sessionFile = path.join(tempDir, "sessions", id, "session.jsonl");
+	fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+	fs.writeFileSync(sessionFile, `${JSON.stringify({ type: "session", version: 1, id, cwd: fs.realpathSync(tempDir) })}\n`);
+	return executeAsyncSingle(id, {
+		agent: "worker",
+		task: "Descendant work",
+		agentConfig: makeAgent("worker"),
+		ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "nested-resume-owner", childRuntime: runtime as unknown as ChildRuntimeConfig },
+		artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+		shareEnabled: false,
+		sessionRoot: path.join(tempDir, "sessions"),
+		sessionFile,
+		maxSubagentDepth: 4,
+		acceptance: false,
+	});
+};
+
+async function waitForCompleteDescendant(route: NestedRoute, id: string) {
+	const deadline = Date.now() + 30_000;
+	for (;;) {
+		const child = projectNestedEvents(route).children.find((candidate) => candidate.id === id);
+		if (child?.state === "complete") return child;
+		if (Date.now() > deadline) assert.fail(`Timed out waiting for ${id}: ${JSON.stringify(projectNestedEvents(route).children)}`);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+}
 
 describe("nested routing through retained resume", { skip: !available ? "pi packages not available" : undefined }, () => {
 	installAsyncExecutionHooks();
@@ -58,27 +89,54 @@ describe("nested routing through retained resume", { skip: !available ? "pi pack
 		// A child the revived run launches is projected under the revived run's route.
 		const workerId = `nested-resume-worker-${Date.now().toString(36)}`;
 		mockPi.onCall({ output: "worker done" });
-		const workerLaunch = executeAsyncSingle(workerId, {
-			agent: "worker",
-			task: "Descendant work",
-			agentConfig: makeAgent("worker"),
-			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "nested-resume-owner", childRuntime: revivedRuntime as unknown as ChildRuntimeConfig },
-			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
-			shareEnabled: false,
-			sessionRoot: path.join(tempDir, "sessions"),
-			maxSubagentDepth: 4,
-			acceptance: false,
-		});
+		const workerLaunch = launchDescendant(workerId, revivedRuntime);
 		assert.equal(workerLaunch.isError, undefined, JSON.stringify(workerLaunch.content));
-		const deadline = Date.now() + 30_000;
-		for (;;) {
-			const worker = projectNestedEvents(revivedRoute).children.find((child) => child.id === workerId);
-			if (worker?.state === "complete") {
-				assert.equal(worker.parentRunId, revivedId);
-				break;
-			}
-			if (Date.now() > deadline) assert.fail(`Timed out waiting for ${workerId}: ${JSON.stringify(projectNestedEvents(revivedRoute).children)}`);
-			await new Promise((resolve) => setTimeout(resolve, 50));
-		}
+		assert.equal((await waitForCompleteDescendant(revivedRoute, workerId)).parentRunId, revivedId);
+	});
+
+	it("lets a revived background coordinator find and resume the children it launched before the revival", { timeout: 180_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const agents = [makeAgent("worker", { tools: ["read", "subagent"] })];
+		const ctx = forkCtx("nested-resume-coordinator");
+		mockPi.onCall({ output: "first run" });
+		const launch = await makeAsyncExecutor(agents)
+			.execute("coordinator-launch", { agent: "worker", task: "Coordinate", async: true, context: "fork", acceptance: false }, new AbortController().signal, undefined, ctx);
+		assert.equal(launch.isError, undefined, launch.content[0]?.text);
+		const sourceId = launch.details.asyncId!;
+		const firstRuntime = await waitForMockPiRuntime(mockPi, 0);
+		const leafId = `nested-resume-leaf-${Date.now().toString(36)}`;
+		mockPi.onCall({ output: "leaf done" });
+		assert.equal(launchDescendant(leafId, firstRuntime).isError, undefined);
+		await waitForCompleteDescendant(firstRuntime.nestedRoute as NestedRoute, leafId);
+		assert.equal((await readAsyncPayload(sourceId)).success, true);
+
+		mockPi.onCall({ output: "resumed run" });
+		const resume = await makeAsyncExecutor(agents)
+			.execute("coordinator-resume", { action: "resume", id: sourceId, message: "Continue", acceptance: false }, new AbortController().signal, undefined, ctx);
+		assert.equal(resume.isError, undefined, resume.content[0]?.text);
+		const revivedRuntime = await waitForMockPiRuntime(mockPi, 2);
+		assert.equal((await readAsyncPayload(resume.details.asyncId!)).success, true);
+
+		// The revived coordinator's own child-safe tools, as its Pi process would build them.
+		const coordinator = createSubagentExecutor!({
+			pi: { events: createEventBus(), getSessionName: () => undefined },
+			state: { baseCwd: tempDir, currentSessionId: null, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null },
+			config: {},
+			asyncByDefault: false,
+			tempArtifactsDir: tempDir,
+			getSubagentSessionRoot: () => tempDir,
+			expandTilde: (p: string) => p,
+			discoverAgents: () => ({ agents }),
+			allowMutatingManagementActions: false,
+			childRuntime: revivedRuntime as unknown as ChildRuntimeConfig,
+		});
+		const status = await coordinator.execute("leaf-status", { action: "status", id: leafId }, new AbortController().signal, undefined, ctx);
+		assert.equal(status.isError, undefined, status.content[0]?.text);
+		assert.match(status.content[0]?.text ?? "", new RegExp(leafId));
+
+		mockPi.onCall({ output: "leaf continued" });
+		const leafResume = await coordinator.execute("leaf-resume", { action: "resume", id: leafId, message: "Continue the leaf", acceptance: false }, new AbortController().signal, undefined, ctx);
+		assert.equal(leafResume.isError, undefined, leafResume.content[0]?.text);
+		// The continued leaf is a child launched after the revival, so it lands on the revived run's route.
+		await waitForCompleteDescendant(revivedRuntime.nestedRoute as NestedRoute, leafResume.details.asyncId!);
 	});
 });

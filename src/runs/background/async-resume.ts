@@ -336,6 +336,7 @@ export function readAsyncRecoveryDescriptor(runsRoot: string, runId: string): St
 		"launchResolvedExtensions", "runFanoutBudget", "lane", "baseRef", "launcher", "requiredLauncher", "sessionId", "managedWorktree",
 		"extensionBindings",
 		"requiredExtensions",
+		"nestedChildScopes",
 	]);
 	for (const field of Object.keys(parsed)) {
 		if (!allowedFields.has(field)) throw new Error(`Invalid async recovery descriptor '${descriptorPath}': unknown field '${field}'.`);
@@ -464,6 +465,13 @@ export function readAsyncRecoveryDescriptor(runsRoot: string, runId: string): St
 		if (!Array.isArray(control.notifyChannels) || control.notifyChannels.some((item) => item !== "event" && item !== "async" && item !== "intercom")) throw new Error(`Invalid async recovery descriptor '${descriptorPath}': controlConfig.notifyChannels is invalid.`);
 	}
 	if (parsed.acceptance !== undefined) parsed.acceptance = normalizeRecoveryAcceptance(parsed.acceptance, descriptorPath);
+	if (parsed.nestedChildScopes !== undefined) {
+		const nonEmpty = (value: unknown) => typeof value === "string" && value.length > 0;
+		const valid = Array.isArray(parsed.nestedChildScopes) && parsed.nestedChildScopes.every((scope: { route?: Record<string, unknown>; parentRunId?: unknown } | null) =>
+			!!scope?.route && typeof scope.route === "object" && nonEmpty(scope.parentRunId)
+			&& ["rootRunId", "eventSink", "controlInbox", "capabilityToken"].every((field) => nonEmpty(scope.route![field])));
+		if (!valid) throw new Error(`Invalid async recovery descriptor '${descriptorPath}': nestedChildScopes is invalid.`);
+	}
 	return parsed as unknown as SteeringRecoveryDescriptor;
 }
 

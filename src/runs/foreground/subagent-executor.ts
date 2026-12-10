@@ -110,7 +110,7 @@ import { currentRecordedPid } from "../background/boot-id.ts";
 import { resolveAsyncRootResultPath, waitForImportedAsyncRoot } from "../background/chain-root-attachment.ts";
 import { awaitExistingAsyncRun, claimWorkflowAwaitedResult } from "../background/await-async-run.ts";
 import { fallbackResultPayloadPathForSessionRun, resultFilePath, retireResultSnapshot, writeAsyncResultFile } from "../background/result-files.ts";
-import { attachRootChildrenToSteps, createNestedRoute, findNestedControlResult, inheritedNestedParentAddressOf, inheritedNestedRouteOf, nestedRunNotActiveMessage, nestedRunScope, resolveNestedAsyncDir, retainNestedLookupRoute, snapshotNestedEventFiles, updateForegroundNestedProjection, writeNestedControlRequest, writeNestedEvent, type NestedParentAddress, type NestedRoute, type NestedRunResolutionScope } from "../shared/nested-events.ts";
+import { attachRootChildrenToSteps, createNestedRoute, findNestedControlResult, inheritedNestedParentAddressOf, inheritedNestedRouteOf, nestedRunNotActiveMessage, nestedRunScope, resolveNestedAsyncDir, resolveNestedRoute, retainNestedLookupRoute, snapshotNestedEventFiles, updateForegroundNestedProjection, writeNestedControlRequest, writeNestedEvent, type NestedParentAddress, type NestedRoute, type NestedRunResolutionScope } from "../shared/nested-events.ts";
 import type { ChildRuntimeConfig } from "../shared/child-runtime-config.ts";
 import { resolveSubagentRunId, type ResolvedSubagentRunId } from "../background/run-id-resolver.ts";
 import { closePlacedRunPanes, openPlacedRunPanes } from "../shared/placed-run-panes.ts";
@@ -684,9 +684,14 @@ function nestedResolutionScopeForExecutor(deps: ExecutorDeps): NestedRunResoluti
 	if (deps.allowMutatingManagementActions !== false) return undefined;
 	const route = inheritedNestedRoute(deps);
 	const address = route ? inheritedNestedParentAddress(deps) : undefined;
+	const revived = route ? (deps.childRuntime?.revivedNestedScopes ?? []).flatMap((scope) => {
+		const revivedRoute = inheritedNestedRouteOf({ nestedRoute: scope.route });
+		return revivedRoute ? [{ route: revivedRoute, parentRunId: scope.parentRunId }] : [];
+	}) : [];
 	return {
-		routes: route ? [route] : [],
-		...(address ? { descendantOf: { parentRunId: address.parentRunId, ...(address.parentStepIndex !== undefined ? { parentStepIndex: address.parentStepIndex } : {}) } } : {}),
+		// A revival inside one tree reuses that tree's route; list each route once so a child matches once.
+		routes: route ? [...new Map([route, ...revived.map((scope) => scope.route)].map((item) => [item.capabilityToken, item])).values()] : [],
+		...(address ? { descendantOf: [{ parentRunId: address.parentRunId, ...(address.parentStepIndex !== undefined ? { parentStepIndex: address.parentStepIndex } : {}) }, ...revived.map(({ parentRunId }) => ({ parentRunId }))] } : {}),
 	};
 }
 
@@ -2433,6 +2438,16 @@ async function resumeAsyncRun(input: {
 	const revivalAsyncDir = inheritedResumeRoute
 		? path.join(nestedRunScope(inheritedResumeRoute.rootRunId).asyncDirRoot, runId)
 		: path.join(DIRS.async, runId);
+	// New children go on the route above; the ones the source run launched stay findable where it recorded them.
+	// A route folder removed by cleanup drops out, leaving its children not found as before.
+	const revivedNestedScopes = recoveryDescriptor?.nestedChildScopes?.filter((scope) => {
+		try {
+			resolveNestedRoute(scope.route);
+			return true;
+		} catch {
+			return false;
+		}
+	});
 	const revivalOutputBaseDir = resolveSingleRunOutputBaseDir(input.deps, artifactsDir, runId);
 	const inheritedOutput = foregroundContract?.output ?? recoveryDescriptor?.outputPath;
 	// The original run owns its saved output, so a resume without its own output writes next to it instead of over it.
@@ -2522,6 +2537,7 @@ async function resumeAsyncRun(input: {
 		...(input.absoluteDeadlineAt !== undefined ? { absoluteDeadlineAt: input.absoluteDeadlineAt } : {}),
 		...(input.params.toolBudget !== undefined ? { toolBudget: input.params.toolBudget } : {}),
 		nestedRoute,
+		revivedNestedScopes,
 		// Recovery descriptors, remembered foreground runs, and current workflow roots
 		// preserve parent authority before the selected agent's descendant ceiling.
 		capabilityCeiling: intersectSubagentCapabilityCeilings(recoveryDescriptor?.capabilityCeiling ?? (target.source === "foreground" || (target.source === "async" && target.mode === "workflow") ? target.capabilityCeiling : undefined), resolveCurrentSubagentCapabilityCeiling(input.ctx.sessionManager.getSessionId() ?? undefined)),

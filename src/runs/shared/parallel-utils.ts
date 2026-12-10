@@ -78,6 +78,8 @@ export interface RunnerSubagentStep {
 	sessionFile?: string;
 	/** `sessionFile` is this child's own saved session, restored by a resume (not a fork the parent branched). */
 	restoresOwnSession?: boolean;
+	/** Where the runs a revived child continues recorded their children. */
+	revivedNestedScopes?: import("../../shared/types.ts").NestedChildScope[];
 	maxSubagentDepth?: number;
 	timeoutMs?: number;
 	/** Resolved configured hard per-tool-call timeout (ms); fast tools still have a default when undefined. */

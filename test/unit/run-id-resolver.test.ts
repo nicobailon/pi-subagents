@@ -168,7 +168,7 @@ describe("subagent run id resolver", () => {
 			() => resolveSubagentRunId("same-child", { nested: { routes: [route] } }),
 			/Ambiguous subagent run id prefix 'same-child'/,
 		);
-		const resolved = resolveSubagentRunId("same-child", { nested: { routes: [route], descendantOf: { parentRunId: "root-scoped", parentStepIndex: 0 } } });
+		const resolved = resolveSubagentRunId("same-child", { nested: { routes: [route], descendantOf: [{ parentRunId: "root-scoped", parentStepIndex: 0 }] } });
 		assert.equal(resolved?.kind, "nested");
 		assert.equal(resolved?.id, "same-child-zero");
 		assert.equal(resolved?.kind === "nested" ? resolved.match.run.parentStepIndex : undefined, 0);

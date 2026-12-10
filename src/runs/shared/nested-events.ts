@@ -633,7 +633,7 @@ export function retainNestedLookupRoute(
 
 export interface NestedRunResolutionScope {
 	routes: NestedRoute[];
-	descendantOf?: { parentRunId: string; parentStepIndex?: number };
+	descendantOf?: Array<{ parentRunId: string; parentStepIndex?: number }>;
 }
 
 export function collectNestedRuns(children: NestedRunSummary[] | undefined, output: NestedRunSummary[] = []): NestedRunSummary[] {
@@ -648,7 +648,7 @@ export function collectNestedRuns(children: NestedRunSummary[] | undefined, outp
 function collectScopedNestedRuns(children: NestedRunSummary[] | undefined, scope: NestedRunResolutionScope["descendantOf"], output: NestedRunSummary[] = []): NestedRunSummary[] {
 	if (!scope) return collectNestedRuns(children, output);
 	for (const child of children ?? []) {
-		if (child.parentRunId === scope.parentRunId && (scope.parentStepIndex === undefined || child.parentStepIndex === scope.parentStepIndex)) {
+		if (scope.some((parent) => child.parentRunId === parent.parentRunId && (parent.parentStepIndex === undefined || child.parentStepIndex === parent.parentStepIndex))) {
 			collectNestedRuns([child], output);
 			continue;
 		}
