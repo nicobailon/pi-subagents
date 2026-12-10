@@ -158,7 +158,7 @@ function dropUnansweredTrailingToolCalls(entries: BranchSessionEntry[]): boolean
 			}
 			if (entry.message?.role !== "assistant" || !Array.isArray(entry.message.content)) return dropped;
 			const callIds = entry.message.content.flatMap((block) => block !== null && typeof block === "object" && "type" in block && block.type === "toolCall" && "id" in block && typeof block.id === "string" ? [block.id] : []);
-			if (callIds.length === 0 || callIds.every((id) => answered.has(id))) return dropped;
+			if (callIds.every((id) => answered.has(id))) return dropped;
 			entries.splice(index);
 			dropped = true;
 			droppedHere = true;

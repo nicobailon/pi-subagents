@@ -16,6 +16,31 @@ function writeSessionJsonl(filePath: string, entries: unknown[]): void {
 	fs.writeFileSync(filePath, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`, "utf-8");
 }
 
+type Entry = { type: string; id: string; [key: string]: unknown };
+const user: Entry = { type: "message", id: "user", message: { role: "user", content: "prompt" } };
+const calls = (id: string, ...callIds: string[]): Entry => ({ type: "message", id, message: { role: "assistant", content: callIds.map((callId) => ({ type: "toolCall", id: callId, name: "subagent", arguments: {} })) } });
+const result = (callId: string): Entry => ({ type: "message", id: `result-${callId}`, message: { role: "toolResult", toolCallId: callId, content: [] } });
+const ids = (entries: Entry[]) => entries.map(({ id }) => id);
+
+/** Forks a parent whose branch holds `entries` and returns the entries the fork session was written with. */
+function forkedEntries(entries: Entry[], { persistedByResolver = false } = {}): Entry[] {
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-tail-"));
+	try {
+		const parentSessionFile = path.join(tempDir, "parent.jsonl");
+		const childSessionFile = path.join(tempDir, "child.jsonl");
+		writeMinimalSessionFile(parentSessionFile, "parent");
+		const header = { type: "session", version: 1, id: "child", timestamp: "2026-12-06T00:00:00.000Z", cwd: "/tmp", parentSession: parentSessionFile };
+		if (!persistedByResolver) writeSessionJsonl(childSessionFile, [header, ...entries]);
+		createForkContextResolver({ getSessionFile: () => parentSessionFile, getLeafId: () => entries.at(-1)!.id }, "fork", {
+			runDirName: () => "child-run",
+			openSession: () => ({ createBranchedSession: () => childSessionFile, getHeader: () => header, getEntries: () => [...entries] }),
+		}).sessionFileForIndex(0);
+		return fs.readFileSync(childSessionFile, "utf-8").trim().split("\n").slice(1).map((line) => JSON.parse(line));
+	} finally {
+		fs.rmSync(tempDir, { recursive: true, force: true });
+	}
+}
+
 describe("resolveSubagentContext", () => {
 	it("defaults to fresh", () => {
 		assert.equal(resolveSubagentContext(undefined), "fresh");
@@ -505,184 +530,12 @@ describe("createForkContextResolver", () => {
 		}
 	});
 
-	it("drops the parent's in-flight tool call from a forked session", () => {
-		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-live-tool-call-"));
-		try {
-			const parentSessionFile = path.join(tempDir, "parent.jsonl");
-			const childSessionFile = path.join(tempDir, "child.jsonl");
-			writeMinimalSessionFile(parentSessionFile, "parent");
-			writeSessionJsonl(childSessionFile, [
-				{ type: "session", version: 1, id: "child", timestamp: "2026-12-06T00:00:00.000Z", cwd: "/tmp", parentSession: parentSessionFile },
-				{ type: "message", id: "user-1", parentId: null, message: { role: "user", content: "prompt" } },
-				{ type: "message", id: "assistant-1", parentId: "user-1", message: { role: "assistant", content: [{ type: "toolCall", id: "call-done", name: "read", arguments: {} }] } },
-				{ type: "message", id: "result-1", parentId: "assistant-1", message: { role: "toolResult", toolCallId: "call-done", content: [{ type: "text", text: "file" }] } },
-				{ type: "message", id: "assistant-2", parentId: "result-1", message: { role: "assistant", content: [{ type: "text", text: "checking" }, { type: "toolCall", id: "call-live", name: "subagent", arguments: {} }] } },
-			]);
-			const resolver = createForkContextResolver({
-				getSessionFile: () => parentSessionFile,
-				getLeafId: () => "assistant-2",
-			}, "fork", {
-				runDirName: () => "child-run",
-				openSession: () => ({ createBranchedSession: () => childSessionFile }),
-			});
-
-			assert.equal(resolver.sessionFileForIndex(0), childSessionFile);
-			const written = fs.readFileSync(childSessionFile, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
-			assert.equal(written.length, 4);
-			assert.equal(written.at(-1).message.role, "toolResult");
-			assert.equal(written.some((entry: { id?: string }) => entry.id === "assistant-2"), false);
-		} finally {
-			fs.rmSync(tempDir, { recursive: true, force: true });
-		}
-	});
-
-	it("drops a partially answered assistant message and the results after it", () => {
-		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-partial-tool-call-"));
-		try {
-			const parentSessionFile = path.join(tempDir, "parent.jsonl");
-			const childSessionFile = path.join(tempDir, "child.jsonl");
-			writeMinimalSessionFile(parentSessionFile, "parent");
-			writeSessionJsonl(childSessionFile, [
-				{ type: "session", version: 1, id: "child", timestamp: "2026-12-06T00:00:00.000Z", cwd: "/tmp", parentSession: parentSessionFile },
-				{ type: "message", id: "user-1", parentId: null, message: { role: "user", content: "prompt" } },
-				{ type: "message", id: "assistant-1", parentId: "user-1", message: { role: "assistant", content: [{ type: "toolCall", id: "call-a", name: "read", arguments: {} }, { type: "toolCall", id: "call-b", name: "subagent", arguments: {} }] } },
-				{ type: "message", id: "result-a", parentId: "assistant-1", message: { role: "toolResult", toolCallId: "call-a", content: [{ type: "text", text: "file" }] } },
-			]);
-			const resolver = createForkContextResolver({
-				getSessionFile: () => parentSessionFile,
-				getLeafId: () => "result-a",
-			}, "fork", {
-				runDirName: () => "child-run",
-				openSession: () => ({ createBranchedSession: () => childSessionFile }),
-			});
-
-			assert.equal(resolver.sessionFileForIndex(0), childSessionFile);
-			const written = fs.readFileSync(childSessionFile, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
-			assert.equal(written.length, 2);
-			assert.equal(written.at(-1).message.role, "user");
-		} finally {
-			fs.rmSync(tempDir, { recursive: true, force: true });
-		}
-	});
-
-	it("drops an in-flight tool call even when a label ends the branch", () => {
-		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-labelled-tool-call-"));
-		try {
-			const parentSessionFile = path.join(tempDir, "parent.jsonl");
-			const childSessionFile = path.join(tempDir, "child.jsonl");
-			writeMinimalSessionFile(parentSessionFile, "parent");
-			writeSessionJsonl(childSessionFile, [
-				{ type: "session", version: 1, id: "child", timestamp: "2026-12-06T00:00:00.000Z", cwd: "/tmp", parentSession: parentSessionFile },
-				{ type: "message", id: "user-1", parentId: null, message: { role: "user", content: "prompt" } },
-				{ type: "message", id: "assistant-1", parentId: "user-1", message: { role: "assistant", content: [{ type: "toolCall", id: "call-live", name: "subagent", arguments: {} }] } },
-				{ type: "label", id: "label-1", parentId: "assistant-1", timestamp: "2026-12-06T00:00:03.000Z", targetId: "assistant-1", label: "launch" },
-			]);
-			const resolver = createForkContextResolver({
-				getSessionFile: () => parentSessionFile,
-				getLeafId: () => "label-1",
-			}, "fork", {
-				runDirName: () => "child-run",
-				openSession: () => ({ createBranchedSession: () => childSessionFile }),
-			});
-
-			assert.equal(resolver.sessionFileForIndex(0), childSessionFile);
-			const written = fs.readFileSync(childSessionFile, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
-			assert.equal(written.length, 2);
-			assert.equal(written.at(-1).message.role, "user");
-		} finally {
-			fs.rmSync(tempDir, { recursive: true, force: true });
-		}
-	});
-
-	it("keeps a labelled branch whose tool calls are answered", () => {
-		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-labelled-answered-"));
-		try {
-			const parentSessionFile = path.join(tempDir, "parent.jsonl");
-			const childSessionFile = path.join(tempDir, "child.jsonl");
-			writeMinimalSessionFile(parentSessionFile, "parent");
-			writeSessionJsonl(childSessionFile, [
-				{ type: "session", version: 1, id: "child", timestamp: "2026-12-06T00:00:00.000Z", cwd: "/tmp", parentSession: parentSessionFile },
-				{ type: "message", id: "user-1", parentId: null, message: { role: "user", content: "prompt" } },
-				{ type: "message", id: "assistant-1", parentId: "user-1", message: { role: "assistant", content: [{ type: "toolCall", id: "call-done", name: "read", arguments: {} }] } },
-				{ type: "message", id: "result-1", parentId: "assistant-1", message: { role: "toolResult", toolCallId: "call-done", content: [{ type: "text", text: "file" }] } },
-				{ type: "label", id: "label-1", parentId: "result-1", timestamp: "2026-12-06T00:00:03.000Z", targetId: "result-1", label: "read" },
-			]);
-			const resolver = createForkContextResolver({
-				getSessionFile: () => parentSessionFile,
-				getLeafId: () => "label-1",
-			}, "fork", {
-				runDirName: () => "child-run",
-				openSession: () => ({ createBranchedSession: () => childSessionFile }),
-			});
-
-			const original = fs.readFileSync(childSessionFile, "utf-8");
-			assert.equal(resolver.sessionFileForIndex(0), childSessionFile);
-			assert.equal(fs.readFileSync(childSessionFile, "utf-8"), original);
-		} finally {
-			fs.rmSync(tempDir, { recursive: true, force: true });
-		}
-	});
-
-	it("drops a partially answered message when a notice sits between it and its result", () => {
-		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-notice-between-calls-"));
-		try {
-			const parentSessionFile = path.join(tempDir, "parent.jsonl");
-			const childSessionFile = path.join(tempDir, "child.jsonl");
-			writeMinimalSessionFile(parentSessionFile, "parent");
-			writeSessionJsonl(childSessionFile, [
-				{ type: "session", version: 1, id: "child", timestamp: "2026-12-06T00:00:00.000Z", cwd: "/tmp", parentSession: parentSessionFile },
-				{ type: "message", id: "user-1", parentId: null, message: { role: "user", content: "prompt" } },
-				{ type: "message", id: "assistant-1", parentId: "user-1", message: { role: "assistant", content: [{ type: "toolCall", id: "call-a", name: "read", arguments: {} }, { type: "toolCall", id: "call-b", name: "subagent", arguments: {} }] } },
-				{ type: "custom_message", id: "notice-1", parentId: "assistant-1", customType: "subagent-notify", content: "child finished", display: true },
-				{ type: "message", id: "result-a", parentId: "notice-1", message: { role: "toolResult", toolCallId: "call-a", content: [{ type: "text", text: "file" }] } },
-			]);
-			const resolver = createForkContextResolver({
-				getSessionFile: () => parentSessionFile,
-				getLeafId: () => "result-a",
-			}, "fork", {
-				runDirName: () => "child-run",
-				openSession: () => ({ createBranchedSession: () => childSessionFile }),
-			});
-
-			assert.equal(resolver.sessionFileForIndex(0), childSessionFile);
-			const written = fs.readFileSync(childSessionFile, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
-			assert.equal(written.length, 2);
-			assert.equal(written.at(-1).message.role, "user");
-		} finally {
-			fs.rmSync(tempDir, { recursive: true, force: true });
-		}
-	});
-
-	it("drops a trailing unanswered tool call when persisting a fork from manager entries", () => {
-		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-live-tool-call-fallback-"));
-		try {
-			const parentSessionFile = path.join(tempDir, "parent.jsonl");
-			const childSessionFile = path.join(tempDir, "child.jsonl");
-			writeMinimalSessionFile(parentSessionFile, "parent");
-			const header = { type: "session", version: 1, id: "child", timestamp: "2026-12-06T00:00:00.000Z", cwd: "/tmp", parentSession: parentSessionFile };
-			const entries = [
-				{ type: "message", id: "user-1", parentId: null, message: { role: "user", content: "prompt" } },
-				{ type: "message", id: "assistant-1", parentId: "user-1", message: { role: "assistant", content: [{ type: "text", text: "checking" }, { type: "toolCall", id: "call-live", name: "subagent", arguments: {} }] } },
-			];
-			const resolver = createForkContextResolver({
-				getSessionFile: () => parentSessionFile,
-				getLeafId: () => "assistant-1",
-			}, "fork", {
-				runDirName: () => "child-run",
-				openSession: () => ({
-					createBranchedSession: () => childSessionFile,
-					getHeader: () => header,
-					getEntries: () => entries,
-				}),
-			});
-
-			assert.equal(resolver.sessionFileForIndex(0), childSessionFile);
-			const written = fs.readFileSync(childSessionFile, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
-			assert.equal(written.length, 2);
-			assert.equal(written.at(-1).message.role, "user");
-		} finally {
-			fs.rmSync(tempDir, { recursive: true, force: true });
-		}
+	it("ends a fork at its last fully answered message", () => {
+		assert.deepEqual(ids(forkedEntries([user, calls("read", "call-read"), result("call-read"), calls("launch", "call-live")])), ["user", "read", "result-call-read"]);
+		assert.deepEqual(ids(forkedEntries([user, calls("parallel", "call-a", "call-b"), result("call-a")])), ["user"], "a partial result goes with its message");
+		assert.deepEqual(ids(forkedEntries([user, calls("parallel", "call-a", "call-b"), { type: "custom_message", id: "notice", customType: "subagent-notify", content: "child finished", display: true }, result("call-a")])), ["user"], "so does a notice between them");
+		assert.deepEqual(ids(forkedEntries([user, calls("launch", "call-live"), { type: "label", id: "label", targetId: "launch", label: "launch" }])), ["user"], "and a label after the message");
+		assert.deepEqual(ids(forkedEntries([user, calls("launch", "call-live")], { persistedByResolver: true })), ["user"], "when Pi left the branched file to the resolver");
 	});
 
 	it("fails clearly when branch extraction returns a missing child file without fallback state", () => {
