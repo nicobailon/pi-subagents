@@ -170,13 +170,21 @@ describe("a forked child's requests", () => {
 describe("a forked child's session-affinity header", () => {
 	const anthropic = (compat?: Record<string, unknown>, id = "claude") => ({ api: "anthropic-messages", provider: "gateway", id, ...(compat ? { compat } : {}) }) as never;
 	const reply = (timestamp: number, model: string) => ({ role: "assistant", content: [], api: "anthropic-messages", provider: "gateway", model, timestamp }) as unknown as Message;
-	const parentModel = modelBefore([reply(30, "claude"), user(FORKED_AT + 1), reply(FORKED_AT + 2, "other")], FORKED_AT);
+	const projected = (...messages: Message[]) => messages.map((message) => ({ sourceEntry: { type: "message" }, messages: [message] })) as never[];
+	const parentModel = modelBefore(projected(reply(30, "claude"), user(FORKED_AT + 1), reply(FORKED_AT + 2, "other")), FORKED_AT);
 
 	it("names the parent session where Pi sends one", () => {
 		const headers: Record<string, string> = {};
 		applyForkSessionAffinity(headers, anthropic({ sendSessionAffinityHeaders: true, sessionAffinityFormat: "openrouter" }), "parent-session", parentModel);
 		applyForkSessionAffinity(headers, anthropic({ sendSessionAffinityHeaders: true }), "parent-session", parentModel);
 		assert.deepEqual(headers, { "x-session-id": "parent-session", "x-session-affinity": "parent-session" });
+	});
+
+	it("names the parent session when the fork was made in the parent's first turn", () => {
+		const startedOn = { sourceEntry: { type: "model_change", timestamp: new Date(10).toISOString(), provider: "gateway", modelId: "claude" }, messages: [] } as never;
+		const headers: Record<string, string> = {};
+		applyForkSessionAffinity(headers, anthropic({ sendSessionAffinityHeaders: true }), "parent-session", modelBefore([startedOn, ...projected(user(20))], FORKED_AT));
+		assert.deepEqual(headers, { "x-session-affinity": "parent-session" });
 	});
 
 	it("adds nothing where Pi sends no session-affinity header", () => {
@@ -488,7 +496,7 @@ describe("a child's context handler", () => {
 			registerTool: () => {},
 			events: { on: () => () => {} },
 		} as never, { fanoutChild: false, depth: 1, fast: false, ...config });
-		const ctx = { model: { api: "anthropic-messages" }, sessionManager: { getHeader: () => ({ id: "fork", timestamp: new Date(FORKED_AT).toISOString() }), buildSessionProjection: () => ({ messages: [] }) } };
+		const ctx = { model: { api: "anthropic-messages" }, sessionManager: { getHeader: () => ({ id: "fork", timestamp: new Date(FORKED_AT).toISOString() }), buildSessionProjection: () => ({ messages: [], entries: [] }) } };
 		return (messages: unknown[]) => (handlers.get("context_with_system")!({ messages }, ctx) as { messages: unknown[] } | undefined)?.messages ?? messages;
 	};
 	const notice = (timestamp: number) => ({ role: "custom", customType: "subagent-notify", content: "done", display: false, timestamp });

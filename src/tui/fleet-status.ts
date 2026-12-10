@@ -9,7 +9,7 @@ import { formatWorkflowJsonPreview } from "../workflows/scripted-workflow.ts";
 import { hostStepReportName, hostStepVerdictLabel } from "../runs/shared/host-step-status.ts";
 import { isStaleExtensionContextError } from "../shared/extension-context.ts";
 import { reportSessionWarning } from "../shared/session-warnings.ts";
-import { inlineWorkflowRenderKey } from "./render.ts";
+import { inlineWorkflowRenderKey, stepTaskSummary } from "./render.ts";
 import { runningTone } from "./running-tone.ts";
 import { childThinkingLevel, type ThinkingLevel } from "../shared/model-info.ts";
 import { formatWorkflowChecklistBottleneck, formatWorkflowChecklistPhase, formatWorkflowChecklistSummary, projectWorkflowChecklist, type WorkflowChecklistPhase, type WorkflowChecklistProjection } from "../workflows/workflow-checklist.ts";
@@ -62,6 +62,8 @@ type FleetStatusEntry = {
 	displayLabel?: string;
 	modelThinking?: string;
 	description?: string;
+	/** The child's task summary shown on its row, from the same source as the async status card. */
+	task?: string;
 	startedAt: number;
 	tokens: number;
 	window?: number;
@@ -404,12 +406,14 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 				const modelThinking = formatModelThinking(child.model, child.thinking) || undefined;
 				const childNestedChildren = nestedChildrenByParentStep.get(child.index)
 					?? (control.activeChildren.size === 1 && nestedChildren.length ? nestedChildren : undefined);
+				const task = stepTaskSummary({ sessionName: child.sessionName }, child.agent);
 				entries.push({
 					key: `foreground-active:${control.runId}:${child.index}`,
 					...(linkedParentKey ? { parentKey: linkedParentKey } : {}),
 					agent: child.agent,
 					...(modelThinking ? { modelThinking } : {}),
 					description: foregroundDescription(control, child.description),
+					...(task ? { task } : {}),
 					startedAt: child.startedAt,
 					tokens: child.tokens ?? 0,
 					...(child.window !== undefined ? { window: child.window } : {}),
@@ -420,12 +424,14 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 			continue;
 		}
 		const modelThinking = formatModelThinking(control.model, control.thinking) || undefined;
+		const task = stepTaskSummary({ sessionName: control.sessionName }, control.currentAgent);
 		entries.push({
 			key: `foreground-active:${control.runId}:${control.currentIndex ?? 0}`,
 			...(linkedParentKey ? { parentKey: linkedParentKey } : {}),
 			agent: control.currentAgent ?? control.mode,
 			...(modelThinking ? { modelThinking } : {}),
 			description: foregroundDescription(control, control.description),
+			...(task ? { task } : {}),
 			startedAt: control.startedAt,
 			tokens: control.tokens ?? 0,
 			...(control.window !== undefined ? { window: control.window } : {}),
@@ -492,6 +498,8 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 			const index = step.index ?? offset;
 			if (step.status === "pending" && job.mode === "chain" && !job.activeParallelGroup && index !== (job.currentStep ?? 0)) continue;
 			const modelThinking = formatModelThinking(step.model, step.thinking) || undefined;
+			// A labeled step already names itself in its display label.
+			const task = step.label ? undefined : stepTaskSummary(step, step.agent);
 			entries.push({
 				key: `async:${job.asyncId}:${index}`,
 				...(linkedParentKey ? { parentKey: linkedParentKey } : {}),
@@ -499,6 +507,7 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 				...(step.label ? { displayLabel: `${step.label} (${step.agent})` } : {}),
 				...(modelThinking ? { modelThinking } : {}),
 				description: step.description ?? job.description,
+				...(task ? { task } : {}),
 				startedAt: step.startedAt ?? startedAt,
 				tokens: step.tokens?.total ?? (steps.length === 1 ? job.totalTokens?.total ?? 0 : 0),
 				...((step.tokens?.window ?? (steps.length === 1 ? job.totalTokens?.window : undefined)) !== undefined
@@ -892,7 +901,9 @@ export class SubagentFleetStatus {
 		const checklist = entry.workflowWrapper && entry.workflowChecklist
 			? ` · checklist ${formatWorkflowChecklistSummary(entry.workflowChecklist)}${entry.workflowChecklist.bottleneck ? ` · bottleneck ${formatWorkflowChecklistBottleneck(entry.workflowChecklist.bottleneck)}` : ""}`
 			: "";
-		const left = `${prefix} ${this.bullet(rosterIndex, selectedIndex, theme)} ${theme.fg(fleetAgentIdentityColor(entry.agent), agent)} · ${entry.state}${checklist}`;
+		// The coverage check renders unclipped; a truncated task must not count as hidden workflow progress.
+		const task = entry.task && !unclipped ? ` · ${entry.task}` : "";
+		const left = `${prefix} ${this.bullet(rosterIndex, selectedIndex, theme)} ${theme.fg(fleetAgentIdentityColor(entry.agent), agent)} · ${entry.state}${checklist}${task}`;
 		const elapsed = Date.now() - entry.startedAt;
 		const rightText = entry.projectPane
 			? `${entry.projectPane.summary ?? "—"} · ${formatFleetElapsed(Date.now() - entry.projectPane.refreshedAt)} ago`
@@ -1023,6 +1034,7 @@ export class SubagentFleetStatus {
 					entry.state,
 					entry.modelThinking,
 					entry.description,
+					entry.task,
 					entry.external,
 					Math.round((now - entry.startedAt) / 1000),
 					entry.tokens,

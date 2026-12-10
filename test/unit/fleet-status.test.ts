@@ -1007,7 +1007,7 @@ describe("below-editor subagent FleetView", () => {
 				agent: `nested-${index}`,
 			})),
 			activeChildren: new Map([
-				[0, { index: 0, agent: "reviewer", description: "Review correctness", startedAt: 11, updatedAt: 21, tokens: 100 }],
+				[0, { index: 0, agent: "reviewer", description: "Review correctness", sessionName: "reviewer: Check the retry path", startedAt: 11, updatedAt: 21, tokens: 100 }],
 				[1, { index: 1, agent: "reviewer", description: "Review quality", startedAt: 12, updatedAt: 22, tokens: 200 }],
 				[2, { index: 2, agent: "reviewer", description: "Review tests", startedAt: 13, updatedAt: 23, tokens: 300 }],
 			]),
@@ -1020,6 +1020,7 @@ describe("below-editor subagent FleetView", () => {
 			"foreground-active:parallel:2",
 		]);
 		assert.deepEqual(entries.map((entry) => entry.description), ["Review correctness", "Review quality", "Review tests"]);
+		assert.deepEqual(entries.map((entry) => entry.task), ["Check the retry path", undefined, undefined]);
 		assert.deepEqual(entries.map((entry) => entry.nestedChildren?.map((child) => child.id)), [["nested-0"], ["nested-1"], ["nested-2"]]);
 		assert.deepEqual(collectFleetSnapshot(state).items.map((item) => item.key), entries.map((entry) => entry.key));
 	});
@@ -1632,7 +1633,7 @@ describe("below-editor subagent FleetView", () => {
 		assert.deepEqual(statusKeys, inspectorKeys);
 	});
 
-	it("hides tracked async task descriptions and shows per-child token totals", () => {
+	it("shows each async child's task on its row with per-child token totals", () => {
 		const state = stateForTest();
 		state.asyncJobs.set("async-run", {
 			asyncId: "async-run",
@@ -1643,8 +1644,8 @@ describe("below-editor subagent FleetView", () => {
 			startedAt: 100,
 			updatedAt: 200,
 			steps: [
-				{ agent: "reviewer", index: 0, status: "running", description: "Review only authentication", startedAt: 120, model: "openai/gpt-5", thinking: "medium", tokens: { input: 4_000, output: 200, total: 4_200 } },
-				{ agent: "worker", index: 1, status: "running", description: "Implement only billing", startedAt: 121, tokens: { input: 100, output: 20, total: 120 } },
+				{ agent: "reviewer", index: 0, status: "running", description: "[prompt redacted]", sessionName: "reviewer: Review only authentication", startedAt: 120, model: "openai/gpt-5", thinking: "medium", tokens: { input: 4_000, output: 200, total: 4_200 } },
+				{ agent: "worker", index: 1, status: "running", description: "[prompt redacted]", sessionName: "worker: Implement only billing", startedAt: 121, tokens: { input: 100, output: 20, total: 120 } },
 			],
 		});
 		const fleet = new SubagentFleetStatus(state, () => {}, { refreshMs: 60_000 });
@@ -1666,10 +1667,11 @@ describe("below-editor subagent FleetView", () => {
 			const component = widgetFactory!(tui, theme);
 			assert.deepEqual(fleet.handleKey("\x1b[B"), { consume: true });
 			const lines = component.render(180);
-			assert.ok(lines.some((line) => line.includes("reviewer (openai/gpt-5 · thinking medium)")));
-			assert.ok(lines.some((line) => line.includes("worker")));
-			assert.ok(lines.every((line) => !line.includes("Review only authentication") && !line.includes("Implement only billing") && !line.includes("Review the authentication changes")));
-			assert.ok(lines.some((line) => line.includes("↓ 4.2k tokens")));
+			assert.ok(lines.some((line) => line.includes("reviewer (openai/gpt-5 · thinking medium) · running · Review only authentication") && line.includes("↓ 4.2k tokens")));
+			assert.ok(lines.some((line) => line.includes("worker · running · Implement only billing")));
+			assert.ok(lines.every((line) => !line.includes("Review the authentication changes") && !line.includes("prompt redacted")));
+			const narrow = component.render(70).find((line) => line.includes("reviewer"))!;
+			assert.ok(visibleWidth(narrow) <= 70 && narrow.includes("↓ 4.2k tokens"), narrow);
 		} finally {
 			fleet.dispose();
 		}
