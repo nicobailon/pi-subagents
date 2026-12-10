@@ -410,7 +410,7 @@ describe("the parent session's subagent tools", () => {
 		assert.equal(mockPi.callCount(), 0, "nothing ran");
 	});
 
-	it("end a background tasks or workflow launch whose run could not be created with what to do", { timeout: 60_000 }, async () => {
+	it("end a background tasks or workflow launch whose run could not be created with what to do", { timeout: 60_000, skip: process.platform === "win32" ? "a read-only folder still takes new entries on Windows" : undefined }, async () => {
 		const startLine = "Retry the same call once; if it fails again, report this error and the run's state to the user, since doing the work another way needs their approval.";
 		mockPi.reset();
 		const session = await startParent([
