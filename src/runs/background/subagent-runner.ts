@@ -2899,6 +2899,7 @@ export async function runSubagent(
 	const markSteeringAttention = (index: number): void => {
 		const step = statusPayload.steps[index];
 		if (step) step.activityState = "needs_attention";
+		stepAttentionCauses.delete(index);
 		statusPayload.activityState = "needs_attention";
 	};
 	const emitSteeringEvent = (type: string, request: SteerRequest, index?: number, extra: Record<string, unknown> = {}): void => {
@@ -3162,6 +3163,8 @@ export async function runSubagent(
 			if (typeof startedCallId === "string" && startedCallId) pendingToolResultsByCallId[flatIndex]!.set(startedCallId, pending);
 			statusPayload.toolCount = (statusPayload.toolCount ?? 0) + 1;
 			syncTopLevelCurrentTool();
+			// Waiting for a reply keeps attention after the long-open tool closes.
+			if (controlConfig.enabled && blocksSupervisor) stepAttentionCauses.delete(flatIndex);
 			if (controlConfig.enabled && blocksSupervisor && step.activityState !== "needs_attention") {
 				const previous = step.activityState;
 				step.activityState = "needs_attention";
@@ -3236,10 +3239,12 @@ export async function runSubagent(
 					error: resultText.split("\n").find((line) => line.trim())?.trim().slice(0, 180) ?? "mutating tool failed",
 					ts: now,
 				}), mutatingFailureWindowMs);
-				if (controlConfig.enabled && shouldEscalateMutatingFailures(state, controlConfig.failedToolAttemptsBeforeAttention) && step.activityState !== "needs_attention") {
+				const escalate = controlConfig.enabled && shouldEscalateMutatingFailures(state, controlConfig.failedToolAttemptsBeforeAttention);
+				// Repeated failures keep attention after the long-open tool closes.
+				if (escalate) stepAttentionCauses.delete(flatIndex);
+				if (escalate && step.activityState !== "needs_attention") {
 					const previous = step.activityState;
 					step.activityState = "needs_attention";
-					stepAttentionCauses.delete(flatIndex);
 					statusPayload.activityState = "needs_attention";
 					appendControlEvent(buildControlEvent(omitUndefinedProperties({
 						type: "needs_attention",

@@ -1235,6 +1235,43 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.equal(result.success, true);
 	});
 
+	it("keeps needs_attention that a supervisor request or repeated failures raised while the long-open command was showing", { timeout: 40_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const failedEdit = [events.toolStart("edit", { path: "a.ts" }), events.toolEnd("edit"), events.toolResult("edit", "No exact match found for a.ts", true)];
+		const overlaps = {
+			supervisor: [{ type: "tool_execution_start", toolCallId: "decision", toolName: "contact_supervisor", args: { reason: "need_decision", message: "Choose" } }],
+			failures: [...failedEdit, ...failedEdit, ...failedEdit],
+		};
+		for (const [name, overlap] of Object.entries(overlaps)) {
+			const id = `async-attention-overlap-${name}-${Date.now().toString(36)}`;
+			const noticed = path.join(tempDir, `${id}.noticed`);
+			const release = path.join(tempDir, `${id}.release`);
+			mockPi.onCall({ steps: [
+				{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-slow", toolName: "bash", args: { command: "make" } }] },
+				{ waitForPath: noticed, jsonl: [...overlap, { type: "tool_execution_end", toolCallId: "bash-slow", toolName: "bash" }, events.toolResult("bash", "done")] },
+				{ waitForPath: release, jsonl: [events.assistantMessage("Done")] },
+			] });
+			executeAsyncSingle(id, {
+				agent: "worker", task: "Build", agentConfig: makeAgent("worker"),
+				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+				shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+				controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 500, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+			});
+			try {
+				await waitForAsyncState(id, (status) => status.steps?.[0]?.activityState === "needs_attention");
+				fs.writeFileSync(noticed, "");
+				await waitForAsyncState(id, (status) => status.steps?.[0]?.recentTools?.some((tool) => tool.tool === "bash") === true);
+				// Let the 1 s activity tick run after the command closed.
+				await new Promise((resolve) => setTimeout(resolve, 2_500));
+				const status = await waitForAsyncState(id, () => true);
+				assert.equal(status.steps?.[0]?.activityState, "needs_attention", name);
+			} finally {
+				fs.writeFileSync(release, "");
+				await waitForAsyncResultFile(id);
+			}
+		}
+	});
+
 	it("checks in on a background run with no deadline instead of stopping it, and not on a run with a deadline", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		for (const timeoutMs of [undefined, 60_000]) {
 			mockPi.onCall({ steps: [
