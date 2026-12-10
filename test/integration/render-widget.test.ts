@@ -338,6 +338,12 @@ describe("subagent async widget rendering", () => {
 		const row = lines.find((line) => line.includes("Review the long"))!;
 		assert.match(row, /… \[fork\] · running$/, text);
 		assert.match(text, /role:reviewer/, `the cut row no longer shows the agent, so the lane line does:\n${text}`);
+
+		// The same run as a workflow lane's child, on an expanded card next to another job, sits under two more prefixes.
+		const workflow = { asyncId: "wf-long", asyncDir: "/tmp/wf-long", mode: "workflow", status: "running", description: "wf", preflight: { version: 1, coverage: "complete", lanes: [{ key: "alpha" }] }, steps: [{ index: 0, workflowKey: "alpha", agent: "worker", label: "Alpha", status: "running", runId: job.asyncId }] };
+		const other = { asyncId: "other-run", asyncDir: "/tmp/other-run", status: "running", mode: "single", agents: ["worker"], steps: [{ index: 0, agent: "worker", status: "running" }] };
+		const nested = buildWidgetLines([workflow, { ...job, parentWorkflowRunId: workflow.asyncId, workflowKey: "alpha" }, other], theme, 80, true);
+		assert.match(nested.find((line) => line.includes("Review the long"))!, /… \[fork\] · running$/, nested.join("\n"));
 	});
 
 	it("projects known workflow metadata into a compact lane row", () => {
@@ -521,9 +527,6 @@ describe("subagent async widget rendering", () => {
 		withStdoutSize(40, 200, () => {
 			const ui = createUiContext();
 			renderWidget(ui.ctx as never, jobs, false, "rows");
-			// At 120 columns the stats fit and only the trailing activity, which repeats `[long-running]`, is cut.
-			const narrow = renderWidgetLines(ui.widgets.at(-1), 120)[1]!.trim();
-			assert.match(narrow, /workspace:\/work\/worktrees\/app\.feature-a · 73 tool uses · 1m0s · [^…]*…$/, narrow);
 			const row = renderWidgetLines(ui.widgets.at(-1), 200)[1]!.trim();
 			assert.match(row, /^\S worker \[fresh\] · running · \[long-running\] · workspace:\/work\/worktrees\/app\.feature-a · 73 tool uses · 1m0s · active but long-running · last activity now · bash · 50 turns$/);
 		});

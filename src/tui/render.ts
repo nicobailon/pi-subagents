@@ -3354,7 +3354,7 @@ function widgetLaneEvidenceLines(run: WorkflowLaneRun, theme: Theme, width: numb
 		// one step keeps the step evidence the old card showed.
 		if (agentRows) {
 			const childProjection = { ...buildWorkflowWidgetProjection(child), ...(sessionCwd !== undefined ? { sessionCwd } : {}) };
-			for (const line of foregroundStyleWidgetDetails(child, theme, true, width, frame, childProjection, fullTask)) lines.push(`  ${line}`);
+			for (const line of foregroundStyleWidgetDetails(child, theme, true, width - 2, frame, childProjection, fullTask)) lines.push(`  ${line}`);
 		} else if (step) lines.push(...foregroundStyleWidgetStepLines(stage.job, theme, step, "Step", 1, 1, true, width, frame, { detailIndent: "    ", fullTask, laneSummary: false, laneChips: several ? [] : [run.items[0]?.context ?? step.context], sessionCwd }).slice(1));
 		const shownError = !agentRows ? step?.error?.trim() || step?.execution?.error?.trim() : undefined;
 		const itemError = run.items.find((item) => item.key === stage.key)?.error?.trim();
