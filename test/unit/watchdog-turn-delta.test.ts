@@ -153,27 +153,37 @@ describe("watchdog turn delta formatter", () => {
 		assert.match(delta, /validated structured output is the terminal response/);
 	});
 
-	it("counts subagent workflow launches in every workflow form as orchestration activity", () => {
-		const calls = [{ workflow: true }, { workflow: "./ci/sweep.js" }, { workflow: "review" }, { workflowScript: "return 1" }]
-			.map((args, index) => ({ type: "toolCall", id: `call-${index}`, name: "subagent", arguments: args }));
+	it("counts launches with subagent and subagent_workflow in every source form as orchestration activity", () => {
+		const calls = [
+			{ name: "subagent", arguments: { agent: "probe", task: "Inspect" } },
+			...[{}, { file: "./ci/sweep.js" }, { name: "review" }, { script: "return 1" }].map((args) => ({ name: "subagent_workflow", arguments: args })),
+		].map((call, index) => ({ type: "toolCall", id: `call-${index}`, ...call }));
 		const activity = formatWatchdogOrchestrationActivity({
 			type: "turn_end",
 			message: { content: calls },
-			toolResults: calls.map((call) => ({ role: "toolResult", toolCallId: call.id, toolName: "subagent", content: [{ type: "text", text: `launched ${call.id}` }] })),
+			toolResults: calls.map((call) => ({ role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: `launched ${call.id}` }] })),
 		});
-		for (const id of ["call-0", "call-1", "call-2"]) assert.match(activity, new RegExp(`launched ${id}`));
-		assert.doesNotMatch(activity, /launched call-3/);
+		for (const id of ["call-0", "call-1", "call-2", "call-3", "call-4"]) assert.match(activity, new RegExp(`launched ${id}\\b`));
 	});
 
-	it("counts launches and actions whose fields arrive inside args as orchestration activity", () => {
-		const calls = [{ args: { agent: "probe", task: "Inspect" } }, { args: { action: "status" } }, { args: { workflow: "parallel", args: { tasks: [] } } }]
-			.map((args, index) => ({ type: "toolCall", id: `call-${index}`, name: "subagent", arguments: args }));
+	it("counts typed subagent tool calls as orchestration activity, except agent listing, debug and child views, and validation", () => {
+		const calls = [
+			{ name: "subagent_status", arguments: { id: "r-1" } },
+			{ name: "subagent_wait", arguments: { id: "r-1" } },
+			{ name: "subagent_workflow", arguments: { file: "./ci/sweep.js" } },
+			{ name: "subagent_agents", arguments: {} },
+			{ name: "subagent_status", arguments: { id: "r-1", view: "debug" } },
+			{ name: "subagent_workflow", arguments: { file: "./ci/sweep.js", validate: true } },
+			{ name: "subagent", arguments: { tasks: [{ agent: "scout", task: "a" }, { agent: "scout", task: "b" }] } },
+		].map((call, index) => ({ type: "toolCall", id: `call-${index}`, ...call }));
 		const activity = formatWatchdogOrchestrationActivity({
 			type: "turn_end",
 			message: { content: calls },
-			toolResults: calls.map((call) => ({ role: "toolResult", toolCallId: call.id, toolName: "subagent", content: [{ type: "text", text: `launched ${call.id}` }] })),
+			toolResults: calls.map((call) => ({ role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: `answered ${call.id}` }] })),
 		});
-		for (const id of ["call-0", "call-1", "call-2"]) assert.match(activity, new RegExp(`launched ${id}`));
+		for (const id of ["call-0", "call-1", "call-2", "call-6"]) assert.match(activity, new RegExp(`answered ${id}\\b`));
+		for (const id of ["call-3", "call-4", "call-5"]) assert.doesNotMatch(activity, new RegExp(`answered ${id}\\b`));
+		assert.match(activity, /Tool call: subagent_wait/);
 	});
 
 	it("keeps only answered contact_supervisor decision and interview requests as supervisor replies", () => {

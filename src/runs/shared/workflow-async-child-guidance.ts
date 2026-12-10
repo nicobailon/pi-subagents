@@ -1,4 +1,5 @@
 import type { AsyncStatus, SubagentState } from "../../shared/types.ts";
+import { toolCall } from "../../shared/tool-call.ts";
 
 /** Projection-only guidance, not a control route or proof of current child liveness. */
 export function workflowAsyncChildSteeringGuidance(status: AsyncStatus, state?: SubagentState): string[] {
@@ -13,6 +14,6 @@ export function workflowAsyncChildSteeringGuidance(status: AsyncStatus, state?: 
 	if (ids.size === 0) return [];
 	return [
 		"Async children recorded as running; direct steering rechecks controls. Choose an exact child ID (queued does not mean consumed):",
-		...[...ids].map((id) => `  subagent({ action: "steer", id: "${id}", message: "...", options: { mode: "follow_up" } })`),
+		...[...ids].map((id) => `  ${toolCall("subagent_steer", { id, message: "...", mode: "follow_up" })}`),
 	];
 }

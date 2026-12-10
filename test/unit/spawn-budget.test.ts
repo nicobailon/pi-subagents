@@ -76,6 +76,7 @@ describe("spawn budget", () => {
 
 		const rejected = grantSpawnBudget(state, capped, "session-a", 2, 200);
 		assert.match(rejected.error ?? "", /2 requested but only 1/);
+		assert.equal(grantSpawnBudget(state, capped, "session-a", 0, 200).error, "subagent_spawn_budget requires additional to be a positive integer.");
 		assert.equal(rejected.snapshot.limit, 7);
 
 		const final = grantSpawnBudget(state, capped, "session-a", 1, 300);

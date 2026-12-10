@@ -10,7 +10,7 @@ import { SUBAGENT_ASYNC_COMPLETE_EVENT } from "../../src/shared/types.ts";
 import { createMockPi } from "../support/mock-pi.ts";
 
 type Session = Awaited<ReturnType<typeof createAgentSession>>["session"];
-type Parent = { session: Session; replies: Array<Record<string, unknown> | string>; completions: number; completed?: () => void };
+type Parent = { session: Session; replies: Array<[string, Record<string, unknown>] | string>; completions: number; completed?: () => void };
 
 const mockPi = createMockPi();
 const priorAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -31,7 +31,7 @@ async function startParent(config: Record<string, unknown> = {}): Promise<Parent
 	const faux = fauxProvider({ provider: "launch-task", models: [{ id: "local" }], tokensPerSecond: 100_000 });
 	faux.setResponses(Array.from({ length: 50 }, () => () => {
 		const next = state.replies.shift() ?? "ok";
-		return typeof next === "string" ? fauxAssistantMessage(next) : fauxAssistantMessage(fauxToolCall("subagent", next), { stopReason: "toolUse" });
+		return typeof next === "string" ? fauxAssistantMessage(next) : fauxAssistantMessage(fauxToolCall(next[0], next[1]), { stopReason: "toolUse" });
 	}));
 	const settingsManager = SettingsManager.inMemory({});
 	const resourceLoader = new DefaultResourceLoader({
@@ -55,9 +55,9 @@ async function startParent(config: Record<string, unknown> = {}): Promise<Parent
 	return state;
 }
 
-async function callSubagent(parent: Parent, args: Record<string, unknown>): Promise<void> {
+async function callTool(parent: Parent, tool: string, args: Record<string, unknown>): Promise<void> {
 	await parent.session.waitForIdle();
-	parent.replies.push({}, args, "ok");
+	parent.replies.push([tool, args], "ok");
 	await parent.session.prompt("go");
 }
 
@@ -87,27 +87,27 @@ after(async () => {
 
 it("a task a tool_call handler sets on subagent_launch is what the workflow child receives", { timeout: 60_000 }, async () => {
 	const parent = await startParent();
-	await callSubagent(parent, { async: false, options: { script: `return (await runs.run("one", { agent: "probe", task: "/better from a script" })).output;` } });
+	await callTool(parent, "subagent_workflow", { async: false, script: `return (await runs.run("one", { agent: "probe", task: "/better from a script" })).output;` });
 	assert.deepEqual(childPrompts(), ["Task: Deepened: from a script"]);
 
 	mockPi.reset();
 	mockPi.onCall({ output: "done" });
-	await callSubagent(parent, { workflow: "parallel", args: { tasks: [{ agent: "probe", task: "/better add a flag" }, { agent: "probe", task: "review the diff" }] }, async: false });
+	await callTool(parent, "subagent", { tasks: [{ agent: "probe", task: "/better add a flag" }, { agent: "probe", task: "review the diff" }], async: false });
 	assert.deepEqual(childPrompts().sort(), ["Task: Deepened: add a flag", "Task: review the diff"]);
 
 	// A background workflow starts its child after the subagent call has returned.
 	mockPi.reset();
 	mockPi.onCall({ output: "done" });
 	const target = parent.completions + 1;
-	await callSubagent(parent, { async: true, options: { script: `return (await runs.run("bg", { agent: "probe", task: "/better in the background" })).output;` } });
+	await callTool(parent, "subagent_workflow", { async: true, script: `return (await runs.run("bg", { agent: "probe", task: "/better in the background" })).output;` });
 	while (parent.completions < target) await new Promise<void>((resolve) => { parent.completed = resolve; });
 	assert.deepEqual(childPrompts(), ["Task: Deepened: in the background"]);
 });
 
 it("a chain step's task is offered after {previous} is filled in, and the change reaches that step", { timeout: 60_000 }, async () => {
-	// A top-level chain is accepted only when workflow scripts are off.
+	// A chain is accepted only when workflow scripts are off.
 	const parent = await startParent({ disabledFeatures: ["workflow-scripts"] });
-	await callSubagent(parent, { async: false, chain: [{ agent: "probe", task: "first step" }, { agent: "probe", task: "/better build on {previous}" }] });
+	await callTool(parent, "subagent", { async: false, options: { chain: [{ agent: "probe", task: "first step" }, { agent: "probe", task: "/better build on {previous}" }] } });
 	const prompts = childPrompts();
 	assert.equal(prompts.length, 2);
 	assert.equal(prompts[0], "Task: first step");

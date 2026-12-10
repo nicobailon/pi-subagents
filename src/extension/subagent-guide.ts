@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { GuideTopicView } from "../shared/types.ts";
 
 export const SUBAGENT_GUIDE_TOPICS = [
 	"overview",
@@ -82,14 +81,14 @@ function parseSections(topic: string, lines: string[]): GuideSection[] {
 
 function tableOfContents(topic: string, sections: GuideSection[]): string {
 	const rows = sections.map((section) => `${"  ".repeat(section.level - 2)}${section.address} — ${section.title}`);
-	return `Sections of guide topic '${topic}'. Read one with {action:"guide", topic:"<section address>"}:\n${rows.join("\n")}`;
+	return `Sections of guide topic '${topic}'. Read one with /subagents-guide <section address>:\n${rows.join("\n")}`;
 }
 
 function sectionText(lines: string[], section: GuideSection): string {
 	const text = lines.slice(section.start, section.end).join("\n").trim();
 	if (text.length <= SUBAGENT_GUIDE_SECTION_MAX_CHARS || !section.children.length) return text;
 	const intro = lines.slice(section.start, section.children[0]!.start).join("\n").trim();
-	return `${intro}\n\nSubsections (read one with {action:"guide", topic:"<address>"}):\n${section.children.map((child) => `${child.address} — ${child.title}`).join("\n")}`;
+	return `${intro}\n\nSubsections (read one with /subagents-guide <address>):\n${section.children.map((child) => `${child.address} — ${child.title}`).join("\n")}`;
 }
 
 function readGuideFiles(topic: string, files: string[], root: string): string[] {
@@ -102,35 +101,12 @@ function readGuideFiles(topic: string, files: string[], root: string): string[] 
 	}
 }
 
-function leadSentence(lines: readonly string[]): string {
-	let frontmatter = false;
-	let fence: string | undefined;
-	for (const raw of lines) {
-		const line = raw.trim();
-		const marker = /^(```+|~~~+)/.exec(line)?.[1];
-		if (marker) {
-			if (!fence) fence = marker;
-			else if (marker.startsWith(fence)) fence = undefined;
-			continue;
-		}
-		if (fence) continue;
-		if (line === "---") {
-			frontmatter = !frontmatter;
-			continue;
-		}
-		if (frontmatter || !line || /^(#|<|!|\[|\||>|- |\* |\d+\. )/.test(line)) continue;
-		const plain = line.replace(/`/g, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
-		return /^.*?[.!?](?=\s|$)/.exec(plain)?.[0] ?? plain;
-	}
-	return "";
-}
-
 /** Docs-backed topics return their intro and table of contents; `topic/section` returns one section. */
 export function readSubagentGuide(topic = "overview", root = packageRoot): string {
 	return readSubagentGuideTopic(topic, root).text;
 }
 
-export function readSubagentGuideTopic(topic = "overview", root = packageRoot): { text: string; view?: GuideTopicView } {
+export function readSubagentGuideTopic(topic = "overview", root = packageRoot): { text: string } {
 	const separator = topic.indexOf("/");
 	const name = separator === -1 ? topic : topic.slice(0, separator);
 	const sectioned = isGuideTopic(name) && name !== "overview" && name !== "council";
@@ -141,15 +117,15 @@ export function readSubagentGuideTopic(topic = "overview", root = packageRoot): 
 		const files = name === "overview" ? ["README.md"] : COUNCIL_FILES;
 		const contents = readGuideFiles(name, files, root);
 		const text = files.length === 1 ? contents[0]! : contents.map((content, index) => `<!-- ${files[index]} -->\n\n${content}`).join("\n\n");
-		return { text, view: { title: name, lead: leadSentence(contents[0]!.split("\n")) } };
+		return { text };
 	}
 	const lines = readGuideFiles(name, [path.join("docs", `${name}.md`)], root)[0]!.split("\n");
 	const sections = parseSections(name, lines);
 	if (separator === -1) {
 		const intro = lines.slice(0, sections[0]?.start ?? lines.length).join("\n").trim();
-		return { text: `${intro}\n\n${tableOfContents(name, sections)}`, view: { title: name, lead: `${sections.length} sections` } };
+		return { text: `${intro}\n\n${tableOfContents(name, sections)}` };
 	}
 	const section = sections.find((candidate) => candidate.address === topic);
 	if (!section) return { text: `Unknown section '${topic}'. No files were changed.\n\n${tableOfContents(name, sections)}` };
-	return { text: sectionText(lines, section), view: { title: section.title.replace(/`/g, ""), lead: leadSentence(lines.slice(section.start + 1, section.end)) } };
+	return { text: sectionText(lines, section) };
 }

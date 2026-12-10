@@ -7,7 +7,7 @@ import { validateToolArguments, type AssistantMessage, type Message, type Model,
 import { ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import { convertResponsesMessages } from "@earendil-works/pi-ai/api/openai-responses-shared";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
-import { createEventBus, guideTaughtEntries as taughtEntries } from "../support/helpers.ts";
+import { createEventBus } from "../support/helpers.ts";
 import { RUNTIME_EXTENSION_ACK_EVENT } from "../../src/runs/shared/runtime-acknowledged-extensions.ts";
 import { clearStructuredOutputCaptures } from "../../src/runs/shared/structured-output.ts";
 import { getAgentDir } from "../../src/shared/utils.ts";
@@ -146,7 +146,7 @@ it("does not grant nested wait access for an invalid inherited route", async (t)
 	registerSubagentPromptRuntime({
 		on: () => {}, registerTool: (tool: { name: string; execute: Function }) => tools.set(tool.name, tool),
 	} as never, childConfig({ runtimeState: { currentSessionId: "owner" } as SubagentState, nestedRoute: { ...route, capabilityToken: "invalid" } }));
-	const result = await tools.get("subagent")!.execute("wait", { action: "wait", id: runId, timeoutMs: 1 }, undefined, undefined, { sessionManager: { buildContextEntries: taughtEntries } });
+	const result = await tools.get("subagent_wait")!.execute("wait", { id: runId, timeoutMs: 1 }, undefined, undefined, { sessionManager: { buildContextEntries: () => [] } });
 	assert.match(result.content[0].text, /No active run matched/);
 });
 
@@ -161,7 +161,7 @@ it("a child's subagent wait discovers nested personas and agent_end drains the s
 	const events = createEventBus();
 	const tools = new Map<string, { execute: Function }>();
 	const held: boolean[] = [];
-	const ctx = { hasUI: false, sessionManager: { getSessionFile: () => sessionId, getSessionId: () => "nested-child-session", buildContextEntries: taughtEntries } };
+	const ctx = { hasUI: false, sessionManager: { getSessionFile: () => sessionId, getSessionId: () => "nested-child-session", buildContextEntries: () => [] } };
 	const emit = async (event: string) => { for (const fn of handlers.get(event) ?? []) await fn({}, ctx); };
 	const writeStatus = (state: "running" | "complete") => {
 		fs.mkdirSync(asyncDir, { recursive: true });
@@ -180,8 +180,8 @@ it("a child's subagent wait discovers nested personas and agent_end drains the s
 		} as never, childConfig({ nestedRoute: route, holdFinalDrain: (value) => { held.push(value); } }));
 		await emit("session_start");
 		writeStatus("running");
-		const wait = tools.get("subagent")!;
-		const timed = await wait.execute("wait", { action: "wait", id: runId, timeoutMs: 1 }, undefined, undefined, ctx);
+		const wait = tools.get("subagent_wait")!;
+		const timed = await wait.execute("wait", { id: runId, timeoutMs: 1 }, undefined, undefined, ctx);
 		assert.deepEqual(timed.details.wait?.activeRunIds, [runId], "registered wait must discover its nested persona");
 
 		let settled = false;
@@ -195,7 +195,7 @@ it("a child's subagent wait discovers nested personas and agent_end drains the s
 		events.emit(SUBAGENT_ASYNC_COMPLETE_EVENT, undefined);
 		await draining;
 		assert.deepEqual(held, [true, false]);
-		const terminal = await wait.execute("collect", { action: "wait", id: runId }, undefined, undefined, ctx);
+		const terminal = await wait.execute("collect", { id: runId }, undefined, undefined, ctx);
 		assert.equal(terminal.details.completions?.[0]?.runId, runId);
 		const reference = terminal.content.map((part: { text?: string }) => part.text?.match(/Result \[[^\]]+\]: (.+)$/m)?.[1]).find(Boolean);
 		assert.ok(reference && fs.existsSync(reference), "model receives a readable result reference, not details alone");
@@ -222,7 +222,7 @@ it("fanout child subagent wait yields to a descendant's supervisor request while
 	const tools = new Map<string, { execute: Function }>();
 	const ctx = {
 		cwd: process.cwd(), hasUI: false, isIdle: () => false,
-		sessionManager: { getSessionFile: () => sessionFile, getSessionId: () => ownerSessionId, getEntries: () => [], buildContextEntries: taughtEntries },
+		sessionManager: { getSessionFile: () => sessionFile, getSessionId: () => ownerSessionId, getEntries: () => [], buildContextEntries: () => [] },
 	};
 	// SAFETY: this fixture supplies the registration/event APIs both child hooks use; other calls are inert.
 	const pi = new Proxy({
@@ -246,7 +246,7 @@ it("fanout child subagent wait yields to a descendant's supervisor request while
 		events.emit(SUBAGENT_ASYNC_STARTED_EVENT, { id: runId, asyncDir, sessionId: sessionFile, agents: ["worker"] });
 
 		const startedAt = Date.now();
-		const waiting = tools.get("subagent")!.execute("wait", { action: "wait", id: runId, timeoutMs: 3000 }, new AbortController().signal, undefined, ctx);
+		const waiting = tools.get("subagent_wait")!.execute("wait", { id: runId, timeoutMs: 3000 }, new AbortController().signal, undefined, ctx);
 		await new Promise((resolve) => setTimeout(resolve, 25));
 		ensureSupervisorChannelDir(channelDir);
 		fs.writeFileSync(path.join(channelDir, "requests", `${requestId}.json`), JSON.stringify({
@@ -929,6 +929,26 @@ describe("subagent prompt runtime", () => {
 		);
 	});
 
+	it("strips calls and results of every subagent tool from a child's context outside inherited fork history", () => {
+		const user = { role: "user", content: "Task" };
+		const statusResult = { role: "toolResult", toolName: "subagent_status", content: "Run r-1 is running" };
+		const waitResult = { role: "toolResult", toolName: "subagent_wait", content: "Run r-1 is done" };
+		const readResult = { role: "toolResult", toolName: "read", content: "file contents" };
+		const mixedAssistant = {
+			role: "assistant",
+			content: [
+				{ type: "toolCall", name: "subagent_workflow", input: { file: "./ci/sweep.js" } },
+				{ type: "toolCall", name: "read", input: { path: "README.md" } },
+			],
+		};
+		const pureStatusCall = { role: "assistant", content: [{ type: "toolCall", name: "subagent_status", input: { id: "r-1" } }] };
+
+		assert.deepEqual(
+			stripParentOnlySubagentMessages([user, statusResult, waitResult, readResult, mixedAssistant, pureStatusCall]),
+			[user, readResult, { role: "assistant", content: [{ type: "toolCall", name: "read", input: { path: "README.md" } }] }],
+		);
+	});
+
 	it("sanitizes non-portable tool ids in forked child context", () => {
 		const assistant = {
 			role: "assistant",
@@ -975,10 +995,10 @@ describe("subagent prompt runtime", () => {
 			},
 		} as { on(event: string, handler: (payload?: unknown) => unknown): void; getAllTools(): Array<{ name: string }>; registerTool(tool: { name: string }): void }, supervisorConfig());
 
-		assert.deepEqual(registered, ["subagent"]);
+		assert.deepEqual(registered, ["subagent_wait"]);
 		handlers.get("session_start")?.({});
 		await handlers.get("before_agent_start")?.({ systemPrompt: BASE_PROMPT });
-		assert.deepEqual(registered, ["subagent"]);
+		assert.deepEqual(registered, ["subagent_wait"]);
 	});
 
 	it("does not satisfy strict allowlists with native generic intercom", () => {
@@ -1002,12 +1022,12 @@ describe("subagent prompt runtime", () => {
 			}));
 
 			handlers.get("session_start")?.({});
-			assert.deepEqual(registered, ["subagent", "contact_supervisor"]);
+			assert.deepEqual(registered, ["subagent_wait", "contact_supervisor"]);
 			assert.throws(() => handlers.get("agent_start")?.({}), /requested unavailable child tools: read, grep, find, ls, bash, edit, write, intercom/);
 			assert.deepEqual(diagnostics, [{
 				agent: "scout",
 				required: ["read", "grep", "find", "ls", "bash", "edit", "write", "intercom"],
-				available: ["subagent", "contact_supervisor"],
+				available: ["subagent_wait", "contact_supervisor"],
 				missing: ["read", "grep", "find", "ls", "bash", "edit", "write", "intercom"],
 			}]);
 		}
@@ -1057,7 +1077,7 @@ describe("subagent prompt runtime", () => {
 		handlers.get("session_start")?.({});
 		await handlers.get("before_agent_start")?.({ systemPrompt: BASE_PROMPT });
 
-		assert.deepEqual(registered, ["subagent", "contact_supervisor"]);
+		assert.deepEqual(registered, ["subagent_wait", "contact_supervisor"]);
 	});
 
 	it("registers only native supervisor tools at runtime when pi-intercom is absent", async () => {
@@ -1076,10 +1096,10 @@ describe("subagent prompt runtime", () => {
 			} as { on(event: string, handler: (payload?: unknown) => unknown): void; getAllTools(): Array<{ name: string }>; registerTool(tool: { name: string }): void }, supervisorConfig());
 
 			handlers.get("session_start")?.({});
-			assert.deepEqual(registered, ["subagent", "contact_supervisor"]);
+			assert.deepEqual(registered, ["subagent_wait", "contact_supervisor"]);
 
 			await handlers.get("before_agent_start")?.({ systemPrompt: BASE_PROMPT });
-			assert.deepEqual(registered, ["subagent", "contact_supervisor"]);
+			assert.deepEqual(registered, ["subagent_wait", "contact_supervisor"]);
 		}
 	});
 

@@ -41,6 +41,15 @@ describe("collectSubagentCost workflow receipts", () => {
 		assert.equal(report.childTotal.input, 7);
 	});
 
+	it("counts results of every subagent tool, not only subagent itself", () => {
+		const usage = { input: 5, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.1, turns: 1 };
+		const { report } = collectWithErrors(["subagent_status", "subagent_wait", "subagent_workflow"].map((toolName) => (
+			{ type: "message", message: { role: "toolResult", toolName, details: { mode: "single", runId: `foreground-${toolName}-${process.pid}`, results: [{ agent: toolName, usage }] } } }
+		)));
+		assert.deepEqual(report.children.map((child) => child.agent), ["subagent_status", "subagent_wait", "subagent_workflow"]);
+		assert.equal(report.childTotal.input, 15);
+	});
+
 	it("counts a running async workflow without a receipt as unavailable without logging", () => {
 		const workflowRunId = `async-running-${process.pid}`;
 		const asyncDir = path.join(DIRS.async, workflowRunId);
