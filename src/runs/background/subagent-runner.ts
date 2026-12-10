@@ -2747,8 +2747,9 @@ export async function runSubagent(
 		.sort((left, right) => left.startedAt - right.startedAt)[0];
 	const supervisorAttentionSteps = new Map<number, ActivityState | undefined>();
 	// What raised a step's needs_attention, so the state clears once that condition no longer holds.
-	// Only the long-open tool notice is tracked: its condition is exact (that call has closed).
-	const stepAttentionCauses = new Map<number, { toolKey: string }>();
+	// Only the long-open tool notice is tracked: its condition is exact (every noticed call has closed).
+	// A step has an entry only while open-tool notices are its sole cause; any other cause deletes it.
+	const stepAttentionCauses = new Map<number, Set<string>>();
 	const mutatingFailureWindowMs = 5 * 60_000;
 	const appendControlEvent = (rawEvent: ReturnType<typeof buildControlEvent>) => {
 		if (!controlConfig.enabled) return;
@@ -2797,9 +2798,10 @@ export async function runSubagent(
 		setOptionalProperty(statusPayload, "activityState", nextRunState);
 	};
 	const attentionCauseCleared = (flatIndex: number): boolean => {
-		const cause = stepAttentionCauses.get(flatIndex);
-		if (!cause) return false;
-		return !activeToolCalls[flatIndex]?.has(cause.toolKey);
+		const toolKeys = stepAttentionCauses.get(flatIndex);
+		if (!toolKeys) return false;
+		const open = activeToolCalls[flatIndex];
+		return ![...toolKeys].some((key) => open?.has(key));
 	};
 	const maybeEmitOpenToolAttention = (flatIndex: number, now: number): boolean => {
 		const step = statusPayload.steps[flatIndex];
@@ -2807,7 +2809,9 @@ export async function runSubagent(
 		const target = openToolAttentionTarget(flatIndex, now);
 		if (!target) return false;
 		target.attentionEmitted = true;
-		stepAttentionCauses.set(flatIndex, { toolKey: target.key });
+		const toolKeys = stepAttentionCauses.get(flatIndex);
+		if (toolKeys) toolKeys.add(target.key);
+		else if (step.activityState !== "needs_attention") stepAttentionCauses.set(flatIndex, new Set([target.key]));
 		// Keep this attention when a concurrent supervisor request ends and restores its saved state.
 		if (supervisorAttentionSteps.has(flatIndex)) supervisorAttentionSteps.set(flatIndex, "needs_attention");
 		const previous = step.activityState;

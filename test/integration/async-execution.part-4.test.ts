@@ -1272,6 +1272,53 @@ setTimeout(() => process.exit(90), 15000).unref();
 		}
 	});
 
+	it("keeps needs_attention raised before a long-open command, and while another noticed command is still open", { timeout: 40_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const failedEdit = [events.toolStart("edit", { path: "a.ts" }), events.toolEnd("edit"), events.toolResult("edit", "No exact match found for a.ts", true)];
+		const open = (toolCallId: string) => ({ type: "tool_execution_start", toolCallId, toolName: "bash", args: { command: toolCallId } });
+		const close = (toolCallId: string) => [{ type: "tool_execution_end", toolCallId, toolName: "bash" }, events.toolResult("bash", "done")];
+		const cases = {
+			// Repeated failures raise attention first; a later long-open command must not take it over.
+			"failures first": { start: [...failedEdit, ...failedEdit, ...failedEdit, open("bash-slow")], notices: 1, closeOne: close("bash-slow"), closeRest: [] },
+			// Two noticed commands: closing the last-noticed one leaves the other open.
+			"two commands": { start: [open("bash-first"), open("bash-second")], notices: 2, closeOne: close("bash-second"), closeRest: close("bash-first") },
+		};
+		for (const [name, c] of Object.entries(cases)) {
+			const id = `async-attention-kept-${name.replace(" ", "-")}-${Date.now().toString(36)}`;
+			const noticed = path.join(tempDir, `${id}.noticed`);
+			const release = path.join(tempDir, `${id}.release`);
+			mockPi.onCall({ steps: [
+				{ jsonl: c.start },
+				{ waitForPath: noticed, jsonl: c.closeOne },
+				{ waitForPath: release, jsonl: [...c.closeRest, events.assistantMessage("Done")] },
+			] });
+			executeAsyncSingle(id, {
+				agent: "worker", task: "Build", agentConfig: makeAgent("worker"),
+				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+				shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+				controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 500, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+			});
+			try {
+				const eventsFile = path.join(ASYNC_DIR, id, "events.jsonl");
+				const noticeCount = () => fs.existsSync(eventsFile)
+					? fs.readFileSync(eventsFile, "utf8").trim().split("\n").filter((line) => line.includes("tool_open_threshold")).length
+					: 0;
+				for (let waited = 0; noticeCount() < c.notices; waited += 100) {
+					assert.ok(waited < 15_000, `${name}: expected ${c.notices} open-tool notices`);
+					await new Promise((resolve) => setTimeout(resolve, 100));
+				}
+				fs.writeFileSync(noticed, "");
+				// Let the 1 s activity tick run after the command closed.
+				await new Promise((resolve) => setTimeout(resolve, 2_500));
+				const status = await waitForAsyncState(id, () => true);
+				assert.equal(status.steps?.[0]?.activityState, "needs_attention", name);
+			} finally {
+				fs.writeFileSync(release, "");
+				await waitForAsyncResultFile(id);
+			}
+		}
+	});
+
 	it("checks in on a background run with no deadline instead of stopping it, and not on a run with a deadline", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		for (const timeoutMs of [undefined, 60_000]) {
 			mockPi.onCall({ steps: [
