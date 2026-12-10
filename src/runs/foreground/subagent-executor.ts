@@ -8142,17 +8142,16 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		if (effectiveParams.sessionDir) {
 			// An explicit sessionDir is a root keyed by this launch's run id so
 			// concurrent children resolve distinct per-child session files.
-			const explicitRoot = path.resolve(deps.expandTilde(effectiveParams.sessionDir));
-			sessionRoot = path.join(explicitRoot, sessionRunId);
-			forkSessionsDir = path.join(explicitRoot, "forks");
+			sessionRoot = path.join(path.resolve(deps.expandTilde(effectiveParams.sessionDir)), sessionRunId);
 		} else {
-			const configuredRoot = deps.config.defaultSessionDir
+			const baseSessionRoot = deps.config.defaultSessionDir
 				? path.resolve(deps.expandTilde(deps.config.defaultSessionDir))
-				: undefined;
-			const baseSessionRoot = configuredRoot ?? deps.getSubagentSessionRoot(parentSessionFile);
+				: deps.getSubagentSessionRoot(parentSessionFile);
 			sessionRoot = path.join(baseSessionRoot, sessionRunId);
-			if (configuredRoot) forkSessionsDir = path.join(configuredRoot, "forks");
 		}
+		// With a configured session directory, fork copies go inside this run's own root, which the
+		// fleet, the inspector and fork cleanup already read; otherwise they stay next to the parent session.
+		if (effectiveParams.sessionDir || deps.config.defaultSessionDir) forkSessionsDir = path.join(sessionRoot, "forks");
 		try {
 			fs.mkdirSync(sessionRoot, { recursive: true });
 		} catch (error) {
@@ -8225,6 +8224,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			missionWarning = `Mission tracking unavailable: ${error instanceof Error ? error.message : String(error)}`;
 		}
 
+		const withForkFolder = (result: AgentToolResult<Details>): AgentToolResult<Details> =>
+			forkSessionsDir && contextPolicy.usesFork ? { ...result, details: { ...result.details, forkSessionsDir } } : result;
 		const attachMission = (result: AgentToolResult<Details>): AgentToolResult<Details> => {
 			if (!missionBinding) return missionWarning ? { ...result, details: { ...result.details, missionWarning } } : result;
 			try {
@@ -8480,7 +8481,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			const asyncResult = await runAsyncPath(execData, deps);
 			if (asyncResult) {
 				asyncLaunchFailed = asyncResult.isError === true;
-				return attachMission(withRunFanoutBudget(withResolvedContext(asyncResult, contextPolicy.contextSummary), runFanoutBudget));
+				return attachMission(withRunFanoutBudget(withForkFolder(withResolvedContext(asyncResult, contextPolicy.contextSummary)), runFanoutBudget));
 			}
 			if (foregroundControl) {
 				writeNestedForegroundEvent("subagent.nested.started");
@@ -8490,7 +8491,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			if (hasSingle) {
 				const result = await runSinglePath(execData, deps);
 				writeNestedForegroundEvent("subagent.nested.completed", result);
-				return attachMission(withRunFanoutBudget(withResolvedContext(result, contextPolicy.contextSummary), runFanoutBudget, { annotateContent: runFanoutAnnotateContent }));
+				return attachMission(withRunFanoutBudget(withForkFolder(withResolvedContext(result, contextPolicy.contextSummary)), runFanoutBudget, { annotateContent: runFanoutAnnotateContent }));
 			}
 		} catch (error) {
 			asyncLaunchFailed = effectiveAsync;
