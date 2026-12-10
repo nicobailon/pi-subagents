@@ -2439,15 +2439,23 @@ async function resumeAsyncRun(input: {
 		? path.join(nestedRunScope(inheritedResumeRoute.rootRunId).asyncDirRoot, runId)
 		: path.join(DIRS.async, runId);
 	// New children go on the route above; the ones the source run launched stay findable where it recorded them.
-	// A route folder removed by cleanup drops out, leaving its children not found as before.
-	const revivedNestedScopes = recoveryDescriptor?.nestedChildScopes?.filter((scope) => {
-		try {
-			resolveNestedRoute(scope.route);
-			return true;
-		} catch {
-			return false;
-		}
-	});
+	// A route folder removed by cleanup drops out, leaving its children not found as before;
+	// any other failure to read a recorded route refuses the revival instead of hiding those children.
+	let revivedNestedScopes: SteeringRecoveryDescriptor["nestedChildScopes"];
+	try {
+		revivedNestedScopes = recoveryDescriptor?.nestedChildScopes?.filter((scope) => {
+			try {
+				resolveNestedRoute(scope.route);
+				return true;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+				throw error;
+			}
+		});
+	} catch (error) {
+		activeAsyncCapacity?.rollback();
+		return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': could not read the nested route its earlier children were recorded on (${error instanceof Error ? error.message : String(error)}).` }], isError: true, details: { mode: "management", results: [] } };
+	}
 	const revivalOutputBaseDir = resolveSingleRunOutputBaseDir(input.deps, artifactsDir, runId);
 	const inheritedOutput = foregroundContract?.output ?? recoveryDescriptor?.outputPath;
 	// The original run owns its saved output, so a resume without its own output writes next to it instead of over it.

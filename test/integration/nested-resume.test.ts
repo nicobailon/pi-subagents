@@ -109,6 +109,16 @@ describe("nested routing through retained resume", { skip: !available ? "pi pack
 		await waitForCompleteDescendant(firstRuntime.nestedRoute as NestedRoute, leafId);
 		assert.equal((await readAsyncPayload(sourceId)).success, true);
 
+		// An unreadable recorded route refuses the revival instead of hiding the leaf.
+		const routeFile = path.join(path.dirname((firstRuntime.nestedRoute as NestedRoute).eventSink), "route.json");
+		const routeJson = fs.readFileSync(routeFile, "utf-8");
+		fs.writeFileSync(routeFile, "{");
+		const refused = await makeAsyncExecutor(agents)
+			.execute("coordinator-resume-refused", { action: "resume", id: sourceId, message: "Continue", acceptance: false }, new AbortController().signal, undefined, ctx);
+		assert.equal(refused.isError, true);
+		assert.match(refused.content[0]?.text ?? "", /could not read the nested route/);
+		fs.writeFileSync(routeFile, routeJson);
+
 		mockPi.onCall({ output: "resumed run" });
 		const resume = await makeAsyncExecutor(agents)
 			.execute("coordinator-resume", { action: "resume", id: sourceId, message: "Continue", acceptance: false }, new AbortController().signal, undefined, ctx);
