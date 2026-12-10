@@ -344,7 +344,6 @@ describe("the parent session's subagent tools", () => {
 				["subagent", { tasks: JSON.stringify(tasks) }],
 				["subagent", { tasks: [{ task: "a" }], agent: "probe" }],
 				["subagent", { tasks, task: "extra brief" }],
-				["subagent", { tasks: [{ ...tasks[0], label: 7 }] }],
 				"done",
 			];
 			let callsSeen = 0;
@@ -353,17 +352,16 @@ describe("the parent session's subagent tools", () => {
 			})] });
 			await session.prompt("go");
 			const replies = results(session);
-			assert.equal(replies.length, 4);
+			assert.equal(replies.length, 3);
 			assert.ok(replies.every((reply) => reply.isError));
 			assert.match(replies[0]!.text, /subagent: pass tasks as a JSON array of objects, not a string\./);
 			assert.match(replies[1]!.text, /subagent: omit top-level agent when passing tasks\./);
 			assert.match(replies[2]!.text, /subagent: omit top-level task when passing tasks\./);
-			assert.match(replies[3]!.text, /subagent: tasks\[0\]\.label must be a string/);
 			assert.equal(callsSeen, 0, "invalid calls did not reach tool_call hooks");
 			assert.equal(mockPi.callCount(), 0, "nothing launched");
 
 			mockPi.onCall({ output: "done" });
-			steps.push(["subagent", { agent: null, task: null, tasks: [{ ...tasks[0], label: null }], async: false }], "done");
+			steps.push(["subagent", { agent: null, task: null, tasks, async: false }], "done");
 			await session.prompt("go");
 			assert.equal(results(session).at(-1)!.isError, false, "optional JSON null is still omitted");
 			assert.equal(callsSeen, 1);

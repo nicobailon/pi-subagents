@@ -5,7 +5,6 @@ import type { Component } from "@earendil-works/pi-tui";
 import { authorityConfirmTitle, managementActionAuthority, type AuthorityPolicyConfig } from "../policy/authority.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import type { Details } from "../shared/types.ts";
-import { registerPinnedTool } from "./declaration-pinning.ts";
 import { finalizeToolResult } from "./tool-result.ts";
 
 /**
@@ -175,8 +174,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 			...(deps.renderResult ? { renderResult: (...args: Parameters<NonNullable<ToolDefinition<TSchema, Details>["renderResult"]>>) => deps.renderResult!(front.name, ...args) } : {}),
 			...(deps.renderCall ? { renderCall: (args: unknown, theme: Parameters<NonNullable<FrontDeps["renderCall"]>>[2]) => deps.renderCall!(front.name, args as Record<string, unknown>, theme) } : {}),
 		};
-		if (front.name === "subagent") registerPinnedTool(pi, tool);
-		else pi.registerTool(tool);
+		pi.registerTool(tool);
 	}
 	return [...names];
 }

@@ -153,7 +153,7 @@ function rejectMixedBatch(agent: unknown, task: unknown): void {
 function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 	return {
 		name: "subagent",
-		description: "Single: {agent, task}. Parallel: one {tasks: [{agent, task}, {agent, task}]} call. tasks is a JSON array, not a string. Omit top-level agent and task in a batch. Optional per child: cwd, model, label. Background completion wakes you.",
+		description: "Start child agents: one with agent and task, several in parallel with tasks. A background run wakes you when it finishes.",
 		parameters: LAUNCH,
 		exposure: "direct",
 		outputSchema: LAUNCH_RESULT,
@@ -166,14 +166,7 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 			if (action !== undefined) throw new Error(`${ACTION_REFUSAL}${options.rareTools ? RARE_TOOLS_HINT : ""}`);
 			if (params.workflow !== undefined || params.args !== undefined) throw new Error(scripts ? WORKFLOW_REFUSAL : STRUCTURED_REFUSAL);
 			if (typeof params.tasks === "string") throw new Error("subagent: pass tasks as a JSON array of objects, not a string.");
-			if (!Array.isArray(params.tasks)) return;
-			rejectMixedBatch(params.agent, params.task);
-			// Reject coerced labels before Pi validates; an optional JSON null still means omitted.
-			for (const [index, entry] of params.tasks.entries()) {
-				if (!entry || typeof entry !== "object" || !("label" in entry)) continue;
-				const { label } = entry;
-				if (label !== undefined && label !== null && typeof label !== "string") throw new Error(`subagent: tasks[${index}].label must be a string; omit it if no label is needed.`);
-			}
+			if (Array.isArray(params.tasks)) rejectMixedBatch(params.agent, params.task);
 		},
 		call: ({ tasks, agent, task, options: rawOptions, output, ...rest }) => {
 			// A tool_call hook can still change the validated input.
