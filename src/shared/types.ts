@@ -900,6 +900,8 @@ export interface SteeringRecoveryDescriptor {
 	capabilityCeiling?: ResolvedSubagentCapabilityCeiling;
 	launchResolvedExtensions?: LaunchResolvedChildExtensions;
 	share: boolean;
+	/** Where this run's own children are recorded: its launch's first, then those of the runs it continues. */
+	nestedChildScopes?: NestedChildScope[];
 	sessionDir?: string;
 	artifactsDir?: string;
 	artifactConfig?: ArtifactConfig;
@@ -1730,6 +1732,12 @@ export interface NestedRouteInfo {
 	eventSink: string;
 	controlInbox: string;
 	capabilityToken: string;
+}
+
+/** A nested route and the parent run id that one run's children carry on it. */
+export interface NestedChildScope {
+	route: NestedRouteInfo;
+	parentRunId: string;
 }
 
 export interface AsyncStartedEvent {

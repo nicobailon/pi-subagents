@@ -12,6 +12,7 @@ import { intersectThinkingCeilings } from "../../shared/thinking-ceiling.ts";
 import {
 	resolveChildDepth,
 	type LaunchResolvedChildExtensions,
+	type NestedChildScope,
 	type ResolvedToolBudget,
 	type RunFanoutBudgetDescriptor,
 	type PlacementMachineReference,
@@ -104,6 +105,7 @@ export interface BuildInProcessChildLaunchInput {
 	childAgentName: string;
 	childIndex: number;
 	nestedRoute?: { rootRunId: string; eventSink: string; controlInbox: string; capabilityToken: string };
+	revivedNestedScopes?: NestedChildScope[];
 	runFanoutBudget?: RunFanoutBudgetDescriptor;
 	structuredOutput?: StructuredOutputRuntime;
 	fast?: boolean;
@@ -278,6 +280,7 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		...(supervisorDir ? { supervisorChannelDir: supervisorDir } : {}),
 		...(nestedRoute ? { nestedRoute } : {}),
 		...(fanout && parentRunId ? { nestedParent: { parentRunId, parentChildIndex, depth: parentDepth, path: parentPath } } : {}),
+		...(nestedRoute && input.revivedNestedScopes?.length ? { revivedNestedScopes: input.revivedNestedScopes } : {}),
 		...(fanout && (input.runFanoutBudget ?? inherited?.runFanoutBudget) ? { runFanoutBudget: input.runFanoutBudget ?? inherited?.runFanoutBudget } : {}),
 		depth: childDepth.depth,
 		maxDepth: childDepth.maxDepth,
