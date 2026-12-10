@@ -410,7 +410,7 @@ describe("the parent session's subagent tools", () => {
 		assert.equal(mockPi.callCount(), 0, "nothing ran");
 	});
 
-	it("end a background tasks or workflow launch whose run could not be created with what to do", { timeout: 60_000, skip: process.platform === "win32" ? "a read-only folder still takes new entries on Windows" : undefined }, async () => {
+	it("end a background tasks or workflow launch whose run could not be created with what to do", { timeout: 60_000 }, async () => {
 		const startLine = "Retry the same call once; if it fails again, report this error and the run's state to the user, since doing the work another way needs their approval.";
 		mockPi.reset();
 		const session = await startParent([
@@ -418,13 +418,14 @@ describe("the parent session's subagent tools", () => {
 			["subagent_workflow", { script: "return 1;" }],
 			"done",
 		]);
-		// Nowhere to create the run's folder.
-		fs.mkdirSync(DIRS.async, { recursive: true });
-		fs.chmodSync(DIRS.async, 0o555);
+		// Nowhere to create the run's folder: the runs root is a regular file.
+		const runsRoot = DIRS.async;
+		DIRS.async = path.join(root, "runs-root-is-a-file");
+		fs.writeFileSync(DIRS.async, "");
 		try {
 			await session.prompt("go");
 		} finally {
-			fs.chmodSync(DIRS.async, 0o755);
+			DIRS.async = runsRoot;
 		}
 		const [tasks, workflow] = results(session);
 		for (const reply of [tasks!, workflow!]) {
