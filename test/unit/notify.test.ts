@@ -179,8 +179,8 @@ it("prints what happens next to an interrupted workflow right after its run id, 
 			"Auto-resumed as wf-auto-next.",
 			"Resumed as wf-auto-next.",
 			"Relaunched as wf-auto-next.",
-			'Not auto-resumed: the session already runs 2 async workflows. Resume by hand: subagent({ action: "resume", id: "wf-auto" })',
-			'Resume by hand: subagent({ action: "resume", id: "wf-auto" })',
+			'Not auto-resumed: the session already runs 2 async workflows. Resume by hand: subagent_resume({id:"wf-auto"})',
+			'Resume by hand: subagent_resume({id:"wf-auto"})',
 			'Relaunch it by hand with options: { reuseFrom: "wf-auto" }.',
 		];
 		for (const line of forms) {

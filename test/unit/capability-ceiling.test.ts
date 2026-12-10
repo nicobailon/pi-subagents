@@ -32,6 +32,13 @@ describe("subagent capability ceiling", () => {
 		assert.equal(intersectSubagentCapabilityCeilings(), undefined);
 	});
 
+	it("keeps one subagent tool when another ceiling allows them all through subagent", () => {
+		const all = { version: 1 as const, allowedTools: ["read", "subagent"], denyExtensions: false, sources: ["a"] };
+		const waitOnly = { version: 1 as const, allowedTools: ["read", "subagent_wait"], denyExtensions: false, sources: ["b"] };
+		assert.deepEqual(intersectSubagentCapabilityCeilings(all, waitOnly)?.allowedTools, ["read", "subagent_wait"]);
+		assert.deepEqual(intersectSubagentCapabilityCeilings(all, all)?.allowedTools, ["read", "subagent"]);
+	});
+
 	it("rejects malformed policy and disposed updates", () => {
 		assert.throws(() => registerSubagentCapabilityCeiling({ sessionId: "x", source: "x", ceiling: {} }), /allowedTools, allowedAgents, or denyExtensions/);
 		const handle = registerSubagentCapabilityCeiling({ sessionId: "disposed", source: "test", ceiling: { denyExtensions: true } });

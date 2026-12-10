@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
+import { toolCall } from "../../shared/tool-call.ts";
 import type { AsyncStatus, Details, SteerActionResult, SubagentState, ToolBudgetConfig } from "../../shared/types.ts";
 import { readStatus } from "../../shared/utils.ts";
 import { deliverInterruptRequest, queueRevivalBrief, requestAsyncSteer, type SteerDeliveryMode, type SteerRequest } from "../background/control-channel.ts";
@@ -63,7 +64,7 @@ export async function steerAsyncRun(input: {
 		&& (snapshot.steps[0]?.status === "running" || snapshot.steps[0]?.status === "pending")) {
 		const asks = input.findPendingAsks?.({ runId: snapshot.runId, agent: snapshot.steps[0].agent, childIndex: 0 }) ?? [];
 		if (asks.length > 0) {
-			const replies = asks.map(replyTo => `subagent(${JSON.stringify({ action: "reply", replyTo, message: "<explicit answer>" })})`).join("\n");
+			const replies = asks.map(replyTo => toolCall("subagent_reply", { replyTo, message: "<explicit answer>" })).join("\n");
 			return {
 				content: [{ type: "text", text: `Steering not delivered or queued: async run ${snapshot.runId} is blocked on ${asks.length === 1 ? "a pending supervisor ask" : "ambiguous pending supervisor asks"}. No reply or recovery was attempted. Reply explicitly${asks.length > 1 ? " to the intended request ID" : ""}:\n${replies}` }],
 				isError: true,
@@ -97,14 +98,14 @@ export async function steerAsyncRun(input: {
 			// completion does not look like a missing run. Mirrors the sibling nested/workflow errors.
 			// Offer resume only when the resume action's own target checks accept the run (it resolves without
 			// requiring a session file, as at subagent-executor's resume), and otherwise say why not.
-			let resumeHint = `Continue it with action "resume", or read its saved result.`;
+			let resumeHint = `Continue it with subagent_resume, or read its saved result.`;
 			try {
 				resolveAsyncResumeTarget({ dir: asyncDir, index: input.index }, { kill: input.kill }, { requireSessionFile: false, sessionId: input.state.currentSessionId ?? undefined });
 			} catch (error) {
-				resumeHint = `action "resume" is not available either: ${error instanceof Error ? error.message : String(error)}`;
+				resumeHint = `subagent_resume is not available either: ${error instanceof Error ? error.message : String(error)}`;
 			}
 			const hint = followUpEligible
-				? `Queue this message for its next resume with mode "follow_up", or continue the run now with action "resume".`
+				? `Queue this message for its next resume with mode "follow_up", or continue the run now with subagent_resume.`
 				: input.mode === "follow_up"
 					? `mode "follow_up" requires a completed single-child workflow run with a persisted session. ${resumeHint}`
 					: resumeHint;
@@ -195,7 +196,7 @@ export async function steerAsyncRun(input: {
 		return { content: [{ type: "text", text: steeringReceipt(input.message, `Steering pending for async run ${status.runId} (request ${requestId}); caller aborted before recovery.`) }], details: { mode: "management", results: [], steering: result } };
 	}
 	const projected = (current: AsyncStatus | null) => current?.steering ? actionResultFromSteeringStatus(current.steering, status.runId, requestId) : undefined;
-	const rejected = () => new Error(`Child rejected the guidance; continue it with action "resume" and id "${status.runId}".`);
+	const rejected = () => new Error(`Child rejected the guidance; continue it with ${toolCall("subagent_resume", { id: status.runId, message: "..." })}.`);
 	const finalStatus = readStatus(asyncDir);
 	const finalResult = projected(finalStatus);
 	const acceptedReply = (accepted: SteerActionResult): AgentToolResult<Details> => {
@@ -258,7 +259,7 @@ export async function steerAsyncRun(input: {
 				// The attempt is over, so release single-flight for later steers. Keep the marker so a late
 				// acknowledgment of this request is still recorded as late.
 				fs.rmSync(claimPath, { force: true });
-				throw new Error(`Source run did not confirm a paused state within ${pauseBudgetMs / 1000} seconds after the recovery interrupt (last observed state: ${lastObservedState ?? "unknown"}). No replacement was launched and the steering message was not applied. Once it pauses, continue it with action "resume" and id "${status.runId}".`);
+				throw new Error(`Source run did not confirm a paused state within ${pauseBudgetMs / 1000} seconds after the recovery interrupt (last observed state: ${lastObservedState ?? "unknown"}). No replacement was launched and the steering message was not applied. Once it pauses, continue it with ${toolCall("subagent_resume", { id: status.runId, message: "..." })}.`);
 			}
 			let recoveryTarget;
 			try {

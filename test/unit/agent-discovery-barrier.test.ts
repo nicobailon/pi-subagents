@@ -9,7 +9,7 @@ import { SUBAGENT_CHILD_ENV } from "../../src/runs/shared/child-runtime-config.t
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-it("session startup yields to the event loop and the first guide and launch await the complete global catalog", () => {
+it("session startup yields to the event loop and the first agent list and launch await the complete global catalog", () => {
 	const temp = fs.mkdtempSync(path.join(os.tmpdir(), "discovery-barrier-"));
 	try {
 		const fixtureRoot = path.join(temp, "quote's & space");
@@ -72,7 +72,7 @@ if (phase === "old") {
 				sessionManager: { getSessionId() { return "barrier-test"; }, getSessionFile() { return undefined; }, getBranch() { return []; }, buildContextEntries() { return []; } },
 			};
 			const start = (reason) => hooks.get("session_start").at(-1)({ reason }, ctx);
-			const guide = async () => (await tools.get("subagent").execute("guide", { action: "guide" }, new AbortController().signal, undefined, ctx)).content[0].text;
+			const guide = async () => (await tools.get("subagent_agents").execute("list", {}, new AbortController().signal, undefined, ctx)).content.map((part) => part.text).join("\n");
 			const waitForFile = async (file, message, ms = 3000) => {
 				const deadline = Date.now() + ms;
 				while (!fs.existsSync(file) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
@@ -82,12 +82,12 @@ if (phase === "old") {
 			let tick = false;
 			setTimeout(() => { tick = true; }, 10);
 			const firstGuide = guide();
-			const firstList = tools.get("subagent").execute("list", { action: "list" }, new AbortController().signal, undefined, ctx);
+			const firstList = tools.get("subagent_agents").execute("get", { agent: "global-specialist" }, new AbortController().signal, undefined, ctx);
 			await new Promise((resolve) => setTimeout(resolve, 50));
 			assert.equal(tick, true, "npm did not block event loop");
 			let complete = false;
 			void firstGuide.then(() => { complete = true; });
-			assert.equal(complete, false, "first guide returned before global lookup");
+			assert.equal(complete, false, "first agent list returned before global lookup");
 			const [text, listed] = await Promise.all([firstGuide, firstList]);
 			assert.match(text, /- global-specialist/);
 			assert.match(text, /- local-specialist/);
@@ -104,7 +104,7 @@ if (phase === "old") {
 			process.env.TEST_NPM_PHASE = "latest";
 			void start("reload");
 			const latest = await waitingOnOld;
-			assert.ok(Date.now() - oldStarted < 5000, "old lookup held the new session's guide");
+			assert.ok(Date.now() - oldStarted < 5000, "old lookup held the new session's agent list");
 			if (process.platform !== "win32") await waitForFile(process.env.TEST_OLD_DONE, "superseded owned lookup must exit without release");
 			fs.writeFileSync(process.env.TEST_OLD_RELEASE, "release");
 			assert.match(latest, /- new-specialist/);
@@ -115,9 +115,9 @@ if (phase === "old") {
 			const local = await guide();
 			assert.match(local, /- local-specialist/);
 			assert.doesNotMatch(local, /- (global|new)-specialist/);
-			console.log("responsive session_start; complete first guide");
+			console.log("responsive session_start; complete first agent list");
 		`], { cwd: repo, env, encoding: "utf8", timeout: 30_000 });
-		assert.match(output, /responsive session_start; complete first guide/);
+		assert.match(output, /responsive session_start; complete first agent list/);
 	} finally {
 		fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}

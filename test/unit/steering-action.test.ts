@@ -311,7 +311,7 @@ describe("acknowledged steering action", () => {
 			assert.equal(result.isError, true);
 			assert.match(result.content[0]!.text, /is complete and cannot be steered/);
 			assert.match(result.content[0]!.text, /steering requires state "running" or "queued"/);
-			assert.match(result.content[0]!.text, /Continue it with action "resume"/);
+			assert.match(result.content[0]!.text, /Continue it with subagent_resume/);
 		} finally {
 			removeAsyncDir(asyncDir);
 		}
@@ -329,9 +329,9 @@ describe("acknowledged steering action", () => {
 				const result = await steerAsyncRun({ state: createState(), runId, message: "too late", location: { asyncDir } });
 				assert.equal(result.isError, true, label);
 				assert.match(result.content[0]!.text, new RegExp(`is ${status.state} and cannot be steered`), label);
-				assert.match(result.content[0]!.text, /action "resume" is not available either/, label);
+				assert.match(result.content[0]!.text, /subagent_resume is not available either/, label);
 				assert.match(result.content[0]!.text, reason, label);
-				assert.doesNotMatch(result.content[0]!.text, /Continue it with action "resume"/, label);
+				assert.doesNotMatch(result.content[0]!.text, /Continue it with subagent_resume/, label);
 			} finally {
 				removeAsyncDir(asyncDir);
 			}
@@ -356,7 +356,7 @@ describe("acknowledged steering action", () => {
 			const result = await steerAsyncRun({ state: createState(), runId, message: "too late", location: { asyncDir } });
 			assert.equal(result.isError, true);
 			assert.match(result.content[0]!.text, /mode "follow_up"/);
-			assert.match(result.content[0]!.text, /action "resume"/);
+			assert.match(result.content[0]!.text, /subagent_resume/);
 		} finally {
 			removeAsyncDir(asyncDir);
 		}
@@ -371,7 +371,7 @@ describe("acknowledged steering action", () => {
 			assert.equal(result.isError, true);
 			assert.match(result.content[0]!.text, /mode "follow_up" requires a completed single-child workflow run/);
 			// Resume revives a completed run without a saved session, so it is still offered.
-			assert.match(result.content[0]!.text, /Continue it with action "resume"/);
+			assert.match(result.content[0]!.text, /Continue it with subagent_resume/);
 		} finally {
 			removeAsyncDir(asyncDir);
 		}
@@ -588,7 +588,7 @@ describe("acknowledged steering action", () => {
 			assert.match(result.content[0]!.text, /did not confirm a paused state within 0\.05 seconds/);
 			assert.match(result.content[0]!.text, /last observed state: running/);
 			assert.match(result.content[0]!.text, /No replacement was launched and the steering message was not applied/);
-			assert.match(result.content[0]!.text, new RegExp(`action "resume" and id "${runId}"`));
+			assert.ok(result.content[0]!.text.includes(`subagent_resume({id:"${runId}", message:"..."})`));
 			assert.equal(fs.existsSync(interruptRequestPath(asyncDir)), true);
 			assert.deepEqual(kills, [{ pid: 12345, signal: 0 }]);
 			assert.ok(request);

@@ -21,7 +21,7 @@ function waitForFile(file: string, predicate: (text: string) => boolean): Promis
 
 // Capture only public tool/notification boundaries, never the runner/session factory.
 export default function registerSmoke(pi: ExtensionAPI) {
-	let tool: Parameters<ExtensionAPI["registerTool"]>[0] | undefined;
+	const tools = new Map<string, Parameters<ExtensionAPI["registerTool"]>[0]>();
 	let notifications = 0;
 	let notify: (message: unknown) => void = () => {};
 	const notification = new Promise<unknown>((resolve) => { notify = resolve; });
@@ -29,7 +29,7 @@ export default function registerSmoke(pi: ExtensionAPI) {
 		get(target, key) {
 			if (key === "registerTool") return (definition: Parameters<ExtensionAPI["registerTool"]>[0]) => {
 				target.registerTool(definition);
-				if (definition.name === "subagent") tool = definition;
+				tools.set(definition.name, definition);
 			};
 			if (key === "sendMessage") return (...args: Parameters<ExtensionAPI["sendMessage"]>) => {
 				target.sendMessage(args[0], { ...args[1], triggerTurn: false });
@@ -44,7 +44,8 @@ export default function registerSmoke(pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		const timeout = setTimeout(() => { console.error("Standalone smoke timed out waiting for parent completion"); process.exit(1); }, 45_000);
 		try {
-			assert.ok(tool, "the real extension must register its public subagent tool");
+			const tool = tools.get("subagent");
+			assert.ok(tool && tools.get("subagent_workflow") && tools.get("subagent_agents"), "the real extension must register its public subagent tools");
 			const mode = process.env.PI_STANDALONE_SMOKE_MODE ?? "single";
 			assert.ok(["single", "workflow", "targeted-controls", "steer", "interrupt", "stop", "child-stop", "child-timeout", "run-timeout", "tool-timeout", "sdk-init-failure", "persistence-failure", "authorization-failure", "missing-bootstrap", "revival", "shared-run", "parallel-stop"].includes(mode), `unimplemented parent smoke mode: ${mode}`);
 			const expectedDeclaredTools = mode === "tool-timeout" ? ["bash"] : [];
@@ -54,18 +55,19 @@ export default function registerSmoke(pi: ExtensionAPI) {
 			assert.deepEqual(parseFrontmatterList(profile.frontmatter.tools), expectedDeclaredTools);
 			const workflow = ["workflow", "targeted-controls", "child-timeout"].includes(mode);
 			const expectedState = mode === "interrupt" ? "paused" : mode === "stop" ? "stopped" : mode.endsWith("-timeout") || mode === "child-stop" || mode === "sdk-init-failure" ? "failed" : "complete";
+			// subagent_workflow takes no child model, output, context or deadline; each child names its own.
+			const child = `const d = { agent: "binary-smoke", model: "standalone-smoke/local", output: false, context: "fresh", timeoutMs: 20000 }; `;
 			const workflowScript = mode === "workflow"
-				? `const first = await runs.run("first", { agent: "binary-smoke", task: "Return FIRST." }); const siblings = await runs.all([{ key: "left", agent: "binary-smoke", task: "Return LEFT." }, { key: "right", agent: "binary-smoke", task: "Return RIGHT." }]); return { first, siblings };`
+				? `${child}const first = await runs.run("first", { ...d, task: "Return FIRST." }); const siblings = await runs.all([{ key: "left", ...d, task: "Return LEFT." }, { key: "right", ...d, task: "Return RIGHT." }]); return { first, siblings };`
 				: mode === "targeted-controls"
-					? `const left = runs.run("left", { agent: "binary-smoke", task: "Return LEFT." }); const right = runs.run("right", { agent: "binary-smoke", task: "Return RIGHT." }); let interrupted; try { interrupted = await right; } catch (error) { interrupted = String(error); } return { left: await left, right: interrupted };`
+					? `${child}const left = runs.run("left", { ...d, task: "Return LEFT." }); const right = runs.run("right", { ...d, task: "Return RIGHT." }); let interrupted; try { interrupted = await right; } catch (error) { interrupted = String(error); } return { left: await left, right: interrupted };`
 					: mode === "child-timeout"
-						? `return await runs.run("child-deadline", { agent: "binary-smoke", task: "Wait for cancellation.", timeoutMs: 8000 });`
+						? `${child}return await runs.run("child-deadline", { ...d, task: "Wait for cancellation.", timeoutMs: 8000 });`
 						: undefined;
 			if (workflowScript !== undefined) fs.writeFileSync("/stage/work/smoke-workflow.js", workflowScript);
-			const request = workflowScript !== undefined ? { workflow: "/stage/work/smoke-workflow.js" } : { agent: "binary-smoke", task: "Return the scripted response." };
 			fs.writeFileSync("/stage/parent-initialized", String(process.pid));
-			const guide = await tool.execute("standalone-guide", {}, new AbortController().signal, undefined, ctx);
-			assert.match(guide.content.map((part) => part.type === "text" ? part.text : "").join("\n"), /^subagent guide\./);
+			const agents = await tools.get("subagent_agents")!.execute("standalone-agents", {}, new AbortController().signal, undefined, ctx);
+			assert.match(agents.content.map((part) => part.type === "text" ? part.text : "").join("\n"), /- binary-smoke /);
 			if (mode === "shared-run" || mode === "parallel-stop") {
 				await verifySharedRun(host, ctx, mode, waitForFile, notification);
 				assert.equal(notifications, 1);
@@ -74,10 +76,12 @@ export default function registerSmoke(pi: ExtensionAPI) {
 			}
 			const startupFailure = mode === "persistence-failure" || mode === "authorization-failure";
 			if (startupFailure) assert.equal(JSON.parse(fs.readFileSync("/stage/startup-hook-ready.json", "utf8")).pid, process.pid);
-			const launching = tool.execute("standalone-smoke", {
-				...request, async: true, model: "standalone-smoke/local", output: false,
-				options: { context: "fresh", acceptance: false, timeoutMs: mode === "run-timeout" ? 8000 : 20000, ...(mode === "tool-timeout" ? { toolTimeoutMs: 1000 } : {}) },
-			}, new AbortController().signal, undefined, ctx);
+			const launching = workflowScript !== undefined
+				? tools.get("subagent_workflow")!.execute("standalone-smoke", { file: "/stage/work/smoke-workflow.js", async: true, options: { acceptance: false } }, new AbortController().signal, undefined, ctx)
+				: tool.execute("standalone-smoke", {
+					agent: "binary-smoke", task: "Return the scripted response.", async: true, model: "standalone-smoke/local", output: false, context: "fresh",
+					timeoutMs: mode === "run-timeout" ? 8000 : 20000, options: { acceptance: false, ...(mode === "tool-timeout" ? { toolTimeoutMs: 1000 } : {}) },
+				}, new AbortController().signal, undefined, ctx);
 			if (mode === "missing-bootstrap") {
 				assert.ok(fs.existsSync("/stage/withheld-binary-bootstrap.js"));
 				await assert.rejects(launching, /Background runner bootstrap not found/);
@@ -198,7 +202,7 @@ export default function registerSmoke(pi: ExtensionAPI) {
 			assert.equal(notifications, 1, "one logical parent completion, not an extra bootstrap completion");
 			if (mode === "revival") {
 				const deliveries: Record<string, number> = {};
-				await verifyRevival(tool, ctx, details, waitForFile, (text) => new Promise<void>((resolve) => {
+				await verifyRevival(tools.get("subagent_resume")!, ctx, details, waitForFile, (text) => new Promise<void>((resolve) => {
 					deliveries[text] = 0;
 					notify = (message) => {
 						if (JSON.stringify(message).includes(text)) {

@@ -539,7 +539,7 @@ describe("non-blocking wait subscriptions", () => {
 
 			const message = sent[0] ?? "";
 			assert.match(message, /Resume-first/);
-			assert.match(message, /subagent\(\{ action: "resume", id: "run-revive", message: "[^"]*", options: \{ index: 1 \} \}\)/);
+			assert.match(message, /subagent_resume\(\{id:"run-revive", message:"[^"]*", index:1\}\)/);
 			assert.match(message, /before reporting failure or launching a replacement/);
 			assert.match(message, /only if revive fails or the user explicitly asks/);
 		} finally {
@@ -573,7 +573,7 @@ describe("non-blocking wait subscriptions", () => {
 
 			const message = sent[0] ?? "";
 			assert.match(message, /Reply to the supervisor request first/);
-			assert.match(message, /wait with subagent\(\{ action: "wait", id: /);
+			assert.match(message, /wait with subagent_wait\(\{id:/);
 			assert.match(message, /do not resume or launch a replacement/);
 			assert.doesNotMatch(message, /Resume-first/);
 		} finally {

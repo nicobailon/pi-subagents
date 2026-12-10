@@ -1,7 +1,9 @@
-export function waitCall(fields = ""): string {
-	return `subagent({ action: "wait"${fields ? `, ${fields}` : ""} })`;
+import { toolCall, type ToolCallFields } from "./tool-call.ts";
+
+export function waitCall(fields: ToolCallFields = {}): string {
+	return toolCall("subagent_wait", fields);
 }
 
 export function waitForRunText(id: string): string {
-	return `wait with ${waitCall(`id: "${id}"`)}`;
+	return `wait with ${waitCall({ id })}`;
 }
