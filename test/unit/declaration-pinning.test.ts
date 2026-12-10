@@ -7,7 +7,6 @@ import { fauxAssistantMessage, fauxProvider, getCurrentSystemMessage, type Assis
 import { DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession } from "@earendil-works/pi-coding-agent";
 import registerSubagentExtension from "../../src/extension/index.ts";
 import { SubagentFlatParams } from "../../src/extension/schemas.ts";
-import { SUBAGENT_TOOL_PARAMETERS } from "../../src/extension/guided-tool.ts";
 
 /** A temporary Pi agent directory and project that load pi-subagents, and a way to run one session in them. */
 function pinningHarness() {
@@ -58,19 +57,22 @@ function pinningHarness() {
 	return { cwd, agentDir, run, dispose };
 }
 
-it("keeps a resumed session on the contact_supervisor it declared, replaces an older subagent declaration and drops removed tools, and re-declares everything when pinToolDeclarations is false", { timeout: 30_000 }, async () => {
+it("keeps a resumed session on the contact_supervisor it declared, gives a session that declared the old subagent the nine typed tools as an appended change, drops removed tools, and re-declares everything when pinToolDeclarations is false", { timeout: 30_000 }, async () => {
 	const { cwd, agentDir, run, dispose } = pinningHarness();
 	const declared = (messages: Message[]) => ({ ...getCurrentSystemMessage(messages)!, timestamp: 0 });
 	const tool = (messages: Message[], name: string) => declared(messages).toolsAdded?.find((candidate) => candidate.name === name);
+	const nine = ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"];
 	try {
 		const original = SessionManager.inMemory(cwd);
 		const [first] = await run(original, [fauxAssistantMessage("ok")]);
-		assert.deepEqual(tool(first!, "subagent")?.parameters, JSON.parse(JSON.stringify(SUBAGENT_TOOL_PARAMETERS)));
+		assert.deepEqual(nine.filter((name) => tool(first!, name)), nine);
 
 		const older = structuredClone(original.getEntries());
 		const entry = older.find((candidate) => candidate.type === "message" && candidate.message.role === "system");
 		assert.ok(entry?.type === "message" && entry.message.role === "system");
 		const system = entry.message;
+		// A session from before the typed tools declared one subagent tool and none of the other eight.
+		system.toolsAdded = system.toolsAdded!.filter((candidate) => candidate.name === "subagent" || !nine.includes(candidate.name));
 		const subagent = system.toolsAdded!.find((candidate) => candidate.name === "subagent")!;
 		subagent.description = "Older subagent description.";
 		subagent.parameters = JSON.parse(JSON.stringify(SubagentFlatParams));
@@ -79,8 +81,11 @@ it("keeps a resumed session on the contact_supervisor it declared, replaces an o
 
 		const [resumed] = await run(SessionManager.inMemory(cwd, undefined, older), [fauxAssistantMessage("ok")]);
 		assert.equal(tool(resumed!, "contact_supervisor")?.description, "Older contact_supervisor description.", "a pinned tool keeps its recorded text");
-		assert.deepEqual(tool(resumed!, "subagent"), tool(first!, "subagent"), "the old subagent declaration is replaced");
+		for (const name of nine) assert.deepEqual(tool(resumed!, name), tool(first!, name), `${name} is declared as a new session declares it`);
 		assert.equal(tool(resumed!, "bg_wait"), undefined, "a removed tool is dropped");
+		assert.deepEqual(resumed![0], system, "the first system message is the one the session recorded");
+		const appended = resumed!.slice(1).filter((message) => message.role === "system").flatMap((message) => message.role === "system" ? (message.toolsAdded ?? []).map((added) => added.name) : []);
+		assert.deepEqual(appended.sort(), [...nine].sort(), "the nine arrive as an appended tool change");
 
 		fs.mkdirSync(path.join(agentDir, "extensions", "subagent"), { recursive: true });
 		fs.writeFileSync(path.join(agentDir, "extensions", "subagent", "config.json"), JSON.stringify({ pinToolDeclarations: false }));

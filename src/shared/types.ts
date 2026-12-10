@@ -1452,26 +1452,9 @@ export interface AgentCapabilityRow {
 	extensions?: { names?: string[]; subagentOnly?: string[]; skills?: string[] };
 }
 
-export interface GuideSummary {
-	tokens: number;
-	launch: string[];
-	manage: string[];
-	agents: string[];
-	again?: boolean;
-	attached?: boolean;
-}
-
-export interface GuideTopicView {
-	title: string;
-	lead: string;
-}
-
 export interface Details {
 	commands?: import("../runs/shared/child-commands.ts").ChildCommandSnapshot[];
 	mode: SubagentResultMode | "management";
-	taught?: string[];
-	guide?: GuideSummary;
-	guideTopic?: GuideTopicView;
 	workflowReceiptPath?: string;
 	runId?: string;
 	/** Host tool-call id retained when it differs from the internal run id. */
@@ -1479,6 +1462,8 @@ export interface Details {
 	/** Run-level context summary. "mixed" when children resolved to different modes. */
 	context?: "fresh" | "fork" | "mixed";
 	results: SingleResult[];
+	/** A background launch passed its checks but its run could not be created or its runner could not start, so nothing ran; not set when the call's input was refused. */
+	startFailed?: boolean;
 	workflowChildren?: WorkflowChildSummary;
 	workflowTerminalProof?: WorkflowTerminalProof;
 	completions?: WaitCompletion[];

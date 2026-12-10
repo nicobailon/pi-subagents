@@ -97,6 +97,20 @@ describe("agent management config parsing", () => {
 		assert.match(readText(result), /config must be valid JSON:/);
 	});
 
+	it("says tools, skills and reads take one comma-separated string, with an example, when given an array", () => {
+		const ctx = { cwd: tempDir, modelRegistry: { getAvailable: () => [] } };
+		const refusals: Array<[string, string]> = [
+			["tools", 'config.tools must be one comma-separated string, such as "read, grep, bash" (not an array), or false to clear it.'],
+			["skills", 'config.skills must be one comma-separated string of skill names, such as "git, testing" (not an array), or false to clear it.'],
+			["reads", 'config.reads must be one comma-separated string of paths, such as "README.md, docs/plan.md" (not an array), or false to clear it.'],
+		];
+		for (const [field, text] of refusals) {
+			const result = handleCreate({ config: { name: `array-${field}`, description: "Array field", scope: "project", [field]: ["read", "bash"] } }, ctx);
+			assert.equal(result.isError, true, field);
+			assert.equal(readText(result), text);
+		}
+	});
+
 	it("hides lower-priority agents shadowed by project agents in list output", () => {
 		const agentsDir = path.join(tempDir, ".pi", "agents");
 		fs.mkdirSync(agentsDir, { recursive: true });
@@ -123,7 +137,7 @@ describe("agent management config parsing", () => {
 
 		const full = readText(handleManagementAction("list", { agentScope: "project" }, ctx));
 		assert.equal(full.split("\n").filter((line) => line.startsWith("- ")).length, 30);
-		assert.match(full, /^\+\d+ more; narrow with \{action:"list", options:\{search:"<term>"\}\}$/m);
+		assert.match(full, /^\+\d+ more; narrow with subagent_agents\(\{search:"<term>"\}\)$/m);
 
 		const odd = readText(handleManagementAction("list", { agentScope: "project", search: "ODD" }, ctx));
 		const oddRows = odd.split("\n").filter((line) => line.startsWith("- "));

@@ -69,8 +69,8 @@ describe("subagent control attention state", () => {
 		assert.equal(claimControlNotification(resolveControlConfig(), { ...event, ts: event.ts + 1000 }, seen), false);
 		assert.equal(claimControlNotification(resolveControlConfig(), { ...event, toolCallId: "second" }, seen), true);
 		const notice = formatControlNoticeMessage({ ...event, index: 2 });
-		assert.match(notice, /"action":"command.cancel","id":"run","options":\{"index":2,"toolCallId":"first"\}/);
-		assert.match(notice, /"action":"command.yield"/);
+		assert.match(notice, /subagent_child_command\(\{op:"cancel", id:"run", index:2, toolCallId:"first"\}\)/);
+		assert.match(notice, /subagent_child_command\(\{op:"yield"/);
 	});
 
 	it("marks a run as needing attention only after the idle threshold", () => {
@@ -254,13 +254,13 @@ describe("subagent control attention state", () => {
 		assert.match(message, /Subagent needs attention: worker/);
 		assert.match(message, /Hint: Inspect status first unless the run is clearly blocked/);
 		assert.match(message, /steer for a top-level live async child, routed resume for a live nested child/);
-		assert.match(message, /Top-level live async nudge: subagent\(\{ action: "steer", id: "78f659a3", message: "What are you blocked on\?/);
-		assert.match(message, /Routed live nested nudge: subagent\(\{ action: "resume", id: "78f659a3", message: "What are you blocked on\?/);
+		assert.match(message, /Top-level live async nudge: subagent_steer\(\{id:"78f659a3", message:"What are you blocked on\?/);
+		assert.match(message, /Routed live nested nudge: subagent_resume\(\{id:"78f659a3", message:"What are you blocked on\?/);
 		assert.match(message, /Direct intercom target: subagent-worker-78f659a3/);
-		assert.match(message, /Status: subagent\(\{ action: "status", id: "78f659a3" \}\)/);
-		assert.match(message, /Interrupt: subagent\(\{ action: "interrupt", id: "78f659a3" \}\)/);
+		assert.match(message, /Status: subagent_status\(\{id:"78f659a3"\}\)/);
+		assert.match(message, /Interrupt: subagent_stop\(\{ids:\["78f659a3"\], interrupt:true\}\)/);
 		assert.doesNotMatch(message, /Wait:/);
-		assert.match(formatControlNoticeMessage({ ...event, index: 2 }), /Top-level live async nudge: subagent\(\{ action: "steer", id: "78f659a3", message: "[^"]*", options: \{ index: 2 \} \}\)/);
+		assert.match(formatControlNoticeMessage({ ...event, index: 2 }), /Top-level live async nudge: subagent_steer\(\{id:"78f659a3", message:"[^"]*", index:2\}\)/);
 	});
 
 	it("formats open-tool attention notices with tool facts", () => {
@@ -286,7 +286,7 @@ describe("subagent control attention state", () => {
 		assert.match(message, /dev server or watch command/);
 		assert.match(message, /Elapsed time alone does not prove/);
 		assert.match(message, /yield a needed persistent command or cancel the exact incorrect command/);
-		assert.match(message, /Transcript: subagent\(\{ action: "status", id: "78f659a3", options: \{ view: "transcript" \} \}\)/);
+		assert.match(message, /Transcript: subagent_status\(\{id:"78f659a3", view:"transcript"\}\)/);
 		assert.doesNotMatch(message, /live async nudge|live nested nudge|Interrupt:|Direct intercom target:/);
 		assert.match(formatControlIntercomMessage(event), /A queued steer does not cancel an in-flight bash call/);
 	});
@@ -314,17 +314,17 @@ describe("subagent control attention state", () => {
 			toolCallId: "call-1",
 		};
 		const omitted = formatControlNoticeMessage(buildControlEvent(base));
-		assert.doesNotMatch(omitted, /"action":"command\.(status|yield|cancel)"/);
-		assert.match(omitted, /Transcript: subagent\(/);
+		assert.doesNotMatch(omitted, /subagent_child_command\(/);
+		assert.match(omitted, /Transcript: subagent_status\(/);
 		assert.match(omitted, /Recovery: For a local Pi child explicitly granted subagent_command/);
 
 		const unavailable = formatControlNoticeMessage(buildControlEvent({ ...base, hasCommandController: false }));
-		assert.doesNotMatch(unavailable, /"action":"command\.(status|yield|cancel)"/);
+		assert.doesNotMatch(unavailable, /subagent_child_command\(/);
 
 		const available = formatControlNoticeMessage(buildControlEvent({ ...base, hasCommandController: true }));
-		assert.match(available, /"action":"command\.status","id":"78f659a3"/);
-		assert.match(available, /"action":"command\.yield"/);
-		assert.match(available, /"action":"command\.cancel"/);
+		assert.match(available, /subagent_child_command\(\{op:"status", id:"78f659a3"/);
+		assert.match(available, /subagent_child_command\(\{op:"yield"/);
+		assert.match(available, /subagent_child_command\(\{op:"cancel"/);
 	});
 
 	it("scopes open-bash transcript inspection to the selected child without suggesting a run-wide interrupt", () => {
@@ -333,9 +333,9 @@ describe("subagent control attention state", () => {
 			reason: "tool_open_threshold", currentTool: "bash",
 		});
 		const message = formatControlNoticeMessage(event);
-		assert.match(message, /Transcript: subagent\(\{ action: "status", id: "parallel-run", options: \{ view: "transcript", index: 2 \} \}\)/);
+		assert.match(message, /Transcript: subagent_status\(\{id:"parallel-run", view:"transcript", index:2\}\)/);
 		assert.match(message, /interrupt is run-scoped and may affect siblings/);
-		assert.doesNotMatch(message, /subagent\(\{ action: "interrupt"/);
+		assert.doesNotMatch(message, /interrupt:true/);
 	});
 
 	it("preserves nudge guidance for other tools and bash notices unrelated to an open call", () => {
@@ -354,7 +354,7 @@ describe("subagent control attention state", () => {
 		const first = buildControlEvent({ to: "needs_attention", runId: "run-1", agent: "reviewer", label: `release gate ${"x".repeat(200)}` });
 		const second = buildControlEvent({ to: "needs_attention", runId: "run-1", agent: "reviewer", label: "security gate" });
 		const firstMessage = formatControlNoticeMessage(first);
-		const nudge = firstMessage.match(/message: ("(?:[^"\\]|\\.)*")/)?.[1];
+		const nudge = firstMessage.match(/message:("(?:[^"\\]|\\.)*")/)?.[1];
 		assert.ok(nudge);
 		assert.ok((JSON.parse(nudge) as string).length <= 160);
 		assert.notEqual(controlNotificationKey(first), controlNotificationKey(second));
@@ -372,7 +372,7 @@ describe("subagent control attention state", () => {
 		const message = formatControlNoticeMessage(event, "subagent-worker-78f659a3");
 
 		assert.match(message, /Supervisor request: reply to the pending request/);
-		assert.match(message, /subagent status lists no child question/);
+		assert.match(message, /subagent_status lists no child question/);
 		assert.match(message, /intercom pending/);
 	});
 
@@ -395,8 +395,8 @@ describe("subagent control attention state", () => {
 		assert.match(message, /Subagent active but long-running: worker/);
 		assert.match(message, /Inspect status/);
 		assert.match(message, /steer for a top-level live async child, routed resume for a live nested child/);
-		assert.match(message, /Top-level live async nudge: subagent\(\{ action: "steer", id: "78f659a3", message: "Check tool edit at path src\/runs\/background\/async-status\.ts/);
-		assert.match(message, /Routed live nested nudge: subagent\(\{ action: "resume", id: "78f659a3", message: "Check tool edit at path src\/runs\/background\/async-status\.ts/);
+		assert.match(message, /Top-level live async nudge: subagent_steer\(\{id:"78f659a3", message:"Check tool edit at path src\/runs\/background\/async-status\.ts/);
+		assert.match(message, /Routed live nested nudge: subagent_resume\(\{id:"78f659a3", message:"Check tool edit at path src\/runs\/background\/async-status\.ts/);
 		assert.match(message, /15 turns/);
 		assert.match(message, /160000 tokens/);
 		assert.match(message, /path src\/runs\/background\/async-status\.ts/);
@@ -409,8 +409,8 @@ describe("subagent control attention state", () => {
 		const message = formatControlIntercomMessage(event, "subagent-worker-78f659a3");
 
 		assert.match(message, /worker needs attention in run 78f659a3/);
-		assert.match(message, /Top-level live async nudge: subagent\(\{ action: "steer", id: "78f659a3", message: "What are you blocked on\?/);
-		assert.match(message, /Routed live nested nudge: subagent\(\{ action: "resume", id: "78f659a3", message: "What are you blocked on\?/);
+		assert.match(message, /Top-level live async nudge: subagent_steer\(\{id:"78f659a3", message:"What are you blocked on\?/);
+		assert.match(message, /Routed live nested nudge: subagent_resume\(\{id:"78f659a3", message:"What are you blocked on\?/);
 	});
 
 	it("dedupes notifications once per child target and attention state", () => {

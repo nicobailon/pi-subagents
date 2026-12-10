@@ -71,6 +71,7 @@ it("lists this session's active background runs only when activeRunsPrompt is on
 	assert.equal(on.idle, null);
 	assert.equal(on.foreign, null, "another session's run is not listed");
 	assert.match(on.first ?? "", /active in this session \(1\)/);
+	assert.match(on.first ?? "", /Check them with subagent_status\(\{id\}\) before launching duplicate work\./);
 	assert.match(on.first ?? "", /^- run-a researcher \(single\)$/m);
 	assert.ok(!on.first?.includes("[prompt redacted]"));
 	assert.equal(on.second, on.first, "an unchanged run keeps the same section text");

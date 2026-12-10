@@ -161,14 +161,14 @@ describe("resuming a pane-placed child", { skip: !available ? "pi packages not a
 		const stopped = writeRun(`dismiss-stopped-${suffix}`, "stopped", "stopped");
 		const stoppedChild = writeRun(`dismiss-stopped-child-${suffix}`, "failed", "stopped");
 		try {
-			assert.equal(await dismiss(complete), `Run '${complete}' has no open pane to close, so there is nothing to dismiss. It stays resumable: subagent({action:"resume", id:"${complete}", message}).`);
+			assert.equal(await dismiss(complete), `Run '${complete}' has no open pane to close, so there is nothing to dismiss. It stays resumable: subagent_resume({id:"${complete}", message}).`);
 			assert.equal(await dismiss(stopped), `Run '${stopped}' has no open pane to close, so there is nothing to dismiss.`);
 			assert.equal(await dismiss(stoppedChild), `Run '${stoppedChild}' has no open pane to close, so there is nothing to dismiss.`, "its only child was stopped");
 
 			// A stopped placed run's tab is closed, but its journal record still reads open, so dismiss reaches the pane reply.
 			recordPane(complete, "block:c1", path.join(tempDir, "complete.jsonl"));
 			recordPane(stopped, "block:s1", path.join(tempDir, "stopped.jsonl"));
-			assert.equal(await dismiss(complete), `Closed the pane of run '${complete}'. Its session is kept: subagent({action:"resume", id:"${complete}", message}) continues it with its context.`);
+			assert.equal(await dismiss(complete), `Closed the pane of run '${complete}'. Its session is kept: subagent_resume({id:"${complete}", message}) continues it with its context.`);
 			assert.equal(await dismiss(stopped), `Closed the pane of run '${stopped}'.`);
 		} finally {
 			for (const id of [complete, stopped, stoppedChild]) fs.rmSync(path.join(ASYNC_DIR, id), { recursive: true, force: true });

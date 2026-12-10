@@ -442,7 +442,7 @@ describe("project schedule management", () => {
 		const h = harness();
 		const result = await h.manager.handleToolCall({ action: "schedule.create", id: "direct", every: "1h", agent: "worker", task: "Review" }, h.ctx);
 		assert.equal(result.isError, true);
-		assert.match(text(result), /requires workflow: true or a workflow script path/);
+		assert.match(text(result), /^schedule\.create requires a workflow script \(script, file, or the reply's ```js workflow block\)/);
 	});
 
 	it("fails closed on persisted legacy agent targets", () => {

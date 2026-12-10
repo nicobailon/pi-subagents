@@ -24,7 +24,7 @@ describe("subagent extension child mode", () => {
 			let registeredTool;
 			const fakePi = new Proxy({
 				events,
-				registerTool(tool) { if (tool.name === "subagent") registeredTool = tool; },
+				registerTool(tool) { if (tool.name === "subagent_agents") registeredTool = tool; },
 				registerCommand() {},
 				registerShortcut() {},
 				registerMessageRenderer() {},
@@ -38,7 +38,7 @@ describe("subagent extension child mode", () => {
 			});
 			registerSubagentExtension(fakePi);
 			if (!registeredTool) throw new Error("tool not registered");
-			if (registeredTool.exposure !== "direct") throw new Error("codemode scripts call subagent through Pi's direct exposure, got " + registeredTool.exposure);
+			if (registeredTool.exposure !== "direct") throw new Error("codemode scripts call subagent_agents through Pi's direct exposure, got " + registeredTool.exposure);
 			const calls = [];
 			const ctx = {
 				cwd: process.cwd(),
@@ -52,7 +52,7 @@ describe("subagent extension child mode", () => {
 				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; }, buildContextEntries() { return []; } },
 				modelRegistry: { getAvailable() { return []; } },
 			};
-			await registeredTool.execute("collapse-check", { action: "list" }, new AbortController().signal, undefined, ctx);
+			await registeredTool.execute("collapse-check", {}, new AbortController().signal, undefined, ctx);
 			if (calls[0] !== false) throw new Error("expected setToolsExpanded(false), got " + JSON.stringify(calls));
 		`;
 
@@ -70,28 +70,43 @@ describe("subagent extension child mode", () => {
 		);
 	});
 
-	it("renders the workflow source without reading the script", () => {
+	it("gives each tool a call row with its key field: the workflow source without reading the script, a launch's agent or task count, a run id, a rare tool's op", () => {
 		const script = String.raw`
 			import registerSubagentExtension from "./index.ts";
 			const events = { on() { return () => {}; }, emit() {} };
-			let registeredTool;
+			const tools = new Map();
 			const fakePi = new Proxy({
 				events,
-				registerTool(tool) { if (tool.name === "subagent") registeredTool = tool; },
+				registerTool(tool) { tools.set(tool.name, tool); },
 				registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
 			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
 			registerSubagentExtension(fakePi);
-			if (!registeredTool) throw new Error("tool not registered");
 			const theme = { fg(_name, text) { return text; }, bold(text) { return text; } };
+			const row = (tool, args) => tools.get(tool).renderCall(args, theme).text;
 			const rows = [
-				registeredTool.renderCall({ workflow: true, async: true }, theme).text,
-				registeredTool.renderCall({ workflow: "./ci/sweep.js" }, theme).text,
-				registeredTool.renderCall({ workflow: "review" }, theme).text,
-				registeredTool.renderCall({ args: { agent: "probe", task: "Inspect" } }, theme).text,
-				registeredTool.renderCall({ args: { action: "status" } }, theme).text,
-				registeredTool.renderCall({ args: { workflow: "parallel", args: { tasks: [] } } }, theme).text,
+				row("subagent_workflow", { async: true }),
+				row("subagent_workflow", { file: "./ci/sweep.js" }),
+				row("subagent_workflow", { name: "review" }),
+				row("subagent_workflow", { script: "return 1;" }),
+				row("subagent", { agent: "probe", task: "Inspect" }),
+				row("subagent", { tasks: [{ agent: "a", task: "x" }, { agent: "b", task: "y" }], async: true }),
+				row("subagent_steer", { id: "a1b2c3d4e5f60718", message: "focus" }),
+				row("subagent_status", { id: "a1b2c3d4e5f60718", view: "transcript" }),
+				row("subagent_status", {}),
+				row("subagent_stop", { ids: ["a1b2c3d4e5", "f0e1d2c3b4"], interrupt: true }),
+				row("subagent_wait", { all: true }),
+				row("subagent_reply", { replyTo: "q-12345678-9", message: "yes" }),
+				row("subagent_agents", { agent: "reviewer" }),
+				row("subagent_schedule", { op: "create", name: "nightly", every: "day" }),
+				row("subagent_mission", { op: "create", mission: { title: "Auth refresh" } }),
+				row("subagent_spawn_budget", { additional: 2 }),
+				row("subagent_dismiss", { ids: ["a1b2c3d4e5"] }),
 			];
-			const expected = ["subagent workflow (reply block) [async]", "subagent workflow ./ci/sweep.js", "subagent workflow review", "subagent probe", "subagent status", "subagent workflow parallel"];
+			const expected = [
+				"subagent_workflow (reply block) [async]", "subagent_workflow ./ci/sweep.js", "subagent_workflow review", "subagent_workflow (script)", "subagent probe", "subagent parallel ×2 [async]",
+				"subagent_steer a1b2c3d4", "subagent_status a1b2c3d4 transcript", "subagent_status", "subagent_stop interrupt a1b2c3d4, f0e1d2c3", "subagent_wait all", "subagent_reply q-123456",
+				"subagent_agents reviewer", "subagent_schedule create nightly", "subagent_mission create Auth refresh", "subagent_spawn_budget +2", "subagent_dismiss a1b2c3d4",
+			];
 			if (JSON.stringify(rows) !== JSON.stringify(expected)) throw new Error("expected " + JSON.stringify(expected) + ", got " + JSON.stringify(rows));
 		`;
 		execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env: parentToolEnv(), stdio: "pipe" });
@@ -100,6 +115,7 @@ describe("subagent extension child mode", () => {
 	it("rejects model-sent workflowScript and workflowScriptPath on parent and fanout tools before execution", () => {
 		const script = String.raw`
 			import assert from "node:assert/strict";
+			import { validateToolArguments } from "@earendil-works/pi-ai";
 			import registerSubagentExtension from "./index.ts";
 			import registerFanoutChildSubagentExtension from "./src/extension/fanout-child.ts";
 			const tools = {};
@@ -110,20 +126,13 @@ describe("subagent extension child mode", () => {
 			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
 			registerSubagentExtension(makePi("parent"));
 			registerFanoutChildSubagentExtension(makePi("fanout"), { fanoutChild: true, depth: 1, fast: false });
-			const expanded = [];
-			const ctx = {
-				cwd: process.cwd(), isIdle() { return false; }, hasUI: true,
-				ui: { setToolsExpanded(value) { expanded.push(value); } },
-				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; }, getBranch() { return []; }, buildContextEntries() { return []; } },
-				modelRegistry: { getAvailable() { return []; } },
-			};
+			// The typed launch tool declares neither field, so Pi's validation refuses both before execution.
 			for (const tool of [tools.parent, tools.fanout]) {
-				const first = await tool.execute("model-script", { workflowScript: "return 1" }, new AbortController().signal, undefined, ctx);
-				assert.equal(first.isError, true);
-				assert.match(first.content[0].text, /workflowScript was removed.*subagent\(\{ workflow: true \}\)/);
-				await assert.rejects(tool.execute("model-path", { workflowScriptPath: "ci/sweep.js" }, new AbortController().signal, undefined, ctx), /workflowScriptPath was removed.*workflow: "\.\/path\/to\/script\.js"/);
+				for (const field of ["workflowScript", "workflowScriptPath"]) {
+					assert.throws(() => validateToolArguments(tool, { type: "toolCall", id: "model", name: "subagent", arguments: { agent: "scout", task: "t", [field]: "x" } }), /must not have additional properties/);
+				}
 			}
-			assert.deepEqual(expanded, [], "rejected calls must not reach parent execution");
+			assert.equal(JSON.stringify(tools.parent.parameters), JSON.stringify(tools.fanout.parameters), "parent and fanout child declare the same launch tool");
 		`;
 		execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env: parentToolEnv(), stdio: "pipe" });
 	});
@@ -172,195 +181,22 @@ describe("subagent extension child mode", () => {
 		);
 	});
 
-	it("shows the user each teaching note: its first line folded, all of it expanded", () => {
+	it("rejects a blank or unknown op on a rare tool before it runs", () => {
 		const script = String.raw`
 			import assert from "node:assert/strict";
-			import registerSubagentExtension from "./index.ts";
-			import { renderSubagentResult } from "./src/tui/render.ts";
-			const events = { on() { return () => {}; }, emit() {} };
-			let registeredTool;
-			const fakePi = new Proxy({
-				events,
-				registerTool(tool) { if (tool.name === "subagent") registeredTool = tool; },
-				registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {},
-				sendMessage() {}, getSessionName() { return undefined; },
-			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
-			registerSubagentExtension(fakePi);
-			const theme = { fg(_name, text) { return text; }, bold(text) { return text; } };
-			const details = { mode: "management", results: [] };
-			const render = (content, expanded) => registeredTool.renderResult({ content, details }, { expanded }, theme, { isError: false, state: {} }).render(80);
-			const reply = { type: "text", text: "Async: worker [r-1f3]" };
-			const launch = { type: "text", text: "Next: {action:\"status\", id} checks it." };
-			const workflow = { type: "text", text: "Workflow scripts: a statement body with top-level await.\nEvery runs.run item needs a stable key." };
-
-			const plain = render([reply], false);
-			assert.deepEqual(plain, renderSubagentResult({ content: [reply], details }, { expanded: false }, theme).render(80));
-
-			const folded = render([reply, launch, workflow], false);
-			assert.equal(folded[0], "Async: worker [r-1f3]");
-			assert.equal(folded[1], "↳ Next: {action:\"status\", id} checks it.");
-			assert.equal(folded[2], "↳ Workflow scripts: a statement body with top-level await.");
-			assert.match(folded[3], /^Press .* to expand$/);
-			assert.equal(folded.length, 4);
-
-			const expanded = render([reply, launch, workflow], true).join("\n");
-			assert.match(expanded, /Every runs\.run item needs a stable key\./);
-			assert.doesNotMatch(expanded, /↳/);
-		`;
-
-		execFileSync(
-			process.execPath,
-			[
-				"--experimental-strip-types",
-				"--import",
-				"./test/support/register-loader.mjs",
-				"--input-type=module",
-				"--eval",
-				script,
-			],
-			{ cwd: projectRoot, env: parentToolEnv(), stdio: "pipe" },
-		);
-	});
-
-	it("shows what the guide taught in the folded row, and the full text expanded", () => {
-		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-guide-view-"));
-		const script = String.raw`
-			import assert from "node:assert/strict";
-			import registerSubagentExtension from "./index.ts";
-			const register = () => {
-				let registered;
-				registerSubagentExtension(new Proxy({
-					events: { on() { return () => {}; }, emit() {} },
-					registerTool(tool) { if (tool.name === "subagent") registered = tool; },
-					registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
-				}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } }));
-				return registered;
-			};
-			let registeredTool = register();
-			const ctx = { cwd: process.cwd(), hasUI: false, sessionManager: { getSessionId() { return "guide-view"; }, getSessionFile() { return null; }, buildContextEntries() { return []; } }, modelRegistry: { getAvailable() { return []; } } };
-			const theme = { fg(_name, text) { return text; }, bold(text) { return text; } };
-			const row = async (args, expanded = false) => {
-				const result = await registeredTool.execute("guide-view", args, new AbortController().signal, undefined, ctx);
-				const context = { isError: false, state: {} };
-				const call = registeredTool.renderCall(args, theme, context);
-				const lines = registeredTool.renderResult(result, { expanded }, theme, context).render(200).map((line) => line.trimEnd());
-				return { result, call: call.render(200)[0].trimEnd(), lines };
-			};
-
-			const first = await row({});
-			assert.equal(first.call, "subagent guide");
-			assert.match(first.lines[0], /^↳ guide \(~[\d,]+ tok, once\)$/);
-			assert.match(first.lines[1], /^   Launch  subagent\(\{agent, task, …\}\) · cwd · .* · timeoutMs$/);
-			assert.ok(first.lines[1].length <= 96, first.lines[1]);
-			assert.equal(first.lines[2], "   Manage  status · steer · resume · stop · reply · wait");
-			assert.match(first.lines[3], /^   Agents  \S+(, \S+)*$/);
-			assert.match(first.lines[4], /^Press .* to read it all$/);
-			assert.equal(first.lines.length, 5);
-			assert.match(first.result.content[0].text, /^subagent guide\. /);
-			assert.doesNotMatch(first.result.content[0].text, /↳|tok, once/);
-
-			const again = await row({ action: "guide" });
-			assert.equal(again.call, "subagent guide");
-			assert.match(again.lines[0], /^↳ guide \(~[\d,]+ tok, again\)$/);
-			assert.deepEqual(again.lines.slice(1, 4).map((line) => line.slice(0, 11)), ["   Launch  ", "   Manage  ", "   Agents  "]);
-			assert.match(again.lines[4], /^Press .* to read it all$/);
-			assert.equal(again.lines.length, 5);
-
-			const section = await row({ action: "guide", topic: "workflows/parallel-sequential-lanes" });
-			assert.deepEqual(section.lines.slice(0, 2), ["↳ Parallel sequential lanes", "   For a bounded set of independent chains, runs.lanes(...) removes the mechanical loop that would otherwise connect each lane's stages."]);
-			assert.match(section.lines[2], /^Press .* to read it$/);
-			assert.equal(section.lines.length, 3);
-
-			const configuration = await row({ action: "guide", topic: "configuration/mainwindowrenderer" });
-			assert.deepEqual(configuration.lines.slice(0, 2), ["↳ mainWindowRenderer", "   Controls only the main chat subagent call/result renderer."]);
-
-			const action = await row({ action: "guide", topic: "schedule" });
-			assert.equal(action.lines[0], "↳ schedule");
-			assert.match(action.lines[1], /^   schedule\.create: name or id, /);
-			assert.match(action.lines[2], /^Press .* to read it$/);
-			assert.equal(action.lines.length, 3);
-
-			const expanded = (await row({ action: "guide", topic: "workflows/parallel-sequential-lanes" }, true)).lines.join("\n");
-			assert.match(expanded, /### Parallel sequential lanes/);
-			assert.match(expanded, /runs\.lanes\(\[/);
-			assert.doesNotMatch(expanded, /^↳/m);
-
-			registeredTool = register();
-			const failed = await row({ action: "get", agent: "nope" });
-			assert.equal(failed.result.isError, true);
-			assert.match(failed.result.content[1].text, /^subagent guide\. /);
-			const guideAt = failed.lines.findIndex((line) => line.startsWith("↳ guide ("));
-			assert.match(failed.lines[guideAt], /^↳ guide \(~[\d,]+ tok, once\)$/);
-			assert.deepEqual(failed.lines.slice(guideAt + 1, guideAt + 4).map((line) => line.slice(0, 11)), ["   Launch  ", "   Manage  ", "   Agents  "]);
-			assert.equal(failed.lines.some((line) => line.startsWith("↳ subagent guide")), false);
-		`;
-
-		try {
-			execFileSync(
-				process.execPath,
-				["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script],
-				{ cwd: projectRoot, env: parentToolEnv(agentDir), stdio: "pipe" },
-			);
-		} finally {
-			fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-		}
-	});
-
-	it("keeps the folded guide row within compactResultMaxLines, and stable when expanded in summary display", () => {
-		const guideRows = (subagentConfig: object) => {
-			const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-guide-config-"));
-			try {
-				const configDir = path.join(agentDir, "extensions", "subagent");
-				fs.mkdirSync(configDir, { recursive: true });
-				fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify(subagentConfig), "utf-8");
-				const script = String.raw`
-					import registerSubagentExtension from "./index.ts";
-					let tool;
-					registerSubagentExtension(new Proxy({
-						events: { on() { return () => {}; }, emit() {} },
-						registerTool(registered) { if (registered.name === "subagent") tool = registered; },
-						registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
-					}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } }));
-					const ctx = { cwd: process.cwd(), hasUI: false, sessionManager: { getSessionId() { return "guide-config"; }, getSessionFile() { return null; }, buildContextEntries() { return []; } }, modelRegistry: { getAvailable() { return []; } } };
-					const theme = { fg(_name, text) { return text; }, bold(text) { return text; } };
-					const result = await tool.execute("guide", {}, new AbortController().signal, undefined, ctx);
-					const render = (expanded) => tool.renderResult(result, { expanded }, theme, { isError: false, state: {} }).render(200).map((line) => line.trimEnd());
-					process.stdout.write(JSON.stringify({ folded: render(false), expanded: render(true) }));
-				`;
-				return JSON.parse(execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env: parentToolEnv(agentDir), encoding: "utf-8" })) as { folded: string[]; expanded: string[] };
-			} finally {
-				fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-			}
-		};
-
-		const capped = guideRows({ mainWindowRenderer: { compactResultMaxLines: 4 } });
-		assert.equal(capped.folded.length, 4);
-		assert.match(capped.folded[0]!, /^↳ guide \(~[\d,]+ tok, once\)$/);
-		assert.match(capped.folded[3]!, /^… 2 rows hidden · Press .* to expand$/);
-		assert.match(capped.expanded.join("\n"), /^subagent guide\. /);
-
-		const summary = guideRows({ inlineToolDisplay: "summary" });
-		assert.equal(summary.folded.length, 1);
-		assert.match(summary.folded[0]!, /^↳ guide \(~[\d,]+ tok, once\)$/);
-		assert.deepEqual(summary.expanded, summary.folded);
-	});
-
-	it("rejects blank action at the public executor boundary", () => {
-		const script = String.raw`
-			import assert from "node:assert/strict";
+			import { validateToolArguments } from "@earendil-works/pi-ai";
 			import registerSubagentExtension from "./index.ts";
 			const events = { on() { return () => {}; }, emit() {} };
 			let registeredTool;
 			const fakePi = new Proxy({
 				events,
-				registerTool(tool) { if (tool.name === "subagent") registeredTool = tool; },
+				registerTool(tool) { if (tool.name === "subagent_agent_edit") registeredTool = tool; },
 				registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
 			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
 			registerSubagentExtension(fakePi);
 			if (!registeredTool) throw new Error("tool not registered");
-			const blank = await registeredTool.execute("blank-action", { action: "", agent: "reviewer" }, new AbortController().signal, undefined, { cwd: process.cwd(), hasUI: false, sessionManager: { buildContextEntries() { return []; } } });
-			assert.equal(blank.isError, true);
-			assert.match(blank.content[0].text, /action must be a non-empty/);
+			for (const op of ["", "guide"]) assert.throws(() => validateToolArguments(registeredTool, { type: "toolCall", id: "blank-op", name: "subagent_agent_edit", arguments: { op, agent: "reviewer" } }), /op: must be equal to one of the allowed values/);
+			assert.throws(() => validateToolArguments(registeredTool, { type: "toolCall", id: "no-op", name: "subagent_agent_edit", arguments: { agent: "reviewer" } }), /op: must have required properties op/);
 		`;
 
 		execFileSync(
@@ -439,9 +275,10 @@ describe("subagent extension child mode", () => {
 				import registerSubagentExtension from "./index.ts";
 				const events = { on() { return () => {}; }, emit() {} };
 				let registeredTool;
+				const tools = new Map();
 				const fakePi = new Proxy({
 					events,
-					registerTool(tool) { if (tool.name === "subagent") registeredTool = tool; },
+					registerTool(tool) { tools.set(tool.name, tool); if (tool.name === "subagent") registeredTool = tool; },
 					registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
 				}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
 				registerSubagentExtension(fakePi);
@@ -500,7 +337,13 @@ describe("subagent extension child mode", () => {
 				if (failed.length !== 1 || failed[0] !== "✗ delegate · failed") throw new Error("unexpected failed summary: " + JSON.stringify(failed));
 				if (failedWithPaused.length !== 1 || failedWithPaused[0] !== "✗ parallel · failed") throw new Error("unexpected paused aggregate summary: " + JSON.stringify(failedWithPaused));
 				if (failedWithStopped.length !== 1 || failedWithStopped[0] !== "✗ parallel · failed") throw new Error("unexpected stopped aggregate summary: " + JSON.stringify(failedWithStopped));
-				if (contextError.length !== 1 || contextError[0] !== "✗ management · failed") throw new Error("unexpected context error summary: " + JSON.stringify(contextError));
+				if (contextError.length !== 1 || contextError[0] !== "✗ subagent · failed") throw new Error("unexpected context error summary: " + JSON.stringify(contextError));
+				const statusRow = (isError) => tools.get("subagent_status").renderResult({
+					content: [{ type: "text", text: "Runs:\nr-1 | running\nr-2 | complete" }],
+					details: { mode: "management", results: [] },
+				}, { expanded: false, isPartial: false }, theme, { isError, state: {} }).render(120);
+				if (JSON.stringify(statusRow(false)) !== JSON.stringify(["✓ subagent_status · completed"])) throw new Error("unexpected status summary: " + JSON.stringify(statusRow(false)));
+				if (JSON.stringify(statusRow(true)) !== JSON.stringify(["✗ subagent_status · failed"])) throw new Error("unexpected status error summary: " + JSON.stringify(statusRow(true)));
 			`;
 			const env = parentToolEnv();
 			env.PI_CODING_AGENT_DIR = agentDir;
@@ -538,6 +381,61 @@ describe("subagent extension child mode", () => {
 		} finally {
 			fs.rmSync(agentDir, { recursive: true, force: true });
 		}
+	});
+
+	it("keeps a management tool's folded reply within compactResultMaxLines and shows all of it expanded", () => {
+		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-folded-management-"));
+		try {
+			const configDir = path.join(agentDir, "extensions", "subagent");
+			fs.mkdirSync(configDir, { recursive: true });
+			fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ mainWindowRenderer: { compactResultMaxLines: 1 } }), "utf-8");
+
+			const script = String.raw`
+				import registerSubagentExtension from "./index.ts";
+				const events = { on() { return () => {}; }, emit() {} };
+				const tools = new Map();
+				const fakePi = new Proxy({
+					events,
+					registerTool(tool) { tools.set(tool.name, tool); },
+					registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
+				}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
+				registerSubagentExtension(fakePi);
+				const theme = { fg(_name, text) { return text; }, bold(text) { return text; } };
+				const text = ["Runs:", ...Array.from({ length: 12 }, (_, index) => "r-" + index + " | running")].join("\n");
+				for (const name of ["subagent_status", "subagent_schedule", "subagent_agents"]) {
+					const render = (expanded) => tools.get(name).renderResult({ content: [{ type: "text", text }], details: { mode: "management", results: [] } }, { expanded }, theme, { isError: false, state: {} }).render(120);
+					const folded = render(false);
+					if (folded.length !== 1) throw new Error(name + " folded to " + folded.length + " rows: " + JSON.stringify(folded));
+					if (!render(true).join("\n").includes("r-11 | running")) throw new Error(name + " expanded lost rows");
+				}
+			`;
+			const env = parentToolEnv();
+			env.PI_CODING_AGENT_DIR = agentDir;
+			execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env, stdio: "pipe" });
+		} finally {
+			fs.rmSync(agentDir, { recursive: true, force: true });
+		}
+	});
+
+	it("shows the user the facts a launch reply carries: one row each folded, in full expanded", () => {
+		const script = String.raw`
+			import registerSubagentExtension from "./index.ts";
+			const tools = new Map();
+			registerSubagentExtension(new Proxy({
+				events: { on() { return () => {}; }, emit() {} },
+				registerTool(tool) { tools.set(tool.name, tool); },
+				registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
+			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } }));
+			const theme = { fg(_name, text) { return text; }, bold(text) { return text; } };
+			const content = [{ type: "text", text: "Async: worker [r-1f3]" }, { type: "text", text: "Another run is working in this folder: r-9aa.\nGive this one its own worktree." }];
+			const render = (name, expanded) => tools.get(name).renderResult({ content, details: { mode: "management", results: [] } }, { expanded }, theme, { isError: false, state: {} }).render(120).map((line) => line.trimEnd());
+			const folded = render("subagent", false);
+			if (!folded.includes("↳ Another run is working in this folder: r-9aa.")) throw new Error("folded launch reply hides its fact: " + JSON.stringify(folded));
+			if (folded.some((line) => line.includes("Give this one"))) throw new Error("folded launch reply shows more than the fact's first line");
+			if (!render("subagent", true).join("\n").includes("Give this one its own worktree.")) throw new Error("expanded launch reply hides its fact");
+			if (render("subagent_status", false).some((line) => line.startsWith("↳"))) throw new Error("a management reply has no fact rows");
+		`;
+		execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env: parentToolEnv(), stdio: "pipe" });
 	});
 
 	it("uses configured main-window renderer density for slash results", () => {
@@ -698,7 +596,7 @@ describe("subagent extension child mode", () => {
 			const fakePi = new Proxy({
 				events,
 				on(channel, handler) { handlers.set(channel, [...(handlers.get(channel) ?? []), handler]); },
-				registerTool(tool) { if (tool.name === "subagent") subagentTool = tool; },
+				registerTool(tool) { if (tool.name === "subagent_wait") subagentTool = tool; },
 				registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage() {}, getSessionName() {},
 			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
 
@@ -730,10 +628,10 @@ describe("subagent extension child mode", () => {
 				updateActiveRunIndex(asyncDir, "running");
 				registerSubagentExtension(fakePi);
 				for (const handler of handlers.get("session_start") ?? []) await handler({ reason: "startup" }, ctx);
-				if (!subagentTool) throw new Error("subagent tool not registered");
+				if (!subagentTool) throw new Error("subagent_wait not registered");
 
 				const startedAt = Date.now();
-				const waiting = subagentTool.execute("nested-supervisor", { action: "wait", id: runId, timeoutMs: 1500 }, new AbortController().signal, undefined, ctx);
+				const waiting = subagentTool.execute("nested-supervisor", { id: runId, timeoutMs: 1500 }, new AbortController().signal, undefined, ctx);
 				await new Promise((resolve) => setTimeout(resolve, 25));
 				ensureSupervisorChannelDir(channelDir);
 				fs.writeFileSync(requestFile, JSON.stringify({
@@ -928,7 +826,7 @@ describe("subagent extension child mode", () => {
 				startedAt: Date.now(), lastUpdate: Date.now(), cwd: process.cwd(), pid: process.pid,
 			}), "utf-8");
 			updateActiveRunIndex(asyncDir, "running");
-			for (const handler of handlers.get("tool_result")) await handler({ toolName: "subagent" }, ctx);
+			for (const handler of handlers.get("tool_result")) await handler({ toolName: "subagent_status" }, ctx);
 			const fleetWidgets = widgets.filter((entry) => entry.key === "subagent-fleet-status");
 			if (!fleetWidgets.some((entry) => typeof entry.value === "function")) throw new Error("management result did not restore active fleet status: " + JSON.stringify(fleetWidgets));
 			// The coordinator stays visible while contributing no subagent leaf.
@@ -1576,22 +1474,22 @@ describe("subagent extension child mode", () => {
 				const second = makePi();
 				const ctxB = ctxFor(b);
 				await emit(second, "session_start", { reason: "new", previousSessionFile: a }, ctxB);
-				const subagent = (params) => call(second.tools.get("subagent"), params, ctxB);
-				if (/No active run matched/.test(await call(second.tools.get("subagent"), { action: "wait", id: live, timeoutMs: 200 }, ctxB))) fail("the wait did not find the replaced session's run");
-				expect(await subagent({ action: "steer", id: live, message: "check", index: 5 }), /Index 5 is out of range/, "steer");
-				const inherited = await subagent({ action: "status", id: done });
+				const subagent = (tool, params) => call(second.tools.get(tool), params, ctxB);
+				if (/No active run matched/.test(await subagent("subagent_wait", { id: live, timeoutMs: 200 }))) fail("the wait did not find the replaced session's run");
+				expect(await subagent("subagent_steer", { id: live, message: "check", index: 5 }), /Index 5 is out of range/, "steer");
+				const inherited = await subagent("subagent_status", { id: done });
 				expect(inherited, /Owner: inherited from session '.*a\.jsonl' \(replaced in this process\)\./, "owner line");
-				expect(inherited, new RegExp('Revive: subagent\\(\\{ action: "resume", id: "' + done), "revive hint");
-				expect(await subagent({ action: "status", id: otherDone }), notOwned, "other session status");
-				expect(await subagent({ action: "stop", id: otherLive }), /was not found in the active session/, "other session stop");
-				expect(await subagent({ action: "stop", id: live }), /Stop requested for async run/, "stop");
+				expect(inherited, new RegExp('Revive: subagent_resume\\(\\{id:"' + done), "revive hint");
+				expect(await subagent("subagent_status", { id: otherDone }), notOwned, "other session status");
+				expect(await subagent("subagent_stop", { ids: [otherLive] }), /was not found in the active session/, "other session stop");
+				expect(await subagent("subagent_stop", { ids: [live] }), /Stop requested for async run/, "stop");
 				if (!liveness.get("b.jsonl")?.isActive()) fail("successor is not busy with the replaced session's running run");
 				// pi-web reopens a forked-from session in the same process while its fork stays live.
 				const reopened = makePi();
 				const ctxA = ctxFor(a);
 				await emit(reopened, "session_start", { reason: "startup" }, ctxA);
-				expect(await call(reopened.tools.get("subagent"), { action: "status", id: done }, ctxA), new RegExp('Revive: subagent\\(\\{ action: "resume", id: "' + done), "reopened session owns its run");
-				expect(await subagent({ action: "status", id: done }), notOwned, "successor gives up the reopened session's run");
+				expect(await call(reopened.tools.get("subagent_status"), { id: done }, ctxA), new RegExp('Revive: subagent_resume\\(\\{id:"' + done), "reopened session owns its run");
+				expect(await subagent("subagent_status", { id: done }), notOwned, "successor gives up the reopened session's run");
 				// The successor stops tracking the reopened session's running run on its next liveness sweep.
 				for (let i = 0; i < 80 && liveness.get("b.jsonl")?.isActive(); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
 				if (liveness.get("b.jsonl")?.isActive()) fail("successor still tracks " + kept + " after its session reopened");
@@ -1610,14 +1508,14 @@ describe("subagent extension child mode", () => {
 				const reopenedY = makePi();
 				const ctxY = ctxFor(y);
 				await emit(reopenedY, "session_start", { reason: "startup" }, ctxY);
-				expect(await call(pz.tools.get("subagent"), { action: "status", id: chainDone }, ctxZ), new RegExp('Revive: subagent\\(\\{ action: "resume", id: "' + chainDone), "latest successor keeps the earliest session's run");
-				expect(await call(reopenedY.tools.get("subagent"), { action: "status", id: chainDone }, ctxY), notOwned, "reopened middle session gives up what it had inherited");
+				expect(await call(pz.tools.get("subagent_status"), { id: chainDone }, ctxZ), new RegExp('Revive: subagent_resume\\(\\{id:"' + chainDone), "latest successor keeps the earliest session's run");
+				expect(await call(reopenedY.tools.get("subagent_status"), { id: chainDone }, ctxY), notOwned, "reopened middle session gives up what it had inherited");
 				await emit(reopenedY, "session_shutdown", { reason: "quit" });
 				await emit(pz, "session_shutdown", { reason: "quit" });
 				const third = makePi();
 				const ctxFresh = ctxFor(fresh);
 				await emit(third, "session_start", { reason: "startup" }, ctxFresh);
-				expect(await call(third.tools.get("subagent"), { action: "status", id: done }, ctxFresh), notOwned, "startup inherits nothing");
+				expect(await call(third.tools.get("subagent_status"), { id: done }, ctxFresh), notOwned, "startup inherits nothing");
 				await emit(third, "session_shutdown", { reason: "quit" });
 			} finally {
 				sleeper.kill();
@@ -1929,8 +1827,9 @@ describe("subagent extension child mode", () => {
 
 			registerSubagentExtension(makePi("index.ts"));
 			registerFanoutChildSubagentExtension(makePi("fanout-child.ts"), childRuntime);
-			if (registrations.length !== 1 || registrations[0].name !== "subagent" || registrations[0].source !== "fanout-child.ts") {
-				throw new Error("expected only fanout-child.ts to register subagent, got " + JSON.stringify(registrations));
+			const expected = ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"];
+			if (JSON.stringify(registrations) !== JSON.stringify(expected.map((name) => ({ source: "fanout-child.ts", name })))) {
+				throw new Error("expected only fanout-child.ts to register the nine subagent tools, got " + JSON.stringify(registrations));
 			}
 		`;
 
@@ -1948,35 +1847,33 @@ describe("subagent extension child mode", () => {
 		);
 	});
 
-	it("lets fanout children call read-only list but blocks mutating management actions", () => {
+	it("gives fanout children the nine tools, read-only management, and no way to reach mutating actions", () => {
 		const script = String.raw`
 			import assert from "node:assert/strict";
 			import registerFanoutChildSubagentExtension from "./src/extension/fanout-child.ts";
-			let registeredTool;
+			const tools = new Map();
 			const fakePi = {
 				on() {},
 				events: { on() { return () => {}; }, emit() {} },
-				registerTool(tool) { registeredTool = tool; },
+				registerTool(tool) { tools.set(tool.name, tool); },
 				getSessionName() { return undefined; },
 			};
 			registerFanoutChildSubagentExtension(fakePi, { fanoutChild: true, depth: 1, fast: false });
-			if (!registeredTool) throw new Error("tool not registered");
+			assert.deepEqual([...tools.keys()], ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"]);
 			const ctx = {
 				cwd: process.cwd(),
 				isIdle() { return false; }, hasUI: false,
 				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; }, buildContextEntries() { return []; } },
 				modelRegistry: { getAvailable() { return []; } },
 			};
-			const list = await registeredTool.execute("list-check", { action: "list" }, new AbortController().signal, undefined, ctx);
-			if (list.isError) throw new Error("list should be allowed: " + JSON.stringify(list.content));
-			const refused = async (params, pattern, callCtx = ctx) => {
-				const result = await registeredTool.execute("refused", params, new AbortController().signal, undefined, callCtx);
-				assert.equal(result.isError, true);
-				assert.match(result.content.map((part) => part.text ?? "").join("\n"), pattern);
-			};
-			await refused({ action: "create", options: { config: { name: "x" } } }, /not available from child-safe subagent fanout mode/);
-			await refused({ action: "refine", agent: "worker" }, /not available from child-safe subagent fanout mode/);
-			await refused({ action: "grant-spawn-budget", options: { additional: 1 } }, /root interactive parent session/, { ...ctx, hasUI: true });
+			const list = await tools.get("subagent_agents").execute("list-check", {}, new AbortController().signal, undefined, ctx);
+			assert.notEqual(list.isError, true, JSON.stringify(list.content));
+			// subagent_status reaches the child-safe executor, which scopes status to this child's own runs.
+			await assert.rejects(tools.get("subagent_status").execute("status-check", {}, new AbortController().signal, undefined, ctx), /Child-safe subagent status requires an id when no foreground run is active/);
+			// Agent edits, refinement and spawn-budget grants have no tool in a child, and the old action shape is refused.
+			for (const action of ["create", "refine", "grant-spawn-budget"]) {
+				assert.throws(() => tools.get("subagent").prepareArguments({ action }), (error) => error.message === "subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply.");
+			}
 		`;
 
 		execFileSync(

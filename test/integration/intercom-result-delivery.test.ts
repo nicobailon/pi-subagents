@@ -519,7 +519,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 
 			assert.equal(result.isError, true);
 			assert.match(result.content[0]?.text ?? "", new RegExp(`Async child '${runId}' index 0 is still running`));
-			assert.match(result.content[0]?.text ?? "", new RegExp(`subagent\\(\\{ action: "steer", id: "${runId}", message: "\\.\\.\\.", options: \\{ index: 0 \\} \\}\\)`));
+			assert.match(result.content[0]?.text ?? "", new RegExp(`subagent_steer\\(\\{id:"${runId}", message:"\\.\\.\\.", index:0\\}\\)`));
 			assert.deepEqual(kills, []);
 			assert.equal(fs.existsSync(path.join(asyncDir, "control", "interrupt.json")), false);
 			assert.equal(events.emitted.some((entry) => entry.channel === "subagent:result-intercom"), false);
@@ -1142,8 +1142,8 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 			assert.equal(result.isError, undefined);
 			assert.match(result.content[0]?.text ?? "", /Revived async subagent from/);
 			assert.match(result.content[0]?.text ?? "", /Do not run sleep timers or polling loops/);
-			assert.match(result.content[0]?.text ?? "", /Use subagent\(\{ action: "wait" \}\) only/);
-			assert.match(result.content[0]?.text ?? "", /Status if needed: subagent\(\{ action: "status"/);
+			assert.match(result.content[0]?.text ?? "", /Use subagent_wait\(\{\}\) only/);
+			assert.match(result.content[0]?.text ?? "", /Status if needed: subagent_status\(/);
 			assert.doesNotMatch(result.content[0]?.text ?? "", /Follow:/);
 			const revivedId = result.details?.asyncId;
 			assert.ok(revivedId, "expected revived async id");
@@ -1715,7 +1715,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 		const runId = original.details?.runId;
 		assert.ok(runId, "expected foreground run id");
 		assert.equal(original.details?.results?.[0]?.acceptance?.status, "pending");
-		assert.match(original.content[0]?.text ?? "", /subagent\(\{ action: "wait", id:/);
+		assert.match(original.content[0]?.text ?? "", /subagent_wait\(\{id:/);
 		const metadataPath = original.details?.results?.[0]?.artifactPaths?.metadataPath;
 		assert.ok(metadataPath);
 		const pendingMetadata = JSON.parse(fs.readFileSync(metadataPath, "utf-8")) as { acceptance?: { status?: string } };

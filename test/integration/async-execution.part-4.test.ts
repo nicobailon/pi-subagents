@@ -1210,7 +1210,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		// Each notice names the command its call is running.
 		assert.deepEqual(attention.map((row) => row.noticeText.match(/^Running: (.*)$/m)?.[1]), ["make test", "gh run watch 42"]);
 		// The mock child has no native command controller, so the notice must not offer command controls.
-		for (const row of attention) assert.doesNotMatch(row.noticeText, /"action":"command\.(status|yield|cancel)"/);
+		for (const row of attention) assert.doesNotMatch(row.noticeText, /subagent_child_command\(/);
 	});
 
 	it("checks in on a background run with no deadline instead of stopping it, and not on a run with a deadline", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
@@ -1237,7 +1237,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				continue;
 			}
 			assert.ok(checkIns.length >= 2, `expected repeated check-ins, got ${checkIns.length}`);
-			for (const row of checkIns) assert.match(row.noticeText, new RegExp(`^worker ${escapeRegExp(id.slice(0, 8))} has been running \\d+ min\\. Check it: subagent\\(\\{action:"status", id:"${escapeRegExp(id.slice(0, 8))}"\\}\\); steer or stop it if it's stuck\\.$`));
+			for (const row of checkIns) assert.match(row.noticeText, new RegExp(`^worker ${escapeRegExp(id.slice(0, 8))} has been running \\d+ min\\. Check it: subagent_status\\(\\{id:"${escapeRegExp(id.slice(0, 8))}"\\}\\); steer or stop it if it's stuck\\.$`));
 		}
 	});
 

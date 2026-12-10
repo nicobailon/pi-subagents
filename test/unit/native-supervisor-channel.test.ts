@@ -1152,8 +1152,8 @@ describe("native supervisor channel", () => {
 			assert.equal(sent[0]?.customType, SUPERVISOR_REQUEST_MESSAGE_TYPE);
 			assert.match(sent[0]?.content ?? "", /Subagent requests a structured supervisor interview\./);
 			assert.match(sent[0]?.content ?? "", /Should this change be applied\?/);
-			assert.ok(sent[0]?.content?.includes(`Reply with: subagent({ action: "reply", replyTo: "${requestId}", message: "..." })`));
-			assert.ok(sent[0]?.content?.includes(`Live guidance: subagent({ action: "steer", id: "${runId}", message: "...", options: { index: 2 } }) (Reply to the pending request first.)`));
+			assert.ok(sent[0]?.content?.includes(`Reply with: subagent_reply({replyTo:"${requestId}", message:"..."})`));
+			assert.ok(sent[0]?.content?.includes(`Live guidance: subagent_steer({id:"${runId}", message:"...", index:2}) (Reply to the pending request first.)`));
 			assert.doesNotMatch(sent[0]?.content ?? "", /Child intercom target:|child-worker/);
 			assert.deepEqual(sent[0]?.details, {
 				id: requestId,
@@ -1166,7 +1166,7 @@ describe("native supervisor channel", () => {
 				childTarget: "child-worker",
 				interview: { approved: "boolean", rationale: "string" },
 				requestBody: "Should this change be applied?",
-				replyHint: `subagent({ action: "reply", replyTo: "${requestId}", message: "..." })`,
+				replyHint: `subagent_reply({replyTo:"${requestId}", message:"..."})`,
 			});
 
 			await channel.runParentAction({
@@ -1225,7 +1225,7 @@ describe("native supervisor channel", () => {
 		assert.equal(sent.length, 1);
 		assert.match(sent[0]?.content ?? "", /Structured response requested/);
 		assert.match(sent[0]?.content ?? "", /"approved": "boolean"/);
-		assert.match(sent[0]?.content ?? "", new RegExp(`replyTo: "${requestId}"`));
+		assert.match(sent[0]?.content ?? "", new RegExp(`replyTo:"${requestId}"`));
 		assert.equal(sent[0]?.details?.requestBody, "");
 	});
 

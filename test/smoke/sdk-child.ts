@@ -31,6 +31,8 @@ try {
 	assert.deepEqual(errors, []);
 	console.log("PASS public SDK/default child factory: local prompt, API identity, startup/shutdown");
 	const { buildInProcessChildLaunch } = await import(pathToFileURL(`${process.env.SMOKE_EXTENSION}/src/runs/shared/child-launch.js`).href);
+	// `subagent` in a child's tools means the nine typed tools.
+	const nine = ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"];
 	for (const tools of [
 		["read", "subagent", "contact_supervisor"],
 		["read", "contact_supervisor"],
@@ -48,8 +50,9 @@ try {
 		} });
 		const coordinated = await factory.create(launch.session);
 		try {
-			assert.deepEqual(new Set(snapshot.registered), new Set(tools));
-			assert.deepEqual(new Set(snapshot.active), new Set(tools));
+			const expected = new Set(tools.flatMap(tool => tool === "subagent" ? nine : [tool]));
+			assert.deepEqual(new Set(snapshot.registered), expected);
+			assert.deepEqual(new Set(snapshot.active), expected);
 		} finally { await coordinated.dispose(); }
 	}
 	console.log("PASS native coordinator/leaf tools: real SDK registration and explicit allowlists");
