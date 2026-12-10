@@ -5,7 +5,8 @@ import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { AgentSession, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Spacer, Text, type Component } from "@earendil-works/pi-tui";
-import { clearAgentDiscoveryCache, discoverAgentSnapshot, discoverAgents, discoverAgentsAll, type AgentConfig, type AgentScope } from "../agents/agents.ts";
+import { clearAgentDiscoveryCache, discoverAgentSnapshot, discoverAgents, discoverAgentsAll, resolveAgentName, type AgentConfig, type AgentScope } from "../agents/agents.ts";
+import { resolveExecutionAgentScope } from "../agents/agent-scope.ts";
 import { resolveGlobalNpmRoot } from "../agents/global-npm-root.ts";
 import { clearRuntimeAgentsForPi, listRuntimeAgentConfigs, mergeRuntimeAgents } from "../agents/runtime-agent-registry.ts";
 import { registerRuntimeAgentEventListener } from "../agents/runtime-agent-events.ts";
@@ -16,7 +17,7 @@ import { recordSessionReplacement, recordSessionStart } from "../shared/session-
 import { createSessionSwitchGuard } from "./session-switch.ts";
 import { compactionInProgress, compactionInterruptedRun, installCompactionInterruptionCapture, takeCompactionAbort } from "../shared/compaction-interruption.ts";
 import { reportSessionWarning } from "../shared/session-warnings.ts";
-import { getAgentDir } from "../shared/utils.ts";
+import { getAgentDir, resolveChildCwd } from "../shared/utils.ts";
 import { isStaleExtensionContextError, withCachedUiContext } from "../shared/extension-context.ts";
 import { currentCompletionOwnerId } from "../shared/completion-owner.ts";
 import { cleanupOldChainDirs } from "../shared/settings.ts";
@@ -95,7 +96,7 @@ import { showUpgradeNotice } from "./upgrade-notice.ts";
 import { registerSubagentLaunchTool } from "./subagent-launch-tool.ts";
 import { registerRareTools } from "./rare-tools.ts";
 import { registerFronts, type FrontDeps } from "./typed-tools.ts";
-import { coreFronts, launchFacts, scriptOnlyLoadout, type LaunchFacts } from "./core-tools.ts";
+import { coreFronts, forkedReviewer, launchFacts, scriptOnlyLoadout, type LaunchedAgent, type LaunchFacts } from "./core-tools.ts";
 import { isSubagentToolName } from "../shared/subagent-tool-names.ts";
 
 const SLOW_RELOAD_PHASE_MS = 250;
@@ -729,7 +730,12 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		disabledFeatures,
 	});
 
-	const agentsFor = (ctx: ExtensionContext) => discoverAgentsForRuntime(ctx.cwd, "both", ctx.model?.provider, { projectTrusted: typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : undefined }).agents;
+	// The agent a launch ran, found where the executor found it: at the call's cwd and agentScope, or a tasks item's own.
+	const launchedAgent = (ctx: ExtensionContext, request: SubagentParamsLike, launched: LaunchedAgent): AgentConfig | undefined => {
+		const cwd = resolveChildCwd(path.resolve(ctx.cwd, typeof request.cwd === "string" ? request.cwd : "."), launched.cwd);
+		const scope = resolveExecutionAgentScope(launched.agentScope ?? request.agentScope);
+		return resolveAgentName(launched.name, discoverAgentsForRuntime(cwd, scope, ctx.model?.provider, { projectTrusted: typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : undefined }).agents).agent;
+	};
 	const launchFactsFor = (request: SubagentParamsLike, result: AgentToolResult<Details>, ctx: ExtensionContext): LaunchFacts => {
 		const facts: LaunchFacts = {};
 		if (result.isError || request.action !== undefined) return facts;
@@ -741,8 +747,11 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			if (runs.length > 0) facts.liveRunsInCwd = { cwd: launchCwd, runs };
 		}
 		if (request.toolBudget !== undefined && typeof request.agent === "string") {
-			const agent = agentsFor(ctx).find((candidate) => candidate.name === request.agent);
-			if (agent?.acceptanceRole === "writer") facts.cappedWriter = agent.name;
+			// The launch already ran: a lookup that fails costs the warning, never the reply.
+			try {
+				const agent = launchedAgent(ctx, request, { name: request.agent });
+				if (agent?.acceptanceRole === "writer") facts.cappedWriter = agent.name;
+			} catch {}
 		}
 		const sessionFile = ctx.sessionManager.getSessionFile();
 		if (sessionFile && (request.context === "fork" || result.details.context === "fork" || result.details.context === "mixed")) {
@@ -754,6 +763,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 					freeBytes = disk.bavail * disk.bsize;
 				} catch {}
 				facts.fork = { sessionBytes: fs.statSync(sessionFile).size, folder, ...(freeBytes !== undefined ? { freeBytes } : {}) };
+				const reviewer = forkedReviewer(request, (launched) => launchedAgent(ctx, request, launched));
+				if (reviewer) facts.forkedReviewer = reviewer;
 			} catch {}
 		}
 		return facts;

@@ -5919,7 +5919,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				const workflowJournalFingerprints = new Map<string, string>();
 				const storageFailure = (error: unknown): AgentToolResult<Details> => {
 					workflowCapacity?.rollback();
-					return { content: [{ type: "text", text: `Failed to create async workflow storage: ${error instanceof Error ? error.message : String(error)}` }], isError: true, details: { mode: "workflow", results: [] } };
+					// Before the script runs: nothing has started, so the call can be retried.
+					return { content: [{ type: "text", text: `Failed to create async workflow storage: ${error instanceof Error ? error.message : String(error)}` }], isError: true, details: { mode: "workflow", results: [], startFailed: true } };
 				};
 				// The relaunch continuing a stopped run holds its claim, so any other relaunch of that run is refused.
 				if (workflowReuseSource) {
@@ -6179,7 +6180,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					deps.state.fleetJobs?.delete(workflowRunId);
 					workflowCapacity?.rollback();
 					indexPersistence.dispose();
-					return { content: [{ type: "text", text: `Failed to create async workflow storage: ${error instanceof Error ? error.message : String(error)}` }], isError: true, details: { mode: "workflow", results: [] } };
+					return { content: [{ type: "text", text: `Failed to create async workflow storage: ${error instanceof Error ? error.message : String(error)}` }], isError: true, details: { mode: "workflow", results: [], startFailed: true } };
 				}
 				appendWorkflowEvent({ type: "subagent.workflow.started", ...(workflowArgsDigest ? { argsDigest: workflowArgsDigest } : {}) });
 				try {

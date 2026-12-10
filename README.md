@@ -10,7 +10,7 @@
 
 ## What's new in 0.91
 
-https://github.com/user-attachments/assets/859acad5-2fc0-4d10-b915-77c184de5c12
+https://github.com/user-attachments/assets/164a2b67-cd88-4efe-8ffa-e6f6086b3524
 
 Your agent gets nine small tools in place of 0.90's one large tool and its skill. `subagent` starts children, and `subagent_agents`, `subagent_status`, `subagent_steer`, `subagent_resume`, `subagent_stop`, `subagent_wait`, `subagent_reply` and `subagent_workflow` manage them. Every field is declared, so the tools work the same on every model. Schedules, missions, agent files and the other rarely used features are tools that Pi's tool search loads only when your agent needs them. Once your agent delegates, it uses less than a third of the context 0.90 did (about 2,300 tokens for the nine tools and `contact_supervisor`), with every feature kept. In an interactive session, background runs without a `timeoutMs` no longer stop at 30 minutes; your agent gets a check-in instead. If your AGENTS.md, prompts or permission rules name the `subagent` tool or load the `pi-subagents` skill, see the [changelog](CHANGELOG.md) for what to change, and for everything else.
 
