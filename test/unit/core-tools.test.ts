@@ -480,6 +480,22 @@ describe("the parent session's subagent tools", () => {
 		assert.equal(mockPi.callCount(), 1, "the child ran");
 	});
 
+	it("name the fork folder inside the run's sessionDir root in a fork launch's reply", { timeout: 60_000 }, async () => {
+		const sessionDir = path.join(root, "fork-session-dir");
+		mockPi.reset();
+		mockPi.onCall({ output: "done" });
+		const session = await startParent([["subagent", { agent: "probe", task: "Inspect", context: "fork", options: { agentScope: "user", sessionDir } }], "launched"], { persisted: true });
+		await session.prompt("go");
+		const deadline = Date.now() + 30_000;
+		while (mockPi.callCount() < 1 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+		const [launched] = results(session);
+		assert.equal(launched!.isError, false, launched!.text);
+		const runId = fs.readdirSync(sessionDir).find((name) => name !== "forks");
+		assert.ok(runId, launched!.text);
+		const folder = path.join(sessionDir, runId, "forks");
+		assert.ok(launched!.text.split("\n").some((line) => line.startsWith("Fork: the child got a copy of this session (") && (line.includes(` under ${folder};`) || line.includes(` under ${folder}.`))), launched!.text);
+	});
+
 	it("give a whole workflow the deadline in options.timeoutMs, and run a workflow another extension registered by name", { timeout: 60_000 }, async () => {
 		const registerFlow: ExtensionFactory = (pi) => pi.on("session_start", (_event, ctx) => {
 			registerWorkflowResource({ sessionId: ctx.sessionManager.getSessionId(), definition: { name: "extension-flow", version: 1, resolve: () => ({ script: "return 'flow ok';" }) } });

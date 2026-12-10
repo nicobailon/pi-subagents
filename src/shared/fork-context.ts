@@ -52,6 +52,8 @@ interface ForkContextResolverOptions {
 	pruneSession?: (sessionFile: string) => Promise<void>;
 	/** Run id that names this launch's fork directory, read when the first fork is created. */
 	runDirName: () => string;
+	/** Directory that holds the per-run fork directories, read when the first fork is created. Defaults to a `forks` directory derived from the parent session file. */
+	forksDir?: () => string | undefined;
 }
 
 interface ForkContextResolver {
@@ -218,7 +220,7 @@ export function createForkContextResolver(
 	// loose next to run-N/ result directories. Derived from the file path
 	// rather than getSessionDir() so it also works when the manager cannot
 	// report its directory.
-	const forksDir = path.join(
+	const derivedForksDir = path.join(
 		path.dirname(parentSessionFile),
 		path.basename(parentSessionFile, ".jsonl"),
 		"forks",
@@ -235,7 +237,7 @@ export function createForkContextResolver(
 				throw new Error(`Parent session file does not exist: ${parentSessionFile}. Pi has not persisted enough history to fork yet.`);
 			}
 			// Nested resume accepts a session file only under a directory named by the run's id.
-			const sessionDir = path.join(forksDir, options.runDirName());
+			const sessionDir = path.join(options.forksDir?.() ?? derivedForksDir, options.runDirName());
 			const sourceManager = openSession(parentSessionFile, sessionDir);
 			const sessionFile = sourceManager.createBranchedSession(leafId);
 			if (!sessionFile) {
