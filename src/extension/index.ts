@@ -95,7 +95,7 @@ import { showUpgradeNotice } from "./upgrade-notice.ts";
 import { registerSubagentLaunchTool } from "./subagent-launch-tool.ts";
 import { registerRareTools } from "./rare-tools.ts";
 import { registerFronts, type FrontDeps } from "./typed-tools.ts";
-import { coreFronts, launchFacts, type LaunchFacts } from "./core-tools.ts";
+import { coreFronts, launchFacts, scriptOnlyLoadout, type LaunchFacts } from "./core-tools.ts";
 import { isSubagentToolName } from "../shared/subagent-tool-names.ts";
 
 const SLOW_RELOAD_PHASE_MS = 250;
@@ -780,7 +780,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		return new Text(`${theme.fg("toolTitle", theme.bold(tool))}${fields.length ? `${gap}${theme.fg("accent", fields.join(" "))}` : ""}${asyncLabel}${preflight}`, 0, 0);
 	};
 	const toolDeps: FrontDeps = { flatten: flattenToolCall, run: runTool, authorityPolicy: config.authorityPolicy, renderResult: renderToolResult, renderCall: renderToolCall };
-	registerFronts(pi, coreFronts({ disabled: disabledFeatures, rareTools: true }), {
+	registerFronts(pi, coreFronts({ disabled: disabledFeatures, rareTools: true, prepareLoadout: scriptOnlyLoadout(pi) }), {
 		...toolDeps,
 		facts: (tool, request, result, ctx) => tool === "subagent" ? launchFacts(request, result, launchFactsFor(request, result, ctx)) : [],
 	});

@@ -26,6 +26,8 @@ export interface Front {
 	scriptRefusal?(params: Record<string, unknown>): string | undefined;
 	/** Schema of the result scripts receive (`structuredContent`); not part of the model's declaration. */
 	outputSchema?: TSchema;
+	/** Changes what requests declare while this tool is active; see Pi's `ToolDefinition.prepareLoadout`. */
+	prepareLoadout?: ToolDefinition<TSchema, Details>["prepareLoadout"];
 	structured?(result: AgentToolResult<Details>): Record<string, unknown>;
 }
 
@@ -125,6 +127,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 			...(front.namespace ? { namespace: front.namespace } : {}),
 			...(front.annotations ? { annotations: front.annotations } : {}),
 			...(front.outputSchema ? { outputSchema: front.outputSchema } : {}),
+			...(front.prepareLoadout ? { prepareLoadout: front.prepareLoadout } : {}),
 			...(prepare ? {
 				prepareArguments: (args: unknown) => {
 					if (typeof args === "object" && args !== null && !Array.isArray(args)) prepare(args as Record<string, unknown>);

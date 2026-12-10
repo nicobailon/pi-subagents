@@ -8,11 +8,12 @@ Rules that hold for every tool:
 - A reply is the result of the call, plus the facts listed under each tool. Replies carry no tips.
 - The tools act on runs this Pi session started. They don't send messages to another Pi session that is already open; use a messaging tool for that.
 - Codemode scripts can call every tool except `subagent_wait`. A launch from a script always runs in the background, and `async: false` is refused. Any call whose [`authorityPolicy`](configuration.md#authoritypolicy) decision is `"confirm"` is refused from scripts too, because it would wait for the user. So is `subagent_refine`, because it waits for a foreground reviewer child.
+- When codemode is active at a session's first request, the session declares only `subagent` and `subagent_wait` of the nine; scripts call the others, and `subagent_wait`'s description ends with a sentence that says so. The rarely used tools and `tool_search` are unchanged. This is chosen at the session's first request, and a resumed or reloaded session keeps the choice its earlier requests show; [the subagent tools](configuration.md#the-subagent-tools) has the details.
 - Which tools a child gets, and how `disabledFeatures` removes tools, is in [the subagent tools](configuration.md#the-subagent-tools).
 
 ## The nine tools
 
-Every session declares these, plus `contact_supervisor`. The descriptions are what the model reads.
+Every session declares these, plus `contact_supervisor`, except one that starts with codemode (see above). The descriptions are what the model reads.
 
 | Tool | Description |
 |------|-------------|
@@ -232,6 +233,8 @@ subagent_stop({ ids: ["1a2b3c4d"], drain: true })
 ### `subagent_wait`
 
 Blocks until runs finish. A finished background run wakes the session anyway, so wait only when this turn needs the result. Scripts cannot call it.
+
+While a codemode session leaves the other subagent tools out of its requests, the description ends with: `Scripts call subagent_status({id}), subagent_stop({ids}), subagent_workflow (workflow scripts) and the other subagent_* tools; describeTool(name) shows a tool's fields, searchTools finds one by task ("schedule").` With workflow scripts disabled, `subagent_workflow (workflow scripts)` is left out.
 
 ```ts
 subagent_wait({ id: "1a2b3c4d" })

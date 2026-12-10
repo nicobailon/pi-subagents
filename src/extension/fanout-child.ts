@@ -14,7 +14,7 @@ import { readStatus } from "../shared/utils.ts";
 import { resolveSubagentIntercomTarget } from "../intercom/intercom-bridge.ts";
 import { resolveDisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { flattenSubagentToolOptions } from "./subagent-options.ts";
-import { coreFronts, launchFacts } from "./core-tools.ts";
+import { coreFronts, launchFacts, scriptOnlyLoadout } from "./core-tools.ts";
 import { registerFronts } from "./typed-tools.ts";
 import { isSubagentToolName } from "../shared/subagent-tool-names.ts";
 import { loadConfig, resolveAsyncByDefault } from "./config.ts";
@@ -213,7 +213,8 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 	});
 
 	const disabledFeatures = resolveDisabledFeatureSurface(config);
-	registerFronts(pi, coreFronts({ disabled: disabledFeatures }), {
+	// A fork keeps every tool declared: it sends its parent's declarations and adds its own after them.
+	registerFronts(pi, coreFronts({ disabled: disabledFeatures, ...(childConfig.forkCacheKey ? {} : { prepareLoadout: scriptOnlyLoadout(pi) }) }), {
 		flatten: (params) => flattenSubagentToolOptions(params, disabledFeatures),
 		authorityPolicy: config.authorityPolicy,
 		run: (id, request, _nested, signal, onUpdate, ctx) => executor.executePublic(id, request, signal ?? new AbortController().signal, onUpdate, ctx),
