@@ -16,6 +16,31 @@ function writeSessionJsonl(filePath: string, entries: unknown[]): void {
 	fs.writeFileSync(filePath, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`, "utf-8");
 }
 
+type Entry = { type: string; id: string; [key: string]: unknown };
+const user: Entry = { type: "message", id: "user", message: { role: "user", content: "prompt" } };
+const calls = (id: string, ...callIds: string[]): Entry => ({ type: "message", id, message: { role: "assistant", content: callIds.map((callId) => ({ type: "toolCall", id: callId, name: "subagent", arguments: {} })) } });
+const result = (callId: string): Entry => ({ type: "message", id: `result-${callId}`, message: { role: "toolResult", toolCallId: callId, content: [] } });
+const ids = (entries: Entry[]) => entries.map(({ id }) => id);
+
+/** Forks a parent whose branch holds `entries` and returns the entries the fork session was written with. */
+function forkedEntries(entries: Entry[], { persistedByResolver = false } = {}): Entry[] {
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-tail-"));
+	try {
+		const parentSessionFile = path.join(tempDir, "parent.jsonl");
+		const childSessionFile = path.join(tempDir, "child.jsonl");
+		writeMinimalSessionFile(parentSessionFile, "parent");
+		const header = { type: "session", version: 1, id: "child", timestamp: "2026-12-06T00:00:00.000Z", cwd: "/tmp", parentSession: parentSessionFile };
+		if (!persistedByResolver) writeSessionJsonl(childSessionFile, [header, ...entries]);
+		createForkContextResolver({ getSessionFile: () => parentSessionFile, getLeafId: () => entries.at(-1)!.id }, "fork", {
+			runDirName: () => "child-run",
+			openSession: () => ({ createBranchedSession: () => childSessionFile, getHeader: () => header, getEntries: () => [...entries] }),
+		}).sessionFileForIndex(0);
+		return fs.readFileSync(childSessionFile, "utf-8").trim().split("\n").slice(1).map((line) => JSON.parse(line));
+	} finally {
+		fs.rmSync(tempDir, { recursive: true, force: true });
+	}
+}
+
 describe("resolveSubagentContext", () => {
 	it("defaults to fresh", () => {
 		assert.equal(resolveSubagentContext(undefined), "fresh");
@@ -503,6 +528,14 @@ describe("createForkContextResolver", () => {
 		} finally {
 			fs.rmSync(tempDir, { recursive: true, force: true });
 		}
+	});
+
+	it("ends a fork at its last fully answered message", () => {
+		assert.deepEqual(ids(forkedEntries([user, calls("read", "call-read"), result("call-read"), calls("launch", "call-live")])), ["user", "read", "result-call-read"]);
+		assert.deepEqual(ids(forkedEntries([user, calls("parallel", "call-a", "call-b"), result("call-a")])), ["user"], "a partial result goes with its message");
+		assert.deepEqual(ids(forkedEntries([user, calls("parallel", "call-a", "call-b"), { type: "custom_message", id: "notice", customType: "subagent-notify", content: "child finished", display: true }, result("call-a")])), ["user"], "so does a notice between them");
+		assert.deepEqual(ids(forkedEntries([user, calls("launch", "call-live"), { type: "label", id: "label", targetId: "launch", label: "launch" }])), ["user"], "and a label after the message");
+		assert.deepEqual(ids(forkedEntries([user, calls("launch", "call-live")], { persistedByResolver: true })), ["user"], "when Pi left the branched file to the resolver");
 	});
 
 	it("fails clearly when branch extraction returns a missing child file without fallback state", () => {

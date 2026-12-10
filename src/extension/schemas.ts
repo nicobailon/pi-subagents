@@ -273,10 +273,11 @@ export const SUBAGENT_OPTION_KEYS: readonly string[] = Object.keys(SubagentOptio
 /** Values the model passes in `options`, checked with the same property schemas as flat callers. */
 export const SubagentOptionParams = Type.Object(SubagentOptionProperties, { additionalProperties: false });
 
+const launchLabel = Type.String({ minLength: 1, maxLength: 80 });
 const ModelTopLevelProperties = {
 	agent, task, workflow, args, async, model, cwd, worktree, output, action, id, message,
 	options: Type.Optional(Type.Unsafe<Record<string, unknown>>({ type: "object", additionalProperties: true, description: "Every field not listed here, such as acceptance, timeoutMs, context, view and index; docs/tool-reference.md." })),
-	label: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "2-4 words on what it does; appears wherever the run is listed." })),
+	label: Type.Optional({ ...launchLabel, description: "2-4 words on what it does; appears wherever the run is listed." }),
 };
 
 export const SubagentParams = Type.Object(ModelTopLevelProperties);
@@ -286,7 +287,7 @@ const StructuredTask = { type: "object", properties: { agent: { type: "string", 
 const StructuredWorkflowProperties = {
 	action: Type.Optional(Type.String({ minLength: 1, description: "Management/control only; omit for execution. Actions: docs/tool-reference.md." })),
 	task: Type.Optional(Type.String({ description: "One-child task with agent, or the original request ({task}) with chain/tasks." })),
-	tasks: Type.Optional(Type.Unsafe({ type: "array", minItems: 1, items: StructuredTask, description: "Parallel children; results in order." })),
+	tasks: Type.Optional(Type.Unsafe({ type: "array", minItems: 1, items: { ...StructuredTask, properties: { ...StructuredTask.properties, label: launchLabel } } })),
 	// Flattened step: {agent, task?, as?} or {parallel}; no object-shape union for provider converters.
 	chain: Type.Optional(Type.Unsafe({
 		type: "array",
