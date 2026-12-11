@@ -1682,7 +1682,7 @@ function resolveNestedResumeTarget(match: ResolvedSubagentRunId & { kind: "neste
 		state,
 		agent,
 		index: 0,
-		cwd: persisted?.cwd ?? (asyncDir ? path.dirname(asyncDir) : undefined),
+		cwd: persisted?.cwd,
 		sessionFile,
 		...(run.capabilityCeiling ? { capabilityCeiling: run.capabilityCeiling } : {}),
 		...(recoveryDescriptor ? { recoveryDescriptor } : {}),
