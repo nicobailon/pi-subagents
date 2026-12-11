@@ -2632,11 +2632,12 @@ function foregroundStyleWidgetStepLines(
 	// Canonical fact order: identity, context badge, model, state, then turns, tools, tokens, duration.
 	const rowContext = contextModeBadge(theme, step.context);
 	const rowState = ` ${theme.fg("dim", "·")} ${status}`;
-	// The label is cut to leave room for the context badge and the state only: it must not be shortened to make
-	// room for a model badge the row may drop below. Callers reserve the prefixes they add (the card's own tree
-	// prefix is already taken off by the time this card is built), so this width is the row's whole budget.
-	const shownLabel = fitRowLabel(rowLabel, rowStart, `${rowContext}${rowState}`, width);
+	// The label is cut to leave room for the context badge, the state and the stats, which no other line repeats:
+	// it must not be shortened to make room for a model badge the row may drop below. Callers reserve the prefixes
+	// they add (the card's own tree prefix is already taken off by the time this card is built), so this width is
+	// the row's whole budget.
 	const rowStats = stats ? ` ${theme.fg("dim", "·")} ${stats}` : "";
+	const shownLabel = fitRowLabel(rowLabel, rowStart, `${rowContext}${rowState}${rowStats}`, width);
 	// The model badge is dropped first when the row would not fit, so a long model name never hides the state.
 	const withModel = `${rowStart}${themeBold(theme, shownLabel)}${rowContext}${modelDisplay}${rowState}${rowStats}`;
 	const lines = [modelDisplay && visibleWidth(withModel) > width
@@ -2817,13 +2818,14 @@ function compactSingleWidgetLines(job: AsyncJobState, theme: Theme, width: numbe
 		const marker = rowIndex === rows.length - 1 && rowIndex >= group.total - 1 ? "└─" : "├─";
 		const rowStart = `    ${marker} ${widgetStepGlyph(step.status, theme, widgetStepRunningSeed(step, row.index), frame, thinking)} `;
 		// Canonical fact order: identity, context badge, model, state, then the stats, and only then what the step is
-		// still doing. The label is cut to leave room for the context badge and the state; the model badge is the
-		// first thing dropped when the row would not fit.
+		// still doing. The label is cut to leave room for the context badge, the state and the stats; the model badge
+		// is the first thing dropped when the row would not fit.
 		const rowContext = contextModeBadge(theme, step.context);
 		const rowState = ` ${theme.fg("dim", "·")} ${status}`;
-		const shownLabel = fitRowLabel(row.rowLabel, rowStart, `${rowContext}${rowState}`, width);
+		const rowStats = stepStats ? ` ${theme.fg("dim", "·")} ${stepStats}` : "";
+		const shownLabel = fitRowLabel(row.rowLabel, rowStart, `${rowContext}${rowState}${rowStats}`, width);
 		const tail = `${taskSuffix}${activitySuffix}`;
-		const compose = (badge: string): string => `${rowStart}${themeBold(theme, shownLabel)}${rowContext}${badge}${rowState}${stepStats ? ` ${theme.fg("dim", "·")} ${stepStats}` : ""}`;
+		const compose = (badge: string): string => `${rowStart}${themeBold(theme, shownLabel)}${rowContext}${badge}${rowState}${rowStats}`;
 		const withModel = compose(modelDisplay);
 		lines.push(`${!modelDisplay || visibleWidth(withModel) <= width ? withModel : compose("")}${tail}`);
 		const progressRow = step.status === "running" ? reportedProgressRow(step, theme, "      ", width) : undefined;

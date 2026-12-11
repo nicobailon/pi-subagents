@@ -1763,6 +1763,21 @@ describe("subagent async widget rendering", () => {
 		assert.match(narrow, /researcher · active · ⟳ 4/, `the state and facts outlive the badge:\n${narrow}`);
 	});
 
+	it("cuts a long parallel child label before the child's stats", () => {
+		const longName = "review the whole render pipeline for width handling across every surface";
+		const job = {
+			asyncId: "par-long", asyncDir: "/tmp/par-long", mode: "parallel", status: "running", agents: ["reviewer", "scout"], startedAt: 1_000, updatedAt: 100_000,
+			steps: [
+				{ index: 0, agent: "reviewer", label: longName, sessionName: `reviewer: ${longName}`, status: "running", turnCount: 4, toolCount: 7, durationMs: 20_000 },
+				{ index: 1, agent: "scout", status: "running", turnCount: 1, toolCount: 2, durationMs: 5_000 },
+			],
+		};
+		for (const width of [80, 100]) {
+			const row = buildWidgetLines([job], theme, width).find((line) => line.includes("├─"));
+			assert.match(row ?? "", /running · ⟳ 4 · 7 tool uses · 20\.0s/, `${width} cols:\n${buildWidgetLines([job], theme, width).join("\n")}`);
+		}
+	});
+
 	it("states a job's model, turns and tool uses once, on its only child row", () => {
 		const job = {
 			asyncId: "run-once", asyncDir: "/tmp/once", status: "failed", mode: "single", agents: ["reviewer"], stepsTotal: 1,
