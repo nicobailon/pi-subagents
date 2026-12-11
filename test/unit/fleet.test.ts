@@ -714,6 +714,58 @@ describe("native subagent fleet", () => {
 		}
 	});
 
+	it("states a workflow step's facts in canonical order on its progress line", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-workflow-facts-"));
+		try {
+			const state = stateForTest();
+			const asyncDir = path.join(root, "workflow-facts");
+			fs.mkdirSync(asyncDir, { recursive: true });
+			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
+				runId: "workflow-facts",
+				sessionId: "session-current",
+				mode: "workflow",
+				state: "running",
+				startedAt: 10,
+				lastUpdate: 20,
+				steps: [
+					// No current tool, so the line is the facts alone: turns, then tool uses, then tokens.
+					{ agent: "reviewer", workflowKey: "audit", phase: "Review", label: "Check seams", status: "running", index: 0, turnCount: 4, toolCount: 9, tokens: { input: 6_000, output: 6_000, total: 12_000 } },
+				],
+			}, null, 2));
+			state.fleetJobs = new Map([["workflow-facts", {
+				asyncId: "workflow-facts",
+				asyncDir,
+				sessionId: "session-current",
+				status: "running",
+				mode: "workflow",
+				agents: ["reviewer"],
+				steps: [{ agent: "reviewer", workflowKey: "audit", status: "running", index: 0 }],
+				workflow: { trace: [], emits: [], console: [] },
+				startedAt: 10,
+				updatedAt: 20,
+			}]]);
+
+			const component = new SubagentFleetComponent(
+				{ terminal: { rows: 28, columns: 100 }, requestRender() {} } as never,
+				theme as never,
+				state,
+				() => {},
+				{ initialKey: "async:workflow-facts", refreshMs: 60_000 },
+			);
+			try {
+				const lines = component.render(120).join("\n");
+				// The inspector wraps the details line at the pane width and draws its border between the halves, so the
+				// wrap point is not part of the assertion.
+				const progress = lines.replace(/[│┌┐└┘├┤┬┴─]/g, " ").replace(/\s+/g, " ");
+				assert.match(progress, /Review: audit · Check seams \(reviewer\) — running · ⟳ 4 · 9 tool uses · 12k token/, lines);
+			} finally {
+				component.dispose();
+			}
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("shows selectable workflow children only when multiple are live", async () => {
 		const state = stateForTest();
 		state.asyncJobs.set("workflow-1", {

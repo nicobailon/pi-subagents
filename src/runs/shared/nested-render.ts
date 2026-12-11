@@ -1,4 +1,5 @@
-import { formatDuration, formatModelThinking, formatTokenUsage, shortenPath } from "../../shared/formatters.ts";
+import { formatDuration, formatModelThinking, shortenPath } from "../../shared/formatters.ts";
+import { formatTokenStat, formatToolUseStat, formatTurnWords } from "../../shared/run-facts.ts";
 import { formatActivityLabel } from "../../shared/status-format.ts";
 import { toolCall } from "../../shared/tool-call.ts";
 import type { ActivityState, NestedRunSummary } from "../../shared/types.ts";
@@ -71,9 +72,9 @@ function formatNestedActivity(input: {
 	if (input.currentTool && input.currentToolStartedAt !== undefined) facts.push(`tool ${input.currentTool} ${formatDuration(Math.max(0, Date.now() - input.currentToolStartedAt))}`);
 	else if (input.currentTool) facts.push(`tool ${input.currentTool}`);
 	if (input.currentPath) facts.push(shortenPath(input.currentPath));
-	if (input.turnCount !== undefined) facts.push(`${input.turnCount} turns`);
-	if (input.toolCount !== undefined) facts.push(`${input.toolCount} tools`);
-	if (input.totalTokens) facts.push(formatTokenUsage(input.totalTokens));
+	if (input.turnCount !== undefined) facts.push(formatTurnWords(input.turnCount));
+	if (input.toolCount !== undefined) facts.push(formatToolUseStat(input.toolCount));
+	if (input.totalTokens) facts.push(formatTokenStat(input.totalTokens) ?? "");
 	const activity = formatActivityLabel(input.lastActivityAt, input.activityState as ActivityState | undefined);
 	return activity || facts.length ? [activity, ...facts].filter(Boolean).join(" | ") : undefined;
 }
