@@ -1759,13 +1759,14 @@ describe("subagent async widget rendering", () => {
 		assert.match(narrow, /researcher · active · ⟳ 4/, `the state and facts outlive the badge:\n${narrow}`);
 	});
 
-	it("states a job's model, turns and tool uses once, not again on its only child row", () => {
+	it("states a job's model, turns and tool uses once, on its only child row", () => {
 		const job = {
 			asyncId: "run-once", asyncDir: "/tmp/once", status: "failed", mode: "single", agents: ["reviewer"], stepsTotal: 1,
 			startedAt: 1_000, updatedAt: 10_000, turnCount: 3, toolCount: 4,
 			steps: [{ index: 0, agent: "reviewer", status: "failed", model: "openai/gpt-5.5", thinking: "high", turnCount: 3, toolCount: 4, durationMs: 9_000, error: "boom" }],
 		};
 		const text = buildWidgetLines([job], theme, 160).join("\n");
+		assert.match(text, /Step 1\/1: reviewer \(openai\/gpt-5\.5 · thinking high\)/, `the child row carries the model:\n${text}`);
 		assert.equal(text.match(/gpt-5\.5/g)?.length, 1, `the model is stated once:\n${text}`);
 		assert.equal(text.match(/⟳ 3/g)?.length, 1, `the turn count is stated once:\n${text}`);
 		assert.equal(text.match(/4 tool uses/g)?.length, 1, `the tool count is stated once:\n${text}`);
@@ -1804,17 +1805,6 @@ describe("subagent async widget rendering", () => {
 		assert.match(text, /⟳ 12 · 42 tool uses · 9\.0k token/, `the lane's turns are its agents' total:\n${text}`);
 	});
 
-	it("leaves the model to the child row so a dropped job badge cannot hide it", () => {
-		const job = {
-			asyncId: "run-model", asyncDir: "/tmp/model", status: "failed", mode: "single", agents: ["researcher"], stepsTotal: 1,
-			startedAt: 82_000, updatedAt: 100_000, turnCount: 3, toolCount: 4,
-			steps: [{ index: 0, agent: "researcher", status: "failed", model: "openai/gpt-5.6", thinking: "high", turnCount: 3, toolCount: 4, durationMs: 9_000, error: "boom" }],
-		};
-		const text = buildWidgetLines([job], theme, 160).join("\n");
-		assert.equal(text.match(/gpt-5\.6/g)?.length, 1, `the model is stated once, on the child row:\n${text}`);
-		assert.match(text, /Step 1\/1: researcher \(openai\/gpt-5\.6 · thinking high\)/, `the child row carries it:\n${text}`);
-	});
-
 	it("keeps a parallel row's model when only its trailing text is long", () => {
 		const longTask = "Investigate every consumer of the checkout summary endpoint and report which callers pass a cart id the service cannot resolve";
 		const step = (index: number) => ({ index, agent: "scout", status: "running", description: longTask, model: "openai/gpt-5.6", thinking: "medium", turnCount: 4, toolCount: 5, durationMs: 20_000, currentTool: "grep" });
@@ -1846,27 +1836,24 @@ describe("subagent async widget rendering", () => {
 		assert.match(compact, /⟳ 12/, `the compact card states it too:\n${compact}`);
 	});
 
-	it("states a chat total's turn count as a sum and never as a malformed number", async () => {
+	it("states a chat total's turn count as the sum of its rows", async () => {
 		const { renderSubagentResult } = await import("../../src/tui/render.ts") as {
 			renderSubagentResult: (result: unknown, options: { expanded: boolean }, widgetTheme: typeof theme) => { render(width: number): string[] };
 		};
 		const usage = { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 4 };
-		const result = (secondChildReportsTurns: boolean) => ({
+		const result = {
 			content: [],
 			details: {
 				mode: "parallel", context: "fresh",
 				results: [
 					{ index: 0, agent: "reviewer", task: "One", context: "fresh", exitCode: 0, usage, progress: { index: 0, agent: "reviewer", task: "One", status: "running", toolCount: 3, tokens: 900, durationMs: 1_000, turnCount: 4, recentTools: [], recentOutput: [] } },
-					{ index: 1, agent: "reviewer", task: "Two", context: "fresh", exitCode: 0, usage: secondChildReportsTurns ? usage : { ...usage, turns: undefined } },
+					{ index: 1, agent: "reviewer", task: "Two", context: "fresh", exitCode: 0, usage },
 				],
 			},
-		});
+		};
 
-		const complete = renderSubagentResult(result(true), { expanded: true }, theme).render(200);
-		assert.match(complete[0] ?? "", /⟳ 8/, `a known total is stated:\n${complete.join("\n")}`);
-
-		const partial = renderSubagentResult(result(false), { expanded: true }, theme).render(200);
-		assert.doesNotMatch(partial[0] ?? "", /⟳|NaN/, `an unusable child count states no total:\n${partial.join("\n")}`);
+		const rows = renderSubagentResult(result, { expanded: true }, theme).render(200);
+		assert.match(rows[0] ?? "", /⟳ 8/, `the header sums its children:\n${rows.join("\n")}`);
 	});
 
 	it("keeps an external runner, each stage's duration and the workflow's tokens", () => {

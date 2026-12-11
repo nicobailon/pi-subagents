@@ -2339,19 +2339,16 @@ function widgetStats(job: AsyncJobState, theme: Theme, projection = buildWorkflo
  * present a maximum as a total beside summed tool uses and tokens.
  */
 function widgetJobTurns(job: AsyncJobState, steps: readonly AsyncJobStep[] | undefined): number | undefined {
-	// A workflow's own status count is the sum of its steps, so it is a total already — and steps that never
-	// started have no count, which must not hide the lanes that did.
+	// A workflow publishes the sum of its steps, so its own count is already a total.
 	if (job.mode === "workflow") return job.turnCount;
 	const lanes = steps ?? job.steps ?? [];
+	// The runner publishes the busiest step's count, which is a total only over one lane.
+	const laneCount = lanes.length || (job.stepsTotal ?? job.agents?.length ?? 1);
+	if (laneCount <= 1) return job.turnCount;
 	const counts = lanes.map((step) => step.turnCount);
-	if (counts.length > 0 && counts.every((value): value is number => value !== undefined)) {
-		return counts.reduce((sum, value) => sum + value, 0);
-	}
-	// With a single child the runner's `max` is that child's own count; across several it is not a total, so the
-	// row states none rather than a number that reads like one.
-	const singleChild = lanes.length === 1
-		|| (lanes.length === 0 && (job.stepsTotal ?? 1) === 1 && (job.agents?.length ?? 1) <= 1 && (job.mode === undefined || job.mode === "single"));
-	return singleChild ? job.turnCount : undefined;
+	return counts.length > 0 && counts.every((value): value is number => value !== undefined)
+		? counts.reduce((sum, value) => sum + value, 0)
+		: undefined;
 }
 
 /** An external runner's own elapsed time; it is not the step's row duration, so it is stated beside it. */
@@ -2408,10 +2405,8 @@ function fitOptionalSegment(width: number, head: string, optional: string, tail:
  * suppresses it too, because one known model beside unknown ones would claim that model for the row.
  */
 function widgetJobModelBadge(theme: Theme, steps: readonly NonNullable<AsyncJobState["steps"]>[number][] | undefined): string {
-	const labels = (steps ?? []).map((step) => formatModelThinking(step.model, step.thinking));
-	if (labels.length === 0 || labels.some((label) => !label)) return "";
-	const only = new Set(labels).size === 1 ? labels[0] : undefined;
-	return only ? theme.fg("dim", ` (${only})`) : "";
+	const [first, ...rest] = (steps ?? []).map((step) => formatModelThinking(step.model, step.thinking));
+	return first && rest.every((label) => label === first) ? theme.fg("dim", ` (${first})`) : "";
 }
 
 function widgetStepActivityLine(step: NonNullable<AsyncJobState["steps"]>[number], width: number, expanded: boolean, snapshotNow?: number): string {
@@ -2824,13 +2819,10 @@ function compactSingleWidgetLines(job: AsyncJobState, theme: Theme, width: numbe
 		const rowContext = contextModeBadge(theme, step.context);
 		const rowState = ` ${theme.fg("dim", "·")} ${status}`;
 		const shownLabel = fitRowLabel(row.rowLabel, rowStart, `${rowContext}${rowState}`, width);
-		const rowStats = stepStats ? ` ${theme.fg("dim", "·")} ${stepStats}` : "";
-		const rowBody = (badge: string): string => `${rowStart}${themeBold(theme, shownLabel)}${rowContext}${badge}`;
-		// Only what has to survive is measured: the badge is dropped when it competes with the state or the stats,
-		// not when the trailing task or activity text would otherwise be cut.
-		const withModel = `${rowBody(modelDisplay)}${rowState}${rowStats}`;
-		const rowTail = `${rowStats}${taskSuffix}${activitySuffix}`;
-		lines.push(!modelDisplay || visibleWidth(withModel) <= width ? `${withModel}${taskSuffix}${activitySuffix}` : `${rowBody("")}${rowState}${rowTail}`);
+		const tail = `${taskSuffix}${activitySuffix}`;
+		const compose = (badge: string): string => `${rowStart}${themeBold(theme, shownLabel)}${rowContext}${badge}${rowState}${stepStats ? ` ${theme.fg("dim", "·")} ${stepStats}` : ""}`;
+		const withModel = compose(modelDisplay);
+		lines.push(`${!modelDisplay || visibleWidth(withModel) <= width ? withModel : compose("")}${tail}`);
 		const progressRow = step.status === "running" ? reportedProgressRow(step, theme, "      ", width) : undefined;
 		if (progressRow) lines.push(progressRow);
 		const lane = projectAsyncLane(job, step, projection.sessionCwd);

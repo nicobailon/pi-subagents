@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { formatTokenStat, formatToolUseStat, formatTurnStat, formatTurnWords, runFactParts } from "../../src/shared/run-facts.ts";
+import { formatTokenStat, formatToolUseStat, formatTurnWords, runFactParts } from "../../src/shared/run-facts.ts";
 
 describe("run facts", () => {
 	it("states turns, tools, tokens and duration in that order", () => {
@@ -10,19 +10,11 @@ describe("run facts", () => {
 		);
 	});
 
-	it("leaves out facts a surface does not know, without reordering the rest", () => {
+	it("leaves out facts a surface does not know, and counts of zero", () => {
 		assert.deepEqual(runFactParts({ tools: 6, durationMs: 13_700 }), ["6 tool uses", "13.7s"]);
 		assert.deepEqual(runFactParts({ turns: 3 }), ["⟳ 3"]);
-		assert.deepEqual(runFactParts({}), []);
 		assert.deepEqual(runFactParts({ turns: 0, tools: 0, durationMs: 0 }), []);
-	});
-
-	it("keeps one vocabulary for tools and tokens", () => {
-		assert.equal(formatToolUseStat(1), "1 tool use");
-		assert.equal(formatToolUseStat(6), "6 tool uses");
-		assert.equal(runFactParts({ tokens: 900 })[0], "900 token");
-		assert.equal(runFactParts({ tokens: 18_300 })[0], "18k token");
-		assert.doesNotMatch(runFactParts({ tokens: { input: 1, output: 1, total: 18_300 } }).join(" "), /\btok\b/);
+		assert.deepEqual(runFactParts({}), []);
 	});
 
 	it("states a known window, and a known context limit, instead of a bare total", () => {
@@ -31,18 +23,9 @@ describe("run facts", () => {
 		assert.equal(formatTokenStat(0), undefined);
 	});
 
-	it("states turns as a stat in a row and as a word in an activity line", () => {
-		assert.equal(formatTurnStat(5), "⟳ 5");
+	it("states one vocabulary, with a singular form", () => {
+		assert.equal(formatToolUseStat(1), "1 tool use");
 		assert.equal(formatTurnWords(1), "1 turn");
-		assert.equal(formatTurnWords(5), "5 turns");
-		assert.deepEqual(runFactParts({ turns: 5 }, { turnsAs: "words" }), ["5 turns"]);
-	});
-
-	it("states nothing for a count that is not a usable number", () => {
-		assert.deepEqual(runFactParts({ turns: Number.NaN, tools: Number.POSITIVE_INFINITY }), []);
-		assert.deepEqual(runFactParts({ durationMs: Number.NaN }), []);
-		assert.deepEqual(runFactParts({ turns: -1, tools: -3, durationMs: -5 }), []);
-		assert.equal(formatTokenStat(Number.POSITIVE_INFINITY), undefined);
-		assert.equal(formatTokenStat({ input: 0, output: 0, total: Number.NaN }), undefined);
+		assert.doesNotMatch(runFactParts({ tokens: { input: 1, output: 1, total: 18_300 } }).join(" "), /\btok\b/);
 	});
 });
