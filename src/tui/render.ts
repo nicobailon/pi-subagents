@@ -1805,9 +1805,10 @@ function widgetChainDetails(job: AsyncJobState, theme: Theme, expanded = false, 
 
 function widgetParallelAgentDetails(job: AsyncJobState, theme: Theme, expanded = false, width = getTermWidth(), frame?: number, fullTask = false, sessionCwd?: string): string[] {
 	if (!job.steps?.length) return [];
-	// Multi-job cards prefix every line with a 4-column tree continuation after this returns.
+	// Multi-job cards prefix every line with a 4-column tree continuation after this returns; the caller
+	// passes the width left over after that prefix.
 	const taskLines = (step: AsyncJobStep, indent: string): string[] => expanded && fullTask && step.status === "running"
-		? (expandedTaskLines(step.description, step.label, width - indent.length - 4) ?? []).map((line) => `${indent}${theme.fg("dim", line)}`)
+		? (expandedTaskLines(step.description, step.label, width - indent.length) ?? []).map((line) => `${indent}${theme.fg("dim", line)}`)
 		: [];
 	if (job.mode === "single") return job.steps.flatMap((step) => taskLines(step, "  "));
 	if (job.mode !== "parallel" && job.mode !== "chain") return [];
@@ -3721,7 +3722,7 @@ function buildWidgetLinesWithProjection(jobs: AsyncJobState[], theme: Theme, wid
 				`  ${theme.fg("dim", `⎿  ${widgetActivity(job)}`)}`,
 				...widgetLaneDetailLines(job, theme, projection),
 				...workflowChecklistWidgetLines(widgetChecklistWithoutMaterializedChildren(projection), theme, "  ", expanded, frame, { includeItemErrors: !expanded || !job.steps?.length, liveWidget: true }),
-				...widgetParallelAgentDetails(job, theme, expanded, width, frame, fullTask, projection.sessionCwd),
+				...widgetParallelAgentDetails(job, theme, expanded, Math.max(0, width - 4), frame, fullTask, projection.sessionCwd),
 			];
 		const item = [
 			compactWorkflow
