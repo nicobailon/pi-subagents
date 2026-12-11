@@ -3055,6 +3055,14 @@ function fitAdaptiveWidgetLines(jobs: AsyncJobState[], buildLines: () => string[
 		return buildSingleLineWidgetLines(jobs, theme, width, frame, elapsedSuffix, projectionFor);
 	}
 
+	// A run leaving the crowded card frees the rows it was using, and the detailed layout may fit in them
+	// again. Re-decide the tier then, the way a fresh mount would, instead of holding the compact tier for
+	// the rest of the session. Content-only updates keep the fixed height they lock here (#186).
+	if (hasMatchingSession && layout === "adaptive" && widgetLayoutSession?.tier === "progressive"
+		&& jobs.length < (widgetLayoutSession.rootJobCount ?? 0)) {
+		resetWidgetLayoutSession();
+	}
+
 	if (hasMatchingSession && widgetLayoutSession?.tier === "progressive" && widgetLayoutSession.lockedRows !== undefined) {
 		const session = widgetLayoutSession;
 		const lockedRows = widgetLayoutSession.lockedRows;
