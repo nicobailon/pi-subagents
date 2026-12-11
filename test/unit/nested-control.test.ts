@@ -603,7 +603,7 @@ describe("nested control routing", () => {
 	describe("resume of a run that a resume replaced", () => {
 		const accepted = /missing its required recovery identity/;
 		const refused = /not under that nested run's session directory/;
-		type RunSpec = { id: string; sessionFile: string; revivedFrom?: string; state?: "running" | "complete" | "stopped" };
+		type RunSpec = { id: string; sessionFile: string; revivedFrom?: string; state?: "running" | "complete" | "stopped"; parentRunId?: string };
 		const sessionFileIn = (root: string, ...dirs: string[]) => {
 			const sessionFile = path.join(root, ...dirs, "run-0", "session.jsonl");
 			fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
@@ -612,12 +612,13 @@ describe("nested control routing", () => {
 		};
 		const addRun = (route: ReturnType<typeof createNestedRoute>, run: RunSpec) => {
 			const state = run.state ?? "complete";
+			const parentRunId = run.parentRunId ?? route.rootRunId;
 			writeNestedEvent(route, {
 				type: state === "running" ? "subagent.nested.updated" : "subagent.nested.completed",
 				ts: 100,
-				parentRunId: route.rootRunId,
+				parentRunId,
 				parentStepIndex: 0,
-				child: { id: run.id, parentRunId: route.rootRunId, parentStepIndex: 0, depth: 1, path: [{ runId: route.rootRunId, stepIndex: 0 }], state, agent: "worker", ownerState: state === "running" ? "live" : "gone", sessionFile: run.sessionFile, ...(run.revivedFrom ? { revivedFrom: run.revivedFrom } : {}) },
+				child: { id: run.id, parentRunId, parentStepIndex: 0, depth: 1, path: [{ runId: parentRunId, stepIndex: 0 }], state, agent: "worker", ownerState: state === "running" ? "live" : "gone", sessionFile: run.sessionFile, ...(run.revivedFrom ? { revivedFrom: run.revivedFrom } : {}) },
 			});
 		};
 		const resume = async (root: string, target: string, runs: RunSpec[], outOfScope: RunSpec[] = []) => {
@@ -655,6 +656,24 @@ describe("nested control routing", () => {
 			assert.match(await resume(root, "r2", chain(2)), accepted);
 			assert.match(await resume(root, "r8", chain(8)), accepted);
 			assert.match(await resume(root, "r9", chain(9)), refused);
+		}));
+
+		it("accepts a restored-route source but refuses a sibling parent or foreign route", () => withRoot(async (root) => {
+			const parentSessionFile = path.join(root, "parent.jsonl");
+			fs.writeFileSync(parentSessionFile, "");
+			const sessionFile = sessionFileIn(root, "parent", "source");
+			for (const scope of ["owned", "sibling", "foreign"] as const) {
+				const route = createNestedRoute(`revived-${randomUUID()}`);
+				const original = createNestedRoute(`original-${randomUUID()}`);
+				const foreign = createNestedRoute(`foreign-${randomUUID()}`);
+				routeRoots.push(...[route, original, foreign].map(item => path.dirname(item.eventSink)));
+				addRun(route, { id: "replacement", sessionFile, revivedFrom: "source" });
+				addRun(scope === "foreign" ? foreign : original, { id: "source", sessionFile, ...(scope === "sibling" ? { parentRunId: "another-coordinator" } : {}) });
+				const runtime = { ...fanoutChildRuntime(route), revivedNestedScopes: [{ route: original, parentRunId: original.rootRunId }] };
+				const result = await createExecutor(stateWithNestedRoute(route), [{ name: "worker", description: "Worker", prompt: "Do work" }], false, undefined, runtime)
+					.execute("resume", { action: "resume", id: "replacement", message: "Continue the original conversation" }, new AbortController().signal, undefined, ctx(root, parentSessionFile));
+				assert.match(text(result), scope === "owned" ? accepted : refused, scope);
+			}
 		}));
 
 		it("refuses when the source is missing, out of scope, live, stopped, owns another file, or forms a cycle", () => withRoot(async (root) => {

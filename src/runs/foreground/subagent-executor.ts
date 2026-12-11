@@ -2029,12 +2029,11 @@ function resolveRequestedResumeTarget(params: SubagentParamsLike, deps: Executor
 		if (resolved.match.run.state === "running" || resolved.match.run.state === "queued") return { kind: "live-nested", target: resolved };
 		const externalJobTarget = resolveNestedExternalJobResumeTarget(resolved, params, deps);
 		if (externalJobTarget) return externalJobTarget;
-		const rootRunId = resolved.match.rootRunId;
-		// The source must be a nested run the caller could address itself, in the same registry.
+		// A continued child can share its source session across the caller's retained routes, never outside its lookup scope.
 		const resolveSource: ResolveNestedSource = (id) => {
 			try {
 				const source = resolveSubagentRunId(id, resolutionDeps);
-				return source?.kind === "nested" && source.id === id && source.match.rootRunId === rootRunId ? source.match.run : undefined;
+				return source?.kind === "nested" && source.id === id ? source.match.run : undefined;
 			} catch {
 				return undefined;
 			}
