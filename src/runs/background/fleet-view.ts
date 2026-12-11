@@ -2,8 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { safeTerminalText, truncateDisplayText } from "../../shared/display-text.ts";
-import { formatDuration, formatModelThinking, shortenPath } from "../../shared/formatters.ts";
-import { formatTokenStat, formatToolUseStat, formatTurnWords } from "../../shared/run-facts.ts";
+import { formatDuration, formatModelThinking, formatTokens, shortenPath } from "../../shared/formatters.ts";
 import { formatActivityLabel } from "../../shared/status-format.ts";
 import {
 	DIRS,
@@ -290,9 +289,9 @@ function formatActivityFacts(input: {
 	if (input.currentTool && input.currentToolStartedAt !== undefined) facts.push(`tool ${input.currentTool} ${formatDuration(Math.max(0, Date.now() - input.currentToolStartedAt))}`);
 	else if (input.currentTool) facts.push(`tool ${input.currentTool}`);
 	if (input.currentPath) facts.push(shortenPath(input.currentPath));
-	if (input.turnCount !== undefined) facts.push(formatTurnWords(input.turnCount));
-	if (input.toolCount !== undefined) facts.push(formatToolUseStat(input.toolCount));
-	if (input.tokens?.total) facts.push(formatTokenStat(input.tokens) ?? "");
+	if (input.turnCount !== undefined) facts.push(`${input.turnCount} turns`);
+	if (input.toolCount !== undefined) facts.push(`${input.toolCount} tools`);
+	if (input.tokens?.total) facts.push(`${formatTokens(input.tokens.total)} tok`);
 	const activity = formatActivityLabel(input.lastActivityAt, input.activityState);
 	return activity || facts.length ? [activity, ...facts].filter(Boolean).join(" | ") : undefined;
 }
