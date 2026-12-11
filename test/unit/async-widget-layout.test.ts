@@ -34,6 +34,7 @@ function mountWidget(layout: AsyncWidgetLayout, initiallyCollapsed = false, show
 	renderWidget(tuiContext, shown, initiallyCollapsed, layout);
 	return {
 		lines: () => widget!.render(120).map((line) => line.trimEnd()),
+		show: (shown: AsyncJobState[]) => renderWidget(tuiContext, shown, initiallyCollapsed, layout),
 		click: () => assert.deepEqual(widget!.handleMouse(click), { handled: true }),
 		setExpanded: (value: boolean) => { expanded = value; },
 	};
@@ -184,6 +185,19 @@ describe("async widget layout", () => {
 		const lines = mountWidget("adaptive", false, reloaded).lines();
 		assert.ok(lines.some((line) => /^ {3}└─ review .*reviewer/.test(line)), `the child is a row under one card:\n${lines.join("\n")}`);
 		assert.equal(lines.filter((line) => line.includes("32 tool uses")).length, 1, lines.join("\n"));
+	});
+
+	it("re-decides the layout for the runs that remain when runs leave a crowded card", () => {
+		Object.defineProperty(process.stdout, "rows", { configurable: true, value: 26 });
+		const widget = mountWidget("adaptive");
+		const crowded = widget.lines();
+		assert.match(crowded[0]!, /^ \S Async agents · 4 agents running$/, crowded.join("\n"));
+
+		// The compact card was what four runs needed at 26 rows; two runs leave room for their detail rows.
+		widget.show(jobs.slice(0, 2));
+		const remaining = widget.lines();
+		assert.match(remaining[0]!, /^ \S Async agents · background$/, remaining.join("\n"));
+		assert.equal(detailRows(remaining).length, 2, remaining.join("\n"));
 	});
 
 	it("shows the detailed layout while Pi's expand key is on, in both layouts", () => {

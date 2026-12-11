@@ -1235,7 +1235,7 @@ describe("subagent async widget rendering", () => {
 		resetWidgetLayout();
 	});
 
-	it("locks crowded collapsed widget height for the current terminal session", () => {
+	it("re-decides the crowded card's layout when runs leave the current terminal session", () => {
 		resetWidgetLayout();
 		withStdoutSize(30, 120, () => {
 			const now = 20_000;
@@ -1274,9 +1274,10 @@ describe("subagent async widget rendering", () => {
 				],
 			}]);
 			const settledLines = renderWidgetLines(ui.widgets.at(-1));
-			assert.equal(settledLines.length, 2, "the card shrinks to header plus the remaining job when jobs leave");
+			assert.equal(settledLines.length, 5, "with one run left, the card re-decides and shows its detail rows");
 			assert.equal(settledLines.filter((line) => line.trim() === "").length, 0);
-			assert.match(settledLines.join("\n"), /parallel · done/);
+			assert.match(settledLines.join("\n"), /async subagent parallel \(2\) · background/);
+			assert.match(settledLines.join("\n"), /parallel group · 2\/2 done/);
 
 			renderWidget(ui.ctx as never, []);
 			renderWidget(ui.ctx as never, [{ asyncId: "small", asyncDir: "/tmp/small", status: "running", agents: ["worker"], currentTool: "read" }]);
@@ -1392,7 +1393,7 @@ describe("subagent async widget rendering", () => {
 		resetWidgetLayout();
 	});
 
-	it("shrinks the progressive card without blank rows when root jobs leave (#2651)", () => {
+	it("returns to the detailed layout when root jobs leave a crowded card (#2651)", () => {
 		const singles = Array.from({ length: 6 }, (_, index) => ({
 			asyncId: `solo-${index}`, asyncDir: `/tmp/solo-${index}`, mode: "single", agents: ["worker"], status: "running", currentTool: "read",
 		}));
@@ -1415,7 +1416,10 @@ describe("subagent async widget rendering", () => {
 				for (let pass = 0; pass < 2; pass++) {
 					renderWidget(ui.ctx as never, after);
 					const lines = renderWidgetLines(ui.widgets.at(-1), 120);
-					assert.equal(lines.length, 2, `${rows} rows, pass ${pass}: ${lines.join("\n")}`);
+					// The compact card was what eight jobs needed; with one left, the terminal has room for its detail rows.
+					assert.equal(lines.length, 3, `${rows} rows, pass ${pass}: ${lines.join("\n")}`);
+					assert.match(lines[0]!.trimEnd(), /^ async subagent worker · background$/);
+					assert.match(lines[2]!.trimEnd(), /^ +⎿ +read$/);
 					assert.equal(lines.filter((line) => line.trim() === "").length, 0, lines.join("\n"));
 				}
 			});
