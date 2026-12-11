@@ -1789,6 +1789,23 @@ describe("subagent async widget rendering", () => {
 		assert.doesNotMatch(unknown.split("\n")[1] ?? "", /⟳/, `an unknown lane suppresses the row's turn count:\n${unknown}`);
 	});
 
+	it("states no job turn total while a chain's parallel group runs, since the job holds only that group's steps", () => {
+		// Chain: step 1 took 5 turns and 7 tool uses; the active group's three lanes are at 2 turns and 3 tool uses each.
+		const lane = (index: number) => ({ index, agent: "worker", status: "running", turnCount: 2, toolCount: 3, durationMs: 9_000 });
+		const job = {
+			asyncId: "run-group", asyncDir: "/tmp/group", status: "running", mode: "chain", agents: ["worker", "worker", "worker"], chainStepCount: 2, currentStep: 1,
+			parallelGroups: [{ start: 1, count: 3, stepIndex: 1 }], hasParallelGroups: true, activeParallelGroup: true, stepsTotal: 3, runningSteps: 3, completedSteps: 0,
+			startedAt: 1_000, updatedAt: 100_000, turnCount: 5, toolCount: 16, totalTokens: { input: 1, output: 1, total: 40_000 }, steps: [lane(1), lane(2), lane(3)],
+		};
+		const other = { asyncId: "run-other", asyncDir: "/tmp/other", status: "running", mode: "single", agents: ["w"], startedAt: 1, updatedAt: 100_000, steps: [{ index: 0, agent: "w", status: "running" }] };
+		for (const jobs of [[job], [job, other]]) {
+			const lines = buildWidgetLines(jobs, theme, 140);
+			const row = lines.find((line) => /chain · step 2\/2/.test(line)) ?? "";
+			assert.match(row, /16 tool uses · 40k token/, `the job row keeps its run-wide stats:\n${lines.join("\n")}`);
+			assert.doesNotMatch(row, /⟳/, `the group's slice is not presented as the chain's turn total:\n${lines.join("\n")}`);
+		}
+	});
+
 	it("states a lane's turns as a sum of its agents, not the busiest one", () => {
 		const parent = {
 			asyncId: "wf-turns", asyncDir: "/tmp/wf-turns", mode: "workflow", status: "running", description: "turns", startedAt: 1_000, updatedAt: 100_000,

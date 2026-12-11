@@ -2341,6 +2341,8 @@ function widgetStats(job: AsyncJobState, theme: Theme, projection = buildWorkflo
 function widgetJobTurns(job: AsyncJobState, steps: readonly AsyncJobStep[] | undefined): number | undefined {
 	// A workflow publishes the sum of its steps, so its own count is already a total.
 	if (job.mode === "workflow") return job.turnCount;
+	// During a chain's parallel group the job holds only that group's steps, so their sum is not the run's total.
+	if (job.mode === "chain" && job.activeParallelGroup) return undefined;
 	const lanes = steps ?? job.steps ?? [];
 	// The runner publishes the busiest step's count, which is a total only over one lane.
 	const laneCount = lanes.length || (job.stepsTotal ?? job.agents?.length ?? 1);
