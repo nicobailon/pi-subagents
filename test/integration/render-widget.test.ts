@@ -511,8 +511,8 @@ describe("subagent async widget rendering", () => {
 
 		const card = buildWidgetLines(jobs, theme, 180, false, undefined, "/work/session").join("\n");
 		const first = card.split(/├─|└─/)[1]!;
-		assert.match(first, /worker \[fresh\] · 73 tool uses · 1m0s/);
-		assert.match(first, /⎿ {2}active but long-running · last activity now · bash · 50 turns\n/);
+		assert.match(first, /worker \[fresh\] · ⟳ 50 · 73 tool uses · 1m0s/);
+		assert.match(first, /⎿ {2}active but long-running · last activity now · bash\n/);
 		assert.match(first, /workspace:\/work\/worktrees\/app\.feature-a$/m);
 		assert.doesNotMatch(first, /role:worker/, "the row already names the agent and its state");
 		assert.equal(count(first, /\[fresh\]/), 1, first);
@@ -528,7 +528,7 @@ describe("subagent async widget rendering", () => {
 			const ui = createUiContext();
 			renderWidget(ui.ctx as never, jobs, false, "rows");
 			const row = renderWidgetLines(ui.widgets.at(-1), 200)[1]!.trim();
-			assert.match(row, /^\S worker \[fresh\] · running · \[long-running\] · workspace:\/work\/worktrees\/app\.feature-a · 73 tool uses · 1m0s · active but long-running · last activity now · bash · 50 turns$/);
+			assert.match(row, /^\S worker \[fresh\] · running · \[long-running\] · workspace:\/work\/worktrees\/app\.feature-a · ⟳ 50 · 73 tool uses · 1m0s · active but long-running · last activity now · bash$/);
 		});
 		resetWidgetLayout();
 	});
@@ -1132,9 +1132,9 @@ describe("subagent async widget rendering", () => {
 		const text = lines.join("\n");
 		assert.match(text, /async subagent parallel \(3\) · background/);
 		assert.match(text, /parallel group · 3 agents running · 0\/3 done/);
-		assert.match(text, /Agent 1\/3: reviewer · running · active now · 5 turns · 18 tool uses · 44k token/);
-		assert.match(text, /Agent 2\/3: reviewer · running · active 2s ago · 4 turns · 13 tool uses · 22k token/);
-		assert.match(text, /Agent 3\/3: reviewer · running · grep \| 1\.0s · 3 turns · 11 tool uses · 19k token/);
+		assert.match(text, /Agent 1\/3: reviewer · running · ⟳ 5 · 18 tool uses · 44k token · active now/);
+		assert.match(text, /Agent 2\/3: reviewer · running · ⟳ 4 · 13 tool uses · 22k token · active 2s ago/);
+		assert.match(text, /Agent 3\/3: reviewer · running · ⟳ 3 · 11 tool uses · 19k token · grep \| 1\.0s/);
 		assert.match(text, /Press the expand key for live detail/);
 		assert.doesNotMatch(text, /widget truncated/);
 		assert.ok(lines.length <= 10, "collapsed component should stay under Pi's string-widget cap even though it bypasses it");
@@ -1715,8 +1715,8 @@ describe("subagent async widget rendering", () => {
 		const row = lines.findIndex((line) => /[├└]─ fan /.test(line));
 		const text = lines.join("\n");
 		assert.doesNotMatch(lines[row] ?? "", /alpha-model/, `the first agent's model is not the lane's:\n${text}`);
-		assert.equal(lines[row + 1]?.trim(), "960 tool uses · 9M token", `the lane's spend is the child's total:\n${text}`);
-		assert.ok(!lines.some((line) => /^ {4}100 turns · 300 tool uses$/.test(line)), `the first agent's spend is not the lane's:\n${text}`);
+		assert.equal(lines[row + 1]?.trim(), "⟳ 201 · 960 tool uses · 9M token", `the lane's spend is the child's total, with its agents' turns summed:\n${text}`);
+		assert.ok(!lines.some((line) => /^ {4}⟳ 100 · 300 tool uses$/.test(line)), `the first agent's spend is not the lane's:\n${text}`);
 		assert.match(text, /^ {6}├─ .*First half.*300 tool uses/m, `each agent row keeps its own stats, nested under the lane:\n${text}`);
 	});
 
@@ -1735,12 +1735,161 @@ describe("subagent async widget rendering", () => {
 			steps: [{ index: 0, agent: "reviewer", sessionName: "kid-session", label: "Kid", status: "running", context: "fork", model: "anthropic/kid-model", thinking: "medium", turnCount: 2 }],
 		};
 		const text = buildWidgetLines([parent, child], theme, 200, true).join("\n");
-		assert.match(text, /[├└]─ solo \S+ solo-session \(worker\) · active \(openai\/solo-model · thinking high\)/, text);
-		assert.match(text, /[├└]─ kid \S+ kid-session \(reviewer\) \[fork\] · active \(anthropic\/kid-model · thinking medium\)/, text);
+		assert.match(text, /[├└]─ solo \S+ solo-session \(worker\) \(openai\/solo-model · thinking high\) · active/, text);
+		assert.match(text, /[├└]─ kid \S+ kid-session \(reviewer\) \[fork\] \(anthropic\/kid-model · thinking medium\) · active/, text);
 		// A one-stage lane's row carries its badge, so the stage details under it don't repeat it.
 		const kid = text.slice(text.search(/[├└]─ kid /), text.search(/[├└]─ done /));
 		assert.equal(kid.match(/\[fork\]/g)?.length, 1, kid);
 		assert.match(text, /[├└]─ done ✓ scout \(openai\/done-model · thinking low\)/, `a finished lane keeps its model on its row:\n${text}`);
+	});
+
+	it("drops a long lane model badge before the lane's state and facts", () => {
+		const parent = {
+			asyncId: "wf-narrow", asyncDir: "/tmp/wf-narrow", mode: "workflow", status: "running", description: "narrow", startedAt: 1_000, updatedAt: 100_000,
+			steps: [{ index: 0, workflowKey: "kid", agent: "researcher", label: "Kid", status: "running", runId: "run-narrow" }],
+		};
+		const child = {
+			asyncId: "run-narrow", asyncDir: "/tmp/run-narrow", parentWorkflowRunId: "wf-narrow", workflowKey: "kid", mode: "single", agents: ["researcher"], status: "running",
+			startedAt: 10_000, updatedAt: 100_000, turnCount: 4,
+			steps: [{ index: 0, agent: "researcher", label: "Kid", status: "running", model: "anthropic/claude-opus-4-5-20260501-super-long-model-name", thinking: "high", turnCount: 4, toolCount: 7, durationMs: 20_000 }],
+		};
+
+		const wide = buildWidgetLines([parent, child], theme, 200, true).join("\n");
+		assert.match(wide, /researcher \(anthropic\/claude-opus-4-5-20260501-super-long-model-name · thinking high\) · active · ⟳ 4/, `a wide row keeps the badge:\n${wide}`);
+		assert.match(wide, /^ {4}7 tool uses$/m, `a lane whose checklist has no tool count keeps the child's:\n${wide}`);
+
+		const narrow = buildWidgetLines([parent, child], theme, 90, true).join("\n");
+		assert.doesNotMatch(narrow, /claude-opus-4-5-20260501/, `a long badge is dropped first:\n${narrow}`);
+		assert.match(narrow, /researcher · active · ⟳ 4/, `the state and facts outlive the badge:\n${narrow}`);
+	});
+
+	it("cuts a long parallel child label before the child's stats", () => {
+		const longName = "review the whole render pipeline for width handling across every surface";
+		const job = {
+			asyncId: "par-long", asyncDir: "/tmp/par-long", mode: "parallel", status: "running", agents: ["reviewer", "scout"], startedAt: 1_000, updatedAt: 100_000,
+			steps: [
+				{ index: 0, agent: "reviewer", label: longName, sessionName: `reviewer: ${longName}`, status: "running", turnCount: 4, toolCount: 7, durationMs: 20_000 },
+				{ index: 1, agent: "scout", status: "running", turnCount: 1, toolCount: 2, durationMs: 5_000 },
+			],
+		};
+		for (const width of [80, 100]) {
+			const row = buildWidgetLines([job], theme, width).find((line) => line.includes("├─"));
+			assert.match(row ?? "", /running · ⟳ 4 · 7 tool uses · 20\.0s/, `${width} cols:\n${buildWidgetLines([job], theme, width).join("\n")}`);
+		}
+	});
+
+	it("states a job's model, turns and tool uses once, on its only child row", () => {
+		const job = {
+			asyncId: "run-once", asyncDir: "/tmp/once", status: "failed", mode: "single", agents: ["reviewer"], stepsTotal: 1,
+			startedAt: 1_000, updatedAt: 10_000, turnCount: 3, toolCount: 4,
+			steps: [{ index: 0, agent: "reviewer", status: "failed", model: "openai/gpt-5.5", thinking: "high", turnCount: 3, toolCount: 4, durationMs: 9_000, error: "boom" }],
+		};
+		const text = buildWidgetLines([job], theme, 160).join("\n");
+		assert.match(text, /Step 1\/1: reviewer \(openai\/gpt-5\.5 · thinking high\)/, `the child row carries the model:\n${text}`);
+		assert.equal(text.match(/gpt-5\.5/g)?.length, 1, `the model is stated once:\n${text}`);
+		assert.equal(text.match(/⟳ 3/g)?.length, 1, `the turn count is stated once:\n${text}`);
+		assert.equal(text.match(/4 tool uses/g)?.length, 1, `the tool count is stated once:\n${text}`);
+	});
+
+	it("sums a job row's turns across lanes and states none when a lane's count is unknown", () => {
+		const lane = (index: number, turns: number | undefined) => ({ index, agent: "reviewer", status: "running", description: `Slice ${index + 1}`, turnCount: turns, toolCount: 14, durationMs: 18_000 });
+		const job = (turns: Array<number | undefined>) => ({
+			asyncId: "run-sum", asyncDir: "/tmp/sum", status: "running", mode: "parallel", agents: ["reviewer", "reviewer", "reviewer"],
+			activeParallelGroup: true, runningSteps: 3, completedSteps: 0, stepsTotal: 3, startedAt: 82_000, updatedAt: 100_000,
+			// The runner publishes the busiest child's turns, never a total.
+			turnCount: 5, toolCount: 42, steps: turns.map((count, index) => lane(index, count)),
+		});
+
+		const summed = buildWidgetLines([job([5, 4, 3])], theme, 140).join("\n");
+		assert.match(summed, /⟳ 12 · 42 tool uses/, `the row states the lane totals:\n${summed}`);
+		assert.doesNotMatch(summed, /⟳ 5 · 42 tool uses/, `the runner's max is not presented as a total:\n${summed}`);
+
+		const unknown = buildWidgetLines([job([5, undefined, 3])], theme, 140).join("\n");
+		assert.doesNotMatch(unknown.split("\n")[1] ?? "", /⟳/, `an unknown lane suppresses the row's turn count:\n${unknown}`);
+	});
+
+	it("states no job turn total while a chain's parallel group runs, since the job holds only that group's steps", () => {
+		// Chain: step 1 took 5 turns and 7 tool uses; the active group's three lanes are at 2 turns and 3 tool uses each.
+		const lane = (index: number) => ({ index, agent: "worker", status: "running", turnCount: 2, toolCount: 3, durationMs: 9_000 });
+		const job = {
+			asyncId: "run-group", asyncDir: "/tmp/group", status: "running", mode: "chain", agents: ["worker", "worker", "worker"], chainStepCount: 2, currentStep: 1,
+			parallelGroups: [{ start: 1, count: 3, stepIndex: 1 }], hasParallelGroups: true, activeParallelGroup: true, stepsTotal: 3, runningSteps: 3, completedSteps: 0,
+			startedAt: 1_000, updatedAt: 100_000, turnCount: 5, toolCount: 16, totalTokens: { input: 1, output: 1, total: 40_000 }, steps: [lane(1), lane(2), lane(3)],
+		};
+		const other = { asyncId: "run-other", asyncDir: "/tmp/other", status: "running", mode: "single", agents: ["w"], startedAt: 1, updatedAt: 100_000, steps: [{ index: 0, agent: "w", status: "running" }] };
+		for (const jobs of [[job], [job, other]]) {
+			const lines = buildWidgetLines(jobs, theme, 140);
+			const row = lines.find((line) => /chain · step 2\/2/.test(line)) ?? "";
+			assert.match(row, /16 tool uses · 40k token/, `the job row keeps its run-wide stats:\n${lines.join("\n")}`);
+			assert.doesNotMatch(row, /⟳/, `the group's slice is not presented as the chain's turn total:\n${lines.join("\n")}`);
+		}
+	});
+
+	it("states a lane's turns as a sum of its agents, not the busiest one", () => {
+		const parent = {
+			asyncId: "wf-turns", asyncDir: "/tmp/wf-turns", mode: "workflow", status: "running", description: "turns", startedAt: 1_000, updatedAt: 100_000,
+			steps: [{ index: 0, workflowKey: "fan", agent: "fanner", label: "Fan out", status: "running", runId: "run-fan-turns" }],
+		};
+		const child = {
+			asyncId: "run-fan-turns", asyncDir: "/tmp/fan-turns", parentWorkflowRunId: "wf-turns", workflowKey: "fan", mode: "parallel", agents: ["a", "b", "c"], status: "running",
+			startedAt: 70_000, updatedAt: 100_000, toolCount: 42, totalTokens: { input: 1, output: 1, total: 9_000 },
+			// The runner publishes the busiest child's turns, never a total.
+			turnCount: 5,
+			steps: [0, 1, 2].map((index) => ({ index, agent: "abc"[index], status: "running", description: `Slice ${index + 1}`, turnCount: 5 - index, toolCount: 14, durationMs: 18_000 })),
+		};
+		const text = buildWidgetLines([parent, child], theme, 160, true).join("\n");
+		assert.match(text, /⟳ 12 · 42 tool uses · 9\.0k token/, `the lane's turns are its agents' total:\n${text}`);
+	});
+
+	it("keeps a parallel row's model when only its trailing text is long", () => {
+		const longTask = "Investigate every consumer of the checkout summary endpoint and report which callers pass a cart id the service cannot resolve";
+		const step = (index: number) => ({ index, agent: "scout", status: "running", description: longTask, model: "openai/gpt-5.6", thinking: "medium", turnCount: 4, toolCount: 5, durationMs: 20_000, currentTool: "grep" });
+		const job = {
+			asyncId: "run-wide", asyncDir: "/tmp/wide", status: "running", mode: "parallel", agents: ["scout", "scout", "scout"],
+			activeParallelGroup: true, runningSteps: 3, completedSteps: 0, stepsTotal: 3, startedAt: 80_000, updatedAt: 100_000,
+			steps: [step(0), step(1), step(2)],
+		};
+		const text = buildWidgetLines([job], theme, 200).join("\n");
+		assert.match(text, /Agent 1\/3: .*\(openai\/gpt-5\.6 · thinking medium\) · running/, `the badge survives a long task:\n${text}`);
+	});
+
+	it("states a workflow's own summed turns even when a lane never reported one", () => {
+		const workflow = {
+			asyncId: "wf-sum", asyncDir: "/tmp/wf-sum", mode: "workflow", status: "running", description: "sum", startedAt: 1_000, updatedAt: 100_000,
+			// A workflow publishes the sum of its steps, not the busiest one.
+			turnCount: 12, toolCount: 21,
+			steps: [
+				{ index: 0, workflowKey: "a", agent: "scout", label: "A", status: "complete", turnCount: 5, toolCount: 7, durationMs: 1_000 },
+				{ index: 1, workflowKey: "b", agent: "scout", label: "B", status: "running", turnCount: 7, toolCount: 14, durationMs: 2_000 },
+				// Failed before its first turn, so it carries no count at all.
+				{ index: 2, workflowKey: "c", agent: "scout", label: "C", status: "failed" },
+			],
+		};
+		const expanded = buildWidgetLines([workflow], theme, 160, true).join("\n");
+		assert.match(expanded, /⟳ 12/, `the card states the workflow's own total:\n${expanded}`);
+
+		const compact = buildWidgetLines([workflow], theme, 160).join("\n");
+		assert.match(compact, /⟳ 12/, `the compact card states it too:\n${compact}`);
+	});
+
+	it("states a chat total's turn count as the sum of its rows", async () => {
+		const { renderSubagentResult } = await import("../../src/tui/render.ts") as {
+			renderSubagentResult: (result: unknown, options: { expanded: boolean }, widgetTheme: typeof theme) => { render(width: number): string[] };
+		};
+		const usage = { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 4 };
+		const result = {
+			content: [],
+			details: {
+				mode: "parallel", context: "fresh",
+				results: [
+					{ index: 0, agent: "reviewer", task: "One", context: "fresh", exitCode: 0, usage, progress: { index: 0, agent: "reviewer", task: "One", status: "running", toolCount: 3, tokens: 900, durationMs: 1_000, turnCount: 4, recentTools: [], recentOutput: [] } },
+					{ index: 1, agent: "reviewer", task: "Two", context: "fresh", exitCode: 0, usage },
+				],
+			},
+		};
+
+		const rows = renderSubagentResult(result, { expanded: true }, theme).render(200);
+		assert.match(rows[0] ?? "", /⟳ 8/, `the header sums its children:\n${rows.join("\n")}`);
 	});
 
 	it("keeps an external runner, each stage's duration and the workflow's tokens", () => {
@@ -1757,11 +1906,12 @@ describe("subagent async widget rendering", () => {
 		const lines = buildWidgetLines([workflow], theme, 200, true);
 		const text = lines.join("\n");
 		assert.match(lines[1] ?? "", /77M token/, `the workflow's tokens stay on its stats line:\n${text}`);
-		assert.match(text, /^ {4}external-cli · 4 turns · 42\.0s$/m, `the external runner and its own elapsed time:\n${text}`);
+		assert.match(text, /^ {4}external-cli · 42\.0s$/m, `the external runner and its own elapsed time:\n${text}`);
+		assert.match(text, /[├└]─ ext .*⟳ 4/, `the lane row states the turn count its evidence line no longer repeats:\n${text}`);
 		assert.match(text, /alpha\.check · reviewer · failed · 5 tool uses · 13\.0s/, `each unfinished stage keeps its own duration:\n${text}`);
 	});
 
-	it("keeps each stage's context chip in an expanded lane, whose stage rows have no badge", () => {
+	it("keeps each stage's context chip on its own stage row", () => {
 		const workflow = {
 			asyncId: "wf-ctx", asyncDir: "/tmp/wf-ctx", mode: "workflow", status: "running", description: "mixed context", startedAt: 1_000, updatedAt: 100_000,
 			preflight: { version: 1, coverage: "complete", lanes: [{ key: "alpha" }] },
@@ -1771,7 +1921,11 @@ describe("subagent async widget rendering", () => {
 			],
 		};
 		const text = buildWidgetLines([workflow], theme, 200, true).join("\n");
-		assert.match(text, /alpha\.check · reviewer · active[^\n]*\n[^\n]*\[fork\]/, text);
+		// Canonical order puts the context badge after the identity, and the stage's detail line does not repeat it.
+		assert.match(text, /alpha\.writer · worker \[fresh\] · complete/, text);
+		assert.match(text, /alpha\.check · reviewer \[fork\] · active/, text);
+		const check = text.slice(text.indexOf("alpha.check"));
+		assert.equal((check.split("\n").slice(0, 3).join("\n").match(/\[fork\]/g) ?? []).length, 1, check);
 	});
 
 	it("keeps what a finished lane still has to say: its error, an open gate or warning, a blocked acceptance", () => {
@@ -2246,8 +2400,8 @@ describe("subagent async widget rendering", () => {
 		], theme, 180);
 
 		const text = lines.join("\n");
-		assert.match(text, /reviewer · running \(openai-codex\/gpt-5\.5 · thinking high\)/);
-		assert.match(text, /scout · running \(anthropic\/claude-haiku-4-5 · thinking low\)/);
+		assert.match(text, /reviewer \(openai-codex\/gpt-5\.5 · thinking high\) · running/);
+		assert.match(text, /scout \(anthropic\/claude-haiku-4-5 · thinking low\) · running/);
 		assert.doesNotMatch(text, /gpt-5\.5:high/);
 	});
 
