@@ -1712,7 +1712,7 @@ describe("subagent async widget rendering", () => {
 		const text = lines.join("\n");
 		assert.doesNotMatch(lines[row] ?? "", /alpha-model/, `the first agent's model is not the lane's:\n${text}`);
 		assert.equal(lines[row + 1]?.trim(), "⟳ 201 · 960 tool uses · 9M token", `the lane's spend is the child's total, with its agents' turns summed:\n${text}`);
-		assert.ok(!lines.some((line) => /^ {4}100 turns · 300 tool uses$/.test(line)), `the first agent's spend is not the lane's:\n${text}`);
+		assert.ok(!lines.some((line) => /^ {4}⟳ 100 · 300 tool uses$/.test(line)), `the first agent's spend is not the lane's:\n${text}`);
 		assert.match(text, /^ {6}├─ .*First half.*300 tool uses/m, `each agent row keeps its own stats, nested under the lane:\n${text}`);
 	});
 
