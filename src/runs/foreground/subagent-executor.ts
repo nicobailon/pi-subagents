@@ -1668,6 +1668,13 @@ function resolveNestedResumeTarget(match: ResolvedSubagentRunId & { kind: "neste
 	const state = run.state === "complete" || run.state === "failed" || run.state === "paused" ? run.state : "failed";
 	const asyncDir = resolveNestedAsyncDir(match.match.rootRunId, run);
 	const recoveryDescriptor = asyncDir ? readNestedRecoveryDescriptor(match.match.rootRunId, run.id, agent) : undefined;
+	const sessionFile = validateNestedSessionFile(run, trustedSessionRoots, resolveSource);
+	// The nested registry is storage, not the child's checkout. Reuse the launch-owned cwd and worktree validation.
+	const persisted = recoveryDescriptor ? resolveAsyncResumeTarget({ id: run.id }, nestedRunScope(match.match.rootRunId), { requireSessionFile: true }) : undefined;
+	if (persisted?.kind === "live") throw new Error(`Nested run '${run.id}' is live; route the follow-up to the owner process instead.`);
+	if (persisted?.sessionFile && fs.realpathSync(persisted.sessionFile) !== sessionFile) {
+		throw new Error(`Nested run '${run.id}' recovery descriptor names a different session file.`);
+	}
 	return compactOptional<NestedResumeSourceTarget>({
 		kind: "revive",
 		source: "nested",
@@ -1675,8 +1682,8 @@ function resolveNestedResumeTarget(match: ResolvedSubagentRunId & { kind: "neste
 		state,
 		agent,
 		index: 0,
-		cwd: asyncDir ? path.dirname(asyncDir) : undefined,
-		sessionFile: validateNestedSessionFile(run, trustedSessionRoots, resolveSource),
+		cwd: persisted?.cwd ?? (asyncDir ? path.dirname(asyncDir) : undefined),
+		sessionFile,
 		...(run.capabilityCeiling ? { capabilityCeiling: run.capabilityCeiling } : {}),
 		...(recoveryDescriptor ? { recoveryDescriptor } : {}),
 	});
