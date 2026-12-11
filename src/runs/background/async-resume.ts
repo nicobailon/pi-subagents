@@ -497,6 +497,23 @@ function launchedWorktreeCwdWithoutHandoff(runId: string, launchCwd: string, lau
 	return cwd;
 }
 
+/**
+ * The cwd a revived child runs in: its managed worktree when it ran in one, else its launch cwd, which
+ * must still exist. A recovery descriptor is the only source of the launch cwd when one exists.
+ */
+export function resolveResumeCwd(runId: string, asyncDir: string | undefined, index: number, recoveryDescriptor: SteeringRecoveryDescriptor | undefined, recordedWorktreePath: string | undefined, recordedCwd: string | undefined): { cwd?: string; managedWorktree: boolean } {
+	const handoffWorktreeCwd = asyncDir && (!recoveryDescriptor || recoveryDescriptor.managedWorktree)
+		? resolveRetainedWorktreeCwd(parallelHandoffPath(asyncDir), runId, index, recordedWorktreePath)
+		: undefined;
+	const managedWorktreeCwd = recoveryDescriptor?.managedWorktree
+		? handoffWorktreeCwd
+			? assertLaunchedWorktreeCwd(runId, recoveryDescriptor.cwd, recoveryDescriptor.managedWorktree, handoffWorktreeCwd)
+			: launchedWorktreeCwdWithoutHandoff(runId, recoveryDescriptor.cwd, recoveryDescriptor.managedWorktree)
+		: handoffWorktreeCwd;
+	const cwd = validateResumeCwd(runId, managedWorktreeCwd ?? (recoveryDescriptor ? recoveryDescriptor.cwd : recordedCwd));
+	return { ...(cwd ? { cwd } : {}), managedWorktree: managedWorktreeCwd !== undefined };
+}
+
 function validateResumeSessionFile(runId: string, sessionFile: string): string {
 	if (path.extname(sessionFile) !== ".jsonl") throw new Error(`Async run '${runId}' session file must be a .jsonl file: ${sessionFile}`);
 	const resolved = path.resolve(sessionFile);
@@ -660,15 +677,7 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 		: mode === "workflow"
 		? (workflowLaunch?.ok ? workflowLaunch.record.admissionCapabilityCeiling : undefined)
 		: intersectSubagentCapabilityCeilings(status?.capabilityCeiling, statusSteps[index]?.capabilityCeiling, result?.capabilityCeiling, resultSteps[index]?.capabilityCeiling);
-	const handoffWorktreeCwd = location.asyncDir && (!recoveryDescriptor || recoveryDescriptor.managedWorktree)
-		? resolveRetainedWorktreeCwd(parallelHandoffPath(location.asyncDir), runId, index, statusSteps[index]?.worktreePath)
-		: undefined;
-	const managedWorktreeCwd = recoveryDescriptor?.managedWorktree
-		? handoffWorktreeCwd
-			? assertLaunchedWorktreeCwd(runId, recoveryDescriptor.cwd, recoveryDescriptor.managedWorktree, handoffWorktreeCwd)
-			: launchedWorktreeCwdWithoutHandoff(runId, recoveryDescriptor.cwd, recoveryDescriptor.managedWorktree)
-		: handoffWorktreeCwd;
-	const resumeCwd = validateResumeCwd(runId, managedWorktreeCwd ?? (recoveryDescriptor ? recoveryDescriptor.cwd : statusSteps[index]?.cwd ?? status?.cwd ?? result?.cwd));
+	const { cwd: resumeCwd, managedWorktree } = resolveResumeCwd(runId, location.asyncDir ?? undefined, index, recoveryDescriptor, statusSteps[index]?.worktreePath, statusSteps[index]?.cwd ?? status?.cwd ?? result?.cwd);
 
 	return {
 		kind: "revive",
@@ -680,7 +689,7 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 		...(statusSteps[index]?.sessionName ?? resultSteps[index]?.sessionName ? { sessionName: statusSteps[index]?.sessionName ?? resultSteps[index]?.sessionName } : {}),
 		index,
 		...(resumeCwd ? { cwd: resumeCwd } : {}),
-		...(managedWorktreeCwd ? { managedWorktree: true } : {}),
+		...(managedWorktree ? { managedWorktree: true } : {}),
 		...(resolvedSessionFile ? { sessionFile: resolvedSessionFile } : {}),
 		...(stepModel ? { model: stepModel } : {}),
 		...(stepThinking ? { thinking: stepThinking } : {}),

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { makeAgent, makeMinimalCtx } from "../support/helpers.ts";
-import { findNestedRouteForRootId, projectNestedEvents, type NestedRoute } from "../../src/runs/shared/nested-events.ts";
+import { findNestedRouteForRootId, nestedRunScope, projectNestedEvents, type NestedRoute } from "../../src/runs/shared/nested-events.ts";
 import type { ChildRuntimeConfig } from "../../src/runs/shared/child-runtime-config.ts";
 import {
 	installAsyncExecutionHooks, available, isAsyncAvailable, executeAsyncSingle, tempDir, mockPi,
@@ -144,6 +144,8 @@ describe("nested routing through retained resume", { skip: !available ? "pi pack
 		assert.equal(status.isError, undefined, status.content[0]?.text);
 		assert.match(status.content[0]?.text ?? "", new RegExp(leafId));
 
+		// A Pi child revives from its saved session, so a damaged status file must not block it.
+		fs.writeFileSync(path.join(nestedRunScope((firstRuntime.nestedRoute as NestedRoute).rootRunId).asyncDirRoot, leafId, "status.json"), "{");
 		mockPi.onCall({ output: "leaf continued", writeFiles: [{ path: "continued.txt", content: "original leaf checkout" }] });
 		const leafResume = await coordinator.execute("leaf-resume", { action: "resume", id: leafId, message: "Continue the leaf", acceptance: false }, new AbortController().signal, undefined, ctx);
 		assert.equal(leafResume.isError, undefined, leafResume.content[0]?.text);
