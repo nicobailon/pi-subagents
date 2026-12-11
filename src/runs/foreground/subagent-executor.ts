@@ -92,7 +92,7 @@ import {
 	resolveSubagentResultStatus,
 	stripDetailsOutputsForIntercomReceipt,
 } from "../../intercom/result-intercom.ts";
-import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, buildRevivedAsyncTask, readAsyncRecoveryDescriptor, resolveAsyncResumeTarget, resolveAsyncRunLocation } from "../background/async-resume.ts";
+import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, buildRevivedAsyncTask, readAsyncRecoveryDescriptor, resolveAsyncResumeTarget, resolveAsyncRunLocation, resolveResumeCwd } from "../background/async-resume.ts";
 import { closeSteerInbox, consumeSteerRequests, deliverInterruptRequest, readRevivalBriefs, requestAsyncSteer, watchAsyncControlInbox, type SteerDeliveryMode, type SteerRequest } from "../background/control-channel.ts";
 import { createSteeringStatus, recordSteeringRequest, steeringStatus, updateSteeringTarget, waitForSteeringAction } from "../background/steering.ts";
 import { canQueueRetainedAsyncFollowUp, steerAsyncRun } from "./async-steering-action.ts";
@@ -1111,6 +1111,7 @@ type NestedResumeSourceTarget = {
 	agent: string;
 	index: number;
 	cwd?: string;
+	managedWorktree?: boolean;
 	sessionFile: string;
 	model?: string;
 	thinking?: AgentConfig["thinking"];
@@ -1668,6 +1669,15 @@ function resolveNestedResumeTarget(match: ResolvedSubagentRunId & { kind: "neste
 	const state = run.state === "complete" || run.state === "failed" || run.state === "paused" ? run.state : "failed";
 	const asyncDir = resolveNestedAsyncDir(match.match.rootRunId, run);
 	const recoveryDescriptor = asyncDir ? readNestedRecoveryDescriptor(match.match.rootRunId, run.id, agent) : undefined;
+	const sessionFile = validateNestedSessionFile(run, trustedSessionRoots, resolveSource);
+	if (recoveryDescriptor?.sessionFile && fs.realpathSync(recoveryDescriptor.sessionFile) !== sessionFile) {
+		throw new Error(`Nested run '${run.id}' recovery descriptor names a different session file.`);
+	}
+	// The nested registry is storage, not the child's checkout: the child resumes where it was launched,
+	// with the same cwd and worktree checks as a top-level resume. Its status file may be unreadable (readNestedRunStatus).
+	const resumeCwd = recoveryDescriptor && asyncDir
+		? resolveResumeCwd(run.id, asyncDir, 0, recoveryDescriptor, readNestedRunStatus(asyncDir, run)?.steps?.[0]?.worktreePath, undefined)
+		: undefined;
 	return compactOptional<NestedResumeSourceTarget>({
 		kind: "revive",
 		source: "nested",
@@ -1675,8 +1685,9 @@ function resolveNestedResumeTarget(match: ResolvedSubagentRunId & { kind: "neste
 		state,
 		agent,
 		index: 0,
-		cwd: asyncDir ? path.dirname(asyncDir) : undefined,
-		sessionFile: validateNestedSessionFile(run, trustedSessionRoots, resolveSource),
+		cwd: resumeCwd?.cwd,
+		...(resumeCwd?.managedWorktree ? { managedWorktree: true } : {}),
+		sessionFile,
 		...(run.capabilityCeiling ? { capabilityCeiling: run.capabilityCeiling } : {}),
 		...(recoveryDescriptor ? { recoveryDescriptor } : {}),
 	});
@@ -2022,12 +2033,11 @@ function resolveRequestedResumeTarget(params: SubagentParamsLike, deps: Executor
 		if (resolved.match.run.state === "running" || resolved.match.run.state === "queued") return { kind: "live-nested", target: resolved };
 		const externalJobTarget = resolveNestedExternalJobResumeTarget(resolved, params, deps);
 		if (externalJobTarget) return externalJobTarget;
-		const rootRunId = resolved.match.rootRunId;
-		// The source must be a nested run the caller could address itself, in the same registry.
+		// A continued child can share its source session across the caller's retained routes, never outside its lookup scope.
 		const resolveSource: ResolveNestedSource = (id) => {
 			try {
 				const source = resolveSubagentRunId(id, resolutionDeps);
-				return source?.kind === "nested" && source.id === id && source.match.rootRunId === rootRunId ? source.match.run : undefined;
+				return source?.kind === "nested" && source.id === id ? source.match.run : undefined;
 			} catch {
 				return undefined;
 			}
