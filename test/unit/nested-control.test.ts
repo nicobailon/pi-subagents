@@ -464,6 +464,34 @@ describe("nested control routing", () => {
 		}
 	});
 
+	it("keeps a nested child's managed worktree on resume, so baseRef is refused", async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-nested-managed-worktree-"));
+		const runId = "nested-in-worktree";
+		const asyncDir = path.join(nestedRunScope("root-control").asyncDirRoot, runId);
+		try {
+			const parentSessionFile = path.join(root, "parent.jsonl");
+			const sessionFile = path.join(root, "parent", runId, "run-0", "session.jsonl");
+			writeFileCreatingDir(sessionFile, "");
+			fs.writeFileSync(parentSessionFile, "");
+			fs.mkdirSync(path.join(root, "worktree"));
+			writeFileCreatingDir(recoveryDescriptorPath(nestedRunScope("root-control").asyncDirRoot, runId), JSON.stringify({
+				version: 1, runFanoutBudget: createRunFanoutBudget(runId, 64), sourceRunId: runId, agent: "worker", sessionFile, cwd: root,
+				systemPromptMode: "replace", inheritGlobalContext: false, inheritProjectContext: false, inheritSkills: false, outputMode: "inline", maxSubagentDepth: 2, share: false,
+				managedWorktree: { provider: "native", cwd: path.join(root, "worktree") },
+			}));
+			const route = createNestedRun(runId, "complete", { sessionFile, asyncDir });
+
+			const result = await createExecutor(stateWithNestedRoute(route), [{ name: "worker", description: "Worker", prompt: "Do work" }])
+				.execute("resume", { action: "resume", id: runId, message: "continue", baseRef: "main" }, new AbortController().signal, undefined, ctx(root, parentSessionFile));
+
+			assert.equal(result.isError, true);
+			assert.match(text(result), /Cannot resume with baseRef/);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+			fs.rmSync(asyncDir, { recursive: true, force: true });
+		}
+	});
+
 	it("restores the original extension bindings for terminal nested revival", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-nested-binding-recovery-"));
 		try {
