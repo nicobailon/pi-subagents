@@ -31,15 +31,15 @@ const forkCtx = (name: string) => {
 };
 
 // A child launched from inside a nested run, with a saved session a later resume can reopen.
-const launchDescendant = (id: string, runtime: Record<string, unknown>) => {
+const launchDescendant = (id: string, runtime: Record<string, unknown>, cwd = tempDir) => {
 	const sessionFile = path.join(tempDir, "sessions", id, "session.jsonl");
 	fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
-	fs.writeFileSync(sessionFile, `${JSON.stringify({ type: "session", version: 1, id, cwd: fs.realpathSync(tempDir) })}\n`);
+	fs.writeFileSync(sessionFile, `${JSON.stringify({ type: "session", version: 1, id, cwd: fs.realpathSync(cwd) })}\n`);
 	return executeAsyncSingle(id, {
 		agent: "worker",
 		task: "Descendant work",
 		agentConfig: makeAgent("worker"),
-		ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "nested-resume-owner", childRuntime: runtime as unknown as ChildRuntimeConfig },
+		ctx: { pi: { events: { emit() {} } }, cwd, currentSessionId: "nested-resume-owner", childRuntime: runtime as unknown as ChildRuntimeConfig },
 		artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
 		shareEnabled: false,
 		sessionRoot: path.join(tempDir, "sessions"),
@@ -104,8 +104,9 @@ describe("nested routing through retained resume", { skip: !available ? "pi pack
 		const sourceId = launch.details.asyncId!;
 		const firstRuntime = await waitForMockPiRuntime(mockPi, 0);
 		const leafId = `nested-resume-leaf-${Date.now().toString(36)}`;
+		const leafCwd = fs.mkdtempSync(path.join(tempDir, "nested-leaf-cwd-"));
 		mockPi.onCall({ output: "leaf done" });
-		assert.equal(launchDescendant(leafId, firstRuntime).isError, undefined);
+		assert.equal(launchDescendant(leafId, firstRuntime, leafCwd).isError, undefined);
 		await waitForCompleteDescendant(firstRuntime.nestedRoute as NestedRoute, leafId);
 		assert.equal((await readAsyncPayload(sourceId)).success, true);
 
@@ -143,10 +144,25 @@ describe("nested routing through retained resume", { skip: !available ? "pi pack
 		assert.equal(status.isError, undefined, status.content[0]?.text);
 		assert.match(status.content[0]?.text ?? "", new RegExp(leafId));
 
-		mockPi.onCall({ output: "leaf continued" });
+		mockPi.onCall({ output: "leaf continued", writeFiles: [{ path: "continued.txt", content: "original leaf checkout" }] });
 		const leafResume = await coordinator.execute("leaf-resume", { action: "resume", id: leafId, message: "Continue the leaf", acceptance: false }, new AbortController().signal, undefined, ctx);
 		assert.equal(leafResume.isError, undefined, leafResume.content[0]?.text);
 		// The continued leaf is a child launched after the revival, so it lands on the revived run's route.
 		await waitForCompleteDescendant(revivedRuntime.nestedRoute as NestedRoute, leafResume.details.asyncId!);
+		const continuedOutput = path.join(leafCwd, "continued.txt");
+		assert.ok(fs.existsSync(continuedOutput), "the continued leaf must write relative output in its original checkout, not the nested registry");
+		assert.equal(fs.readFileSync(continuedOutput, "utf-8"), "original leaf checkout");
+
+		mockPi.onCall({ output: "leaf continued again", writeFiles: [{ path: "continued-again.txt", content: "same original leaf conversation" }] });
+		const continuedAgain = await coordinator.execute("leaf-continue-returned-id", { action: "resume", id: leafResume.details.asyncId!, message: "Continue the same leaf again", acceptance: false }, new AbortController().signal, undefined, ctx);
+		assert.equal(continuedAgain.isError, undefined, "the returned continuation ID must retain access to its source conversation across routes: " + continuedAgain.content[0]?.text);
+		const continuedState = await waitForCompleteDescendant(revivedRuntime.nestedRoute as NestedRoute, continuedAgain.details.asyncId!);
+		assert.equal(continuedState.sessionFile, fs.realpathSync(path.join(tempDir, "sessions", leafId, "session.jsonl")));
+		assert.equal(fs.readFileSync(path.join(leafCwd, "continued-again.txt"), "utf-8"), "same original leaf conversation");
+
+		fs.rmSync(leafCwd, { recursive: true });
+		const missingCwd = await coordinator.execute("leaf-missing-cwd", { action: "resume", id: leafId, message: "Continue without changing checkout", acceptance: false }, new AbortController().signal, undefined, ctx);
+		assert.equal(missingCwd.isError, true, "a missing original checkout must refuse instead of falling back to the nested registry");
+		assert.match(missingCwd.content[0]?.text ?? "", /required cwd does not exist/);
 	});
 });
