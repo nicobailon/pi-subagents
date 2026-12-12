@@ -86,8 +86,10 @@ describe("child runtime config", () => {
 		await structured.execute("call-1", { value: { done: true } });
 		assert.deepEqual(captured, [{ done: true }]);
 
-		const rewritten = await pi.handlers.get("before_agent_start")?.at(-1)?.({ systemPrompt: "base prompt" }) as { systemPrompt: string } | undefined;
-		assert.match(rewritten?.systemPrompt ?? "", /strict structured output contract/);
+		const sections: Record<string, string> = {};
+		const messages = [{ role: "system", content: "base prompt", sections }];
+		await pi.handlers.get("context_with_system")?.at(-1)?.({ messages });
+		assert.match(messages[0]!.sections.subagent_boundary ?? "", /strict structured output contract/);
 	});
 
 	it("evaluates the tool diagnostic against the available tools", () => {

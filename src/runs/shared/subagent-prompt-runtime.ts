@@ -278,17 +278,34 @@ function registerDeclaredToolCheck(pi: ExtensionAPI, config: ChildRuntimeConfig,
 	});
 }
 
-/** Installed after every other extension: a returned prompt freezes out sections added after it. */
+/** Installed last so the child boundary follows other extensions' instructions. */
 export function registerSubagentPromptBoundary(pi: ExtensionAPI, config: ChildRuntimeConfig): void {
 	if (config.requiredTools) registerDeclaredToolCheck(pi, config, config.requiredTools);
 	if (!rewritesChildPrompt(config)) return;
-	// A returned prompt replaces the whole system prompt of every request. A fork must send its
-	// parent's prompt unchanged to reuse its prompt cache, so its boundary goes in its task
-	// message instead (see projectForkRequest).
+	// A fork puts its boundary in the task message instead (see projectForkRequest).
 	if (config.forkCacheKey) return;
-	pi.on("before_agent_start", (event) => {
-		const finalized = appendChildBoundary(event.systemPrompt, { fanoutChild: config.fanoutChild, structuredOutput: Boolean(config.structuredOutput) });
-		return finalized === event.systemPrompt ? undefined : { systemPrompt: finalized };
+	const options = { fanoutChild: config.fanoutChild, structuredOutput: Boolean(config.structuredOutput) };
+	pi.on("before_agent_start", ({ systemPromptOptions }) => {
+		// Pi applies another extension's forced prompt after context_with_system.
+		const forced = systemPromptOptions.forceSystemPrompt;
+		if (forced === undefined) return;
+		const finalized = appendChildBoundary(forced, options);
+		return finalized === forced ? undefined : { systemPrompt: finalized };
+	});
+	// Forcing a prompt folds later tool declarations into the head. Append a request-only
+	// section instead: same bytes, no new entry for a nested fork to inherit.
+	pi.on("context_with_system", ({ messages }) => {
+		// A session_start notice can precede Pi's initial system message. Move only that
+		// message, never the later tool deltas, ahead of the notice.
+		const first = messages.findIndex((message) => message.role === "system");
+		if (first > 0) messages.unshift(...messages.splice(first, 1));
+		const head = messages[0];
+		const boundary = childBoundary(options);
+		if (head?.role === "system") {
+			messages[0] = { ...head, sections: { ...head.sections, subagent_boundary: boundary } };
+		} else {
+			messages.unshift({ role: "system", content: boundary, timestamp: 0 });
+		}
 	});
 }
 
