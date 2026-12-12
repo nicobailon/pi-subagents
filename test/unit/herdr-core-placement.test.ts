@@ -81,6 +81,17 @@ describe("Herdr Core local placement", { skip: process.platform === "win32" }, (
 		assert.deepEqual(calls[1], { method: "terminal.send", params: { terminal: "t2", text: "/pi-subagents-bridge request", force: true } });
 	});
 
+	it("passes the parent's explicit Pi agent directory alongside the bridge environment", async (t) => {
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = "/home/operator/.pi/custom-profile";
+		t.after(() => { if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previousAgentDir; });
+		const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+		const environment = { PI_SUBAGENTS_HERDR_BRIDGE: "1" };
+		await herdrCoreHost.launch(connection(calls), machine, "run", "/tmp/run", { kind: "pi", name: "pi-run", args: [], environment }, async () => {});
+		assert.deepEqual(calls[0]?.params.env, { PI_SUBAGENTS_HERDR_BRIDGE: "1", PI_CODING_AGENT_DIR: "/home/operator/.pi/custom-profile" });
+		assert.deepEqual(environment, { PI_SUBAGENTS_HERDR_BRIDGE: "1" });
+	});
+
 	it("hashes long run IDs so the Core bridge socket stays within the macOS path limit", async () => {
 		const owner = await HerdrCorePlacedRunOwner.create(machine, `run_${"x".repeat(61)}`);
 		try {
