@@ -560,6 +560,14 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					},
 				})) }]
 				: [];
+			// A background child without a `tools` allowlist gets Pi's built-in MCP the way the CLI does: Pi
+			// enables `builtin:mcp` from the user's `extensions` setting, uses each server's configured exposure,
+			// and drops it when an ambient MCP extension such as pi-mcp-adapter replaces it.
+			const createMcpExtension = (pi as { createMcpExtension?: () => ChildHookExtension["factory"] }).createMcpExtension;
+			const ambientMcp = typeof createMcpExtension === "function" && launch.tools === undefined && launch.ambientExtensions
+				&& !launch.runtime.capabilityCeiling?.denyExtensions
+				? [{ name: "mcp", builtin: true as const, replaceable: true, factory: createMcpExtension() }]
+				: [];
 			const requiredPaths = new Set((launch.requiredExtensions ?? []).map(({ path }) => path));
 			const requiredExtensionIdentity = createRequiredChildExtensionIdentity(requiredPaths);
 			const resolvedExtensionPaths = new Map<string, string>();
@@ -584,7 +592,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				extensionFactories: [...launch.hooks, ...(commands ? [{ name: "pi-subagents:commands", factory: (api: ExtensionAPI) => {
 					api.registerTool(commands.wrap(pi.createBashTool(launch.cwd, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }) as ToolDefinition));
 					api.registerTool(commands.tool());
-				} }] : []), ...codemode, ...(builtinMcp ? [builtinMcp] : [])],
+				} }] : []), ...codemode, ...ambientMcp, ...(builtinMcp ? [builtinMcp] : [])],
 				extensionsOverride: (result) => orderChildPromptHooks(prioritizeChildCommandRuntime(result)),
 				...(launch.systemPrompt !== undefined ? { systemPrompt: launch.systemPrompt } : {}),
 				// An empty list stops Pi from filling the slot with the operator's APPEND_SYSTEM.md (#2960).

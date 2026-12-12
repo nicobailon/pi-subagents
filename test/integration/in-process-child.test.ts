@@ -497,6 +497,34 @@ describe("default child session factory", () => {
 		await createDefaultChildSessionFactory({ loadPiCodingAgent: async () => stubPi() }).create({ ...stubLaunch, tools: ["read"] });
 	});
 
+	it("gives a background child without a tools allowlist Pi's built-in MCP as a built-in extension", async () => {
+		const loaded: Array<Array<{ name: string; builtin?: boolean; replaceable?: boolean }>> = [];
+		const paths: string[][] = [];
+		const pi = Object.assign(stubPi(), { createMcpExtension: () => () => {} });
+		pi.DefaultResourceLoader = class {
+			private options: ConstructorParameters<PiCodingAgentModule["DefaultResourceLoader"]>[0];
+			constructor(options: ConstructorParameters<PiCodingAgentModule["DefaultResourceLoader"]>[0]) { this.options = options; }
+			async reload() {
+				const factories = (this.options.extensionFactories ?? []).filter((entry) => typeof entry !== "function") as Array<{ name: string; builtin?: boolean; replaceable?: boolean }>;
+				loaded.push(factories.filter((entry) => entry.name === "mcp").map(({ name, builtin, replaceable }) => ({ name, builtin, replaceable })));
+				paths.push(this.options.additionalExtensionPaths ?? []);
+			}
+		} as unknown as PiCodingAgentModule["DefaultResourceLoader"];
+		const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => pi });
+		const background = { ...stubLaunch, ambientExtensions: true };
+		await factory.create(background);
+		await factory.create({ ...background, excludeTools: ["write"] });
+		await factory.create({ ...background, tools: ["read"] });
+		await factory.create(stubLaunch);
+		await factory.create({ ...background, runtime: { ...background.runtime, capabilityCeiling: { version: 1, denyExtensions: true, sources: ["test"] } } });
+		const mcp = [{ name: "mcp", builtin: true, replaceable: true }];
+		assert.deepEqual(loaded, [mcp, mcp, [], [], []]);
+		// Pi resolves `builtin:mcp` with the user's `extensions` setting, so the child does not force the path.
+		assert.deepEqual(paths, [[], [], [], [], []]);
+		// The supported older SDK has no MCP export. Do not require it for ordinary children.
+		await createDefaultChildSessionFactory({ loadPiCodingAgent: async () => stubPi() }).create(background);
+	});
+
 	it("runs the child prompt filter first and the child boundary last without reordering other extensions", async () => {
 		const orderedPaths: string[][] = [];
 		const pi = stubPi();
