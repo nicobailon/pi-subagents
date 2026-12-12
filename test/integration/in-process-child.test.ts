@@ -777,10 +777,15 @@ describe("default child session factory", () => {
 	});
 });
 
-/** MCP connects after session_start. Its tool_call hook waits for the connection, not a separate registration timer. */
-function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add", "srv/add"]], connect?: Promise<void>) {
-	type Tool = { name: string; label?: string; exposure: string; reachesTools?: () => string[] };
-	type Handler = (event: { toolName?: string }, ctx: { signal?: AbortSignal }) => unknown;
+/**
+ * MCP connects after session_start. Its tool_call hook waits for the connection, not a separate registration timer,
+ * and like Pi's only when the calling tool's `reachesTools` reaches the server. `codemodeReach` is what the host's
+ * codemode tool reports: Pi 1.0-1.9 named the members a script calls, Pi 1.10 returns none (scripts wait through
+ * pending namespaces instead).
+ */
+function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add", "srv/add"]], connect?: Promise<void>, codemodeReach: (input?: unknown) => "all" | string[] = (input) => [...String((input as { code?: unknown } | undefined)?.code ?? "").matchAll(/tools\.(\w+)/g)].map(([, name]) => name!)) {
+	type Tool = { name: string; label?: string; exposure: string; reachesTools?: (input?: unknown) => "all" | readonly string[] };
+	type Handler = (event: { toolName?: string; input?: unknown }, ctx: { signal?: AbortSignal }) => unknown;
 	const registry = new Map<string, string>();
 	const definitions = new Map<string, Tool>();
 	const handlers = new Map<string, Handler[]>();
@@ -790,7 +795,7 @@ function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add",
 	const getAllTools = () => [...definitions.values()].filter(({ name }) => allowlist.includes(name));
 	const pi = stubPi({ bindExtensions: async () => { for (const handler of handlers.get("session_start") ?? []) await handler({}, {}); }, extensionRunner: { hasHandlers: () => true, emit: async () => { lifecycle.push("session_shutdown"); } }, dispose: () => { lifecycle.push("dispose"); }, getAllTools, getActiveToolNames: () => getAllTools().filter(({ exposure }) => exposure === "direct").map(({ name }) => name) });
 	Object.assign(pi, {
-		createCodemodeExtension: () => (api: { registerTool(tool: Tool): void }) => api.registerTool({ name: "codemode", exposure: "codemode", reachesTools: () => ["mcp__srv"] }),
+		createCodemodeExtension: () => (api: { registerTool(tool: Tool): void }) => api.registerTool({ name: "codemode", exposure: "codemode", reachesTools: codemodeReach }),
 		createMcpExtension: () => (api: { registerTool(tool: Tool): void; on(type: string, handler: Handler): void; getAllTools(): Tool[] }) => {
 			let ready: Promise<void>;
 			api.on("session_start", () => {
@@ -800,7 +805,12 @@ function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add",
 				})();
 			});
 			api.on("tool_call", async (event, ctx) => {
-				assert.ok(api.getAllTools().find(({ name }) => name === event.toolName)?.reachesTools, "MCP must see the host-owned readiness metadata despite the child allowlist");
+				const reaches = api.getAllTools().find(({ name }) => name === event.toolName)?.reachesTools;
+				assert.ok(reaches, "MCP must see the host-owned readiness metadata despite the child allowlist");
+				const reach = reaches(event.input);
+				const comparable = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+				const namespace = comparable(tools[0]![0]!.split("__").slice(0, 2).join("__"));
+				if (reach !== "all" && !reach.some((word) => comparable(word).includes(namespace))) return;
 				if (ctx.signal?.aborted) return;
 				let onAbort: () => void;
 				try {
@@ -841,6 +851,15 @@ describe("selected built-in MCP tools in a child session", () => {
 		assert.equal(mcp.definitions.get("codemode")?.exposure, "hidden", "the readiness metadata must not grant codemode");
 	});
 
+	it("waits for the selected servers on hosts whose codemode reaches no tools ahead (Pi 1.10)", async () => {
+		let connected!: () => void;
+		const mcp = builtinMcpPi(undefined, new Promise<void>((resolve) => { connected = resolve; }), () => []);
+		const created = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => mcp.pi }).create(mcpLaunch);
+		setTimeout(() => connected(), 30);
+		await created;
+		assert.deepEqual([...mcp.registry], [["mcp__srv__echo", "direct"], ["mcp__srv__add", "hidden"]]);
+	});
+
 	it("grants a server's tools for its configured name and for its `-`→`_` form", async () => {
 		const name = "mcp__codebase_memory__list_projects";
 		for (const selector of ["codebase-memory", "codebase_memory", "codebase_memory/list_projects"]) {
@@ -869,18 +888,18 @@ describe("selected built-in MCP tools in a child session", () => {
 		const mcp = builtinMcpPi(undefined, new Promise<void>((resolve) => { connected = resolve; }));
 		let waitEnded = false;
 		const waiting = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => mcp.pi })
-			.create({ ...mcpLaunch, builtinMcpTools: [{ name: "mcp__gone__x", selector: "gone" }] }).finally(() => { waitEnded = true; });
+			.create({ ...mcpLaunch, builtinMcpTools: [{ name: "mcp__srv__gone", selector: "srv/gone" }] }).finally(() => { waitEnded = true; });
 		while (mcp.loaded.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
 		await createDefaultChildSessionFactory({ loadPiCodingAgent: async () => stubPi() }).create(stubLaunch);
 		assert.equal(waitEnded, false);
 		connected();
-		await assert.rejects(waiting, /mcp__gone__x/);
+		await assert.rejects(waiting, /mcp__srv__gone/);
 	});
 
 	it("shuts down a child still waiting for MCP tools when the factory is disposed", async () => {
 		const mcp = builtinMcpPi(undefined, new Promise<void>(() => {}));
 		const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => mcp.pi });
-		const creating = factory.create({ ...mcpLaunch, builtinMcpTools: [{ name: "mcp__gone__x", selector: "gone" }] });
+		const creating = factory.create({ ...mcpLaunch, builtinMcpTools: [{ name: "mcp__srv__gone", selector: "srv/gone" }] });
 		while (mcp.loaded.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		await factory.dispose();
