@@ -1221,15 +1221,18 @@ describe("subagent prompt runtime", () => {
 	});
 
 	it("appends the child boundary once to the complete prompt, after another extension's own prompt", () => {
-		const handlers: Array<(event: { systemPrompt: string }) => { systemPrompt: string } | undefined> = [];
-		const api = { on: (_event: string, handler: (typeof handlers)[number]) => handlers.push(handler) } as never;
+		const handlers: Array<(event: { systemPromptOptions: { forceSystemPrompt: string } }) => { systemPrompt: string } | undefined> = [];
+		const api = { on: (name: string, handler: (typeof handlers)[number]) => {
+			if (name === "before_agent_start") handlers.push(handler);
+		} } as never;
 		registerSubagentPromptBoundary(api, childConfig({ fanoutChild: true, inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: true }));
 		registerSubagentPromptBoundary(api, childConfig());
 
 		assert.equal(handlers.length, 1, "inert without inheritance settings or fanout");
-		const finalized = handlers[0]!({ systemPrompt: `Own prompt.\n\n${CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS}` });
+		const finalize = (forceSystemPrompt: string) => handlers[0]!({ systemPromptOptions: { forceSystemPrompt } });
+		const finalized = finalize(`Own prompt.\n\n${CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS}`);
 		assert.equal(finalized?.systemPrompt, `Own prompt.\n\n${CHILD_FANOUT_BOUNDARY_INSTRUCTIONS}`);
-		assert.equal(handlers[0]!({ systemPrompt: finalized!.systemPrompt }), undefined);
+		assert.equal(finalize(finalized!.systemPrompt), undefined);
 	});
 
 	it("strips parent-only messages and keeps the child's own subagent history without moving Pi's system messages", async () => {
