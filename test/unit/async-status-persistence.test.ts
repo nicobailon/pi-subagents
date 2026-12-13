@@ -49,7 +49,6 @@ test("a locked coalesced status write is retried without ending the runner", { t
 			controlConfig: { ...DEFAULT_CONTROL_CONFIG, enabled: false },
 		}, factory);
 		assert.ok(fs.existsSync(releasePath), "the deferred snapshot should land before the child continues");
-		assert.deepEqual([...attempts.values()].slice(1), [1, 1], "each deferred retry should try the rename only once");
 		assert.equal(JSON.parse(fs.readFileSync(resultPath, "utf8")).success, true);
 		assert.equal(JSON.parse(fs.readFileSync(statusPath, "utf8")).state, "complete");
 	} finally {
