@@ -31,6 +31,7 @@ import { reconcileAttemptUsage } from "../shared/usage-reconciliation.ts";
 import { isOrdinaryToolForMidToolExit } from "../shared/process-signal.ts";
 import { STRUCTURED_OUTPUT_FOLLOW_UP } from "../shared/structured-output.ts";
 import { formatSteerMessage } from "../shared/subagent-prompt-runtime.ts";
+import { unavailableToolError, unavailableToolName } from "../shared/unavailable-tool.ts";
 import type { SteerDeliveryStatus, SteerRequest } from "./control-channel.ts";
 import { takeMatchingAcceptedSteer, unconsumedSteerReason } from "./steering.ts";
 
@@ -532,6 +533,12 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 				if (input.childWatchdog) {
 					const next = applyChildWatchdogMessage(childWatchdogState, event.message);
 					if (next) childWatchdogState = next;
+				}
+				const unavailableTool = unavailableToolName(event.message);
+				if (unavailableTool) {
+					error = unavailableToolError(unavailableTool);
+					abortChild();
+					return;
 				}
 				if (event.message.role !== "assistant") return;
 				const hasToolCall = assistantStartsToolCall(event.message);
