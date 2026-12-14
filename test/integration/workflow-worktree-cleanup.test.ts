@@ -56,6 +56,8 @@ describe("reviewed workflow worktree cleanup", { skip: !available || !createSuba
 		const workflowStatusPath = path.join(path.dirname(path.dirname(manifestPath)), workflowId, "status.json");
 		fs.writeFileSync(workflowStatusPath, JSON.stringify({ ...workflow, state: "stopped" }));
 		assert.equal(entry().entries.find((item) => item.branch === task.branch)?.decision, "keep");
+		fs.writeFileSync(workflowStatusPath, JSON.stringify({ ...workflow, state: "failed", workflow: { ...workflow.workflow, stopCause: "owner-exited" } }));
+		assert.equal(entry().entries.find((item) => item.branch === task.branch)?.decision, "keep");
 		fs.writeFileSync(workflowStatusPath, JSON.stringify(workflow));
 
 		const lease = acquireSessionLease({ sessionFile: sessionPath, runId: "active-revival", sourceRunId: childId });

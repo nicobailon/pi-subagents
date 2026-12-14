@@ -9,6 +9,7 @@ import { PROJECT_SUBAGENTS_RELATIVE_DIR } from "../../shared/artifacts.ts";
 import { DEFAULT_STALE_TERMINAL_ACTIVE_MARKER_MS, activeRunMarkerAgeMs } from "../background/active-run-index.ts";
 import { RESUMABLE_RETENTION_DAYS } from "../background/async-retention.ts";
 import { isRunId } from "../../workflows/workflow-revival.ts";
+import { isReusableWorkflowStopCause } from "../../workflows/workflow-stop-cause.ts";
 import type {
 	AsyncStatus,
 	ParallelHandoffChild,
@@ -604,9 +605,9 @@ function isPatchCaptured(record: ManifestMetadataRecord, worktreePath: string, b
 	return { path: patchPath };
 }
 
-// Interrupted workflows may replay earlier children when they resume.
+// Interrupted workflows, including crashed ones marked failed, may replay earlier children when they resume.
 function settledWorkflowRun(status: AsyncStatus): boolean {
-	return status.state === "complete" || status.state === "failed";
+	return (status.state === "complete" || status.state === "failed") && !isReusableWorkflowStopCause(status.workflow?.stopCause);
 }
 
 function expiredWorkflowSession(record: ManifestMetadataRecord, now: number): WorktreeCleanupPlanPreconditions["expiredSession"] {
