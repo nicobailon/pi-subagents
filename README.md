@@ -6,8 +6,6 @@
 
 `pi-subagents` lets Pi delegate work to focused child agents. Use it for code review, scouting, implementation, parallel audits, saved workflows, background jobs, and anything else that benefits from a second or third set of model eyes.
 
-<https://github.com/user-attachments/assets/702554ec-faaf-4635-80aa-fb5d6e292fd1>
-
 ## What's new in 0.91
 
 https://github.com/user-attachments/assets/74410ddc-5e59-4dcd-94c8-c4d50519c2f3
