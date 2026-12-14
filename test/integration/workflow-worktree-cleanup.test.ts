@@ -9,7 +9,8 @@ import { makeAgent, makeMinimalCtx } from "../support/helpers.ts";
 import { type AsyncStatus } from "../../src/shared/types.ts";
 import { createWorktreeCleanupPlan } from "../../src/runs/shared/worktree-cleanup-plan.ts";
 import { applyReviewedCleanupPlan } from "../../src/runs/shared/worktree-cleanup-apply.ts";
-import { readParallelHandoffManifest } from "../../src/runs/shared/parallel-handoff.ts";
+import { protectRetainedWorktreeForResume, readParallelHandoffManifest } from "../../src/runs/shared/parallel-handoff.ts";
+import { acquireSessionLease } from "../../src/runs/shared/session-lease.ts";
 
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", args, { cwd, encoding: "utf-8", timeout: 10_000, windowsHide: true }).trim();
@@ -29,8 +30,9 @@ describe("reviewed workflow worktree cleanup", { skip: !available || !createSuba
 			"reviewed-cleanup", { workflowScript: 'const child = await runs.run("child", { agent: "echo", task: "Reply without editing", async: true, worktree: true }); await child.wait?.(); return child.runId;' },
 			new AbortController().signal, undefined, makeMinimalCtx(tempDir),
 		);
-		assert.ok(started.details.asyncId);
-		const workflow = await waitForAsyncState(started.details.asyncId, (s) => s.state === "complete", 60_000) as AsyncStatus;
+		const workflowId = started.details?.asyncId;
+		assert.ok(workflowId);
+		const workflow = await waitForAsyncState(workflowId, (s) => s.state === "complete", 60_000) as AsyncStatus;
 		const childId = workflow.steps?.find((step) => step.runId)?.runId;
 		assert.ok(childId);
 		const child = await waitForAsyncState(childId, (s) => s.state === "complete" && !!(s as AsyncStatus).parallelHandoff, 60_000) as AsyncStatus;
@@ -51,7 +53,29 @@ describe("reviewed workflow worktree cleanup", { skip: !available || !createSuba
 		fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, updatedAt: old }));
 		const plan = entry();
 		assert.equal(plan.entries.find((item) => item.branch === task.branch)?.decision, "remove");
-		const applied = await applyReviewedCleanupPlan({ repo: tempDir, planId: plan.planId, authorized: true });
+		const workflowStatusPath = path.join(path.dirname(path.dirname(manifestPath)), workflowId, "status.json");
+		fs.writeFileSync(workflowStatusPath, JSON.stringify({ ...workflow, state: "stopped" }));
+		assert.equal(entry().entries.find((item) => item.branch === task.branch)?.decision, "keep");
+		fs.writeFileSync(workflowStatusPath, JSON.stringify(workflow));
+
+		const lease = acquireSessionLease({ sessionFile: sessionPath, runId: "active-revival", sourceRunId: childId });
+		try {
+			assert.equal(entry().entries.find((item) => item.branch === task.branch)?.decision, "keep");
+			const blocked = await applyReviewedCleanupPlan({ repo: tempDir, planId: plan.planId, authorized: true });
+			assert.equal(blocked.receipt.entries.find((item) => item.branch === task.branch)?.state, "kept");
+			assert.equal(fs.existsSync(task.path), true);
+		} finally {
+			lease.release();
+		}
+		const beforeAdmission = entry();
+		await protectRetainedWorktreeForResume(manifestPath, childId, 0);
+		const blocked = await applyReviewedCleanupPlan({ repo: tempDir, planId: beforeAdmission.planId, authorized: true });
+		assert.equal(blocked.receipt.entries.find((item) => item.branch === task.branch)?.state, "kept");
+		assert.equal(fs.existsSync(task.path), true);
+
+		fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, updatedAt: old }));
+		const reviewed = entry();
+		const applied = await applyReviewedCleanupPlan({ repo: tempDir, planId: reviewed.planId, authorized: true });
 		assert.equal(applied.receipt.entries.find((item) => item.branch === task.branch)?.state, "removed");
 		assert.equal(fs.existsSync(task.path), false);
 		assert.ok(git(tempDir, "rev-parse", "--verify", `refs/heads/${task.branch}`));
