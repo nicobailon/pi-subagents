@@ -132,7 +132,7 @@ import {
 	WORKTREE_AGENT_CWD_PLACEHOLDER,
 	type WorktreeSetup,
 } from "../shared/worktree.ts";
-import { findModelInfo, qualifyModelWithProvider, resolveEffectiveThinking } from "../../shared/model-info.ts";
+import { findModelInfo, qualifyModelWithProvider, resolveEffectiveThinking, THINKING_LEVELS } from "../../shared/model-info.ts";
 import { assertThinkingWithinCeiling } from "../../shared/thinking-ceiling.ts";
 import { resolveLaunchBinding } from "../../shared/launch-contract.ts";
 import { writeInitialProgressFile } from "../../shared/settings.ts";
@@ -3049,6 +3049,7 @@ export async function runSubagent(
 		if (!step) return;
 		setOptionalProperty(step, "model", model);
 		setOptionalProperty(step, "launchModel", undefined);
+		setOptionalProperty(step, "launchThinking", undefined);
 		setOptionalProperty(step, "thinking", thinking);
 		setOptionalProperty(step, "contextLimit", contextLimit);
 		statusPayload.lastUpdate = now;
@@ -3083,7 +3084,7 @@ export async function runSubagent(
 		// Keep the model the child was observed running on; a host extension can switch it
 		// after launch, and singleResult.model only names the launch candidate.
 		setOptionalProperty(step, "model", step.model ?? singleResult.model);
-		setOptionalProperty(step, "thinking", resolveEffectiveThinking(singleResult.model, step.thinking));
+		if (step.launchThinking === undefined) setOptionalProperty(step, "thinking", resolveEffectiveThinking(singleResult.model, step.thinking));
 		setOptionalProperty(step, "requestedModel", singleResult.requestedModel);
 		setOptionalProperty(step, "contextOverflow", singleResult.contextOverflow);
 		setOptionalProperty(step, "totalCost", singleResult.totalCost);
@@ -3286,7 +3287,14 @@ export async function runSubagent(
 					step.model = observedModel;
 				}
 			}
-			const { provider, model } = event.message;
+			const { provider, model, thinkingLevel } = event.message;
+			const thinking = THINKING_LEVELS.find((level) => level === thinkingLevel);
+			if (thinking && thinking !== step.thinking) {
+				if (step.launchThinking === undefined) step.launchThinking = step.thinking ?? null;
+				step.thinking = thinking;
+			} else if (!thinking && step.launchThinking !== undefined) {
+				setOptionalProperty(step, "thinking", step.launchThinking ?? undefined);
+			}
 			if (typeof provider === "string" && provider && typeof model === "string" && model) step.resolvedModel = { provider, model };
 			const usage = event.message.usage;
 			if (config.usageBudget) {
