@@ -29,6 +29,7 @@ import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts
 import { createAsyncJobTracker } from "../runs/background/async-job-tracker.ts";
 import { getActiveAsyncCapacitySnapshot, resolveAbandonedSlotReleaseAfterMs, resolveMaxActiveAsyncRunsPerSession } from "../runs/background/active-async-capacity.ts";
 import { ASYNC_RETENTION_DELAY_MS } from "../runs/background/async-retention-constants.ts";
+import { cleanupResultIndexes, missionObserverResultCandidateFiles, resultFilePath } from "../runs/background/result-files.ts";
 import { createResultWatcher } from "../runs/background/result-watcher.ts";
 import { createResultDeliveryOwnership } from "../runs/background/result-delivery-ownership.ts";
 import { registerSlashCommands } from "../slash/slash-commands.ts";
@@ -445,15 +446,13 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			return { error };
 		});
 	};
-	let resultFilesModule: typeof import("../runs/background/result-files.ts") | undefined;
-	const getResultFiles = async () => resultFilesModule ??= await import("../runs/background/result-files.ts");
 	const activeAsyncJobCount = () => [...state.asyncJobs.values()].filter((job) => job.status === "queued" || job.status === "running").length;
 	const hasResultDeliveryDemand = () => {
 		if (owedResultRunIds.size > 0) return true;
 		if (activeAsyncJobCount() > 0) return true;
 		if (state.foregroundControls.size > 0) return true;
 		if (scheduledRunManager?.observedCompletionRunIds().size) return true;
-		return (resultFilesModule?.missionObserverResultCandidateFiles(DIRS.results).length ?? 0) > 0;
+		return missionObserverResultCandidateFiles(DIRS.results).length > 0;
 	};
 	const discoverAgentsForRuntime = (cwd: string, scope: AgentScope, preferredModelProvider?: string, options: { projectTrusted?: boolean } = {}) => {
 		if (listRuntimeAgentConfigs(pi).length === 0) return discoverAgents(cwd, scope, preferredModelProvider, { globalNpmRoot: globalRoot, projectTrusted: options.projectTrusted });
@@ -528,9 +527,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	let asyncRetentionTimer: ReturnType<typeof setTimeout> | undefined;
 	const startSessionMaintenance = (waitManager: WaitSubscriptionManager) => {
 		if (!resultIndexCleanupTimer) {
-			resultIndexCleanupTimer = setTimeout(async () => {
+			resultIndexCleanupTimer = setTimeout(() => {
 				try {
-					const { cleanupResultIndexes } = await getResultFiles();
 					cleanupResultIndexes(DIRS.results);
 				} catch (error) {
 					console.error("Failed to clean stale subagent result indexes:", error);
@@ -932,11 +930,13 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		// Detached-workflow reconciliation publishes the result, then ends the job
 		// with this event; the next status refresh sees it already terminal.
 		const job = state.asyncJobs.get((payload as { id?: string } | null)?.id ?? "");
-		const resultPath = job ? resultFilesModule?.resultFilePath(DIRS.results, job.asyncId) : undefined;
+		const resultPath = job ? resultFilePath(DIRS.results, job.asyncId) : undefined;
 		if (job && job.status !== "queued" && job.status !== "running" && resultPath && fs.existsSync(resultPath)) holdOwedResult(job);
 		refreshResultDelivery();
 		refreshActiveAsyncCapacity();
-		void ensureScheduledRunManager().then((manager) => manager.handleAsyncCompletion(payload));
+		void ensureScheduledRunManager()
+			.then((manager) => manager.handleAsyncCompletion(payload))
+			.catch((error) => console.error("Failed to reconcile scheduled-run async completion:", error));
 		fleetStatus?.refresh();
 	};
 	const eventUnsubscribes = [
@@ -1292,7 +1292,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		completionNotifier.bindSession(ctx.sessionManager);
 		installRuntime(ctx);
 		const waitManager = await getWaitSubscriptionManager();
-		await Promise.all([ensureBridges(), createFleetStatus(), getResultFiles()]);
+		await Promise.all([ensureBridges(), createFleetStatus()]);
 		startSessionMaintenance(waitManager);
 		scheduleModulePreload();
 		const recovering = event.reason === "startup" || event.reason === "reload" || event.reason === "resume";
