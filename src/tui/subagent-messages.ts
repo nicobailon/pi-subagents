@@ -5,9 +5,8 @@ import { SUBAGENT_STEERING_MESSAGE_TYPE } from "../extension/steering-notices.ts
 import { parseSupervisorReplyData, parseSupervisorRequestDetails, SUPERVISOR_REPLY_ENTRY_TYPE, SUPERVISOR_REQUEST_MESSAGE_TYPE } from "../intercom/supervisor-ui.ts";
 import { parseSubagentNotifyContent } from "../runs/background/notify.ts";
 import { safeTerminalText } from "../shared/display-text.ts";
-import { formatWatchdogWarningRenderText, stateLabels } from "../watchdog/render.ts";
 import { SUBAGENT_WATCHDOG_WARNING_TYPE, WATCHDOG_WARNING_IMPORTANCES, WATCHDOG_WARNING_SEVERITIES, type WatchdogWarning } from "../watchdog/types.ts";
-import { normalizeWatchdogWarningDetails } from "../watchdog/warning-format.ts";
+import { formatWatchdogWarningRenderText, normalizeWatchdogWarningDetails, stateLabels } from "../watchdog/warning-format.ts";
 
 interface SubagentMessage {
 	customType: string;

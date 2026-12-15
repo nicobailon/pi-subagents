@@ -7,7 +7,6 @@ import { AgentSession, type ExtensionAPI, type ExtensionContext } from "@earendi
 import { Box, Container, Spacer, Text, type Component } from "@earendil-works/pi-tui";
 import { clearAgentDiscoveryCache, discoverAgentSnapshot, discoverAgents, discoverAgentsAll, resolveAgentName, type AgentConfig, type AgentScope } from "../agents/agents.ts";
 import { resolveExecutionAgentScope } from "../agents/agent-scope.ts";
-import { resolveGlobalNpmRoot } from "../agents/global-npm-root.ts";
 import { clearRuntimeAgentsForPi, listRuntimeAgentConfigs, mergeRuntimeAgents } from "../agents/runtime-agent-registry.ts";
 import { registerRuntimeAgentEventListener } from "../agents/runtime-agent-events.ts";
 import { ensureAccessibleDir } from "../shared/accessible-dir.ts";
@@ -23,41 +22,29 @@ import { currentCompletionOwnerId } from "../shared/completion-owner.ts";
 import { cleanupOldChainDirs } from "../shared/settings.ts";
 import { clearLegacyResultAnimationTimer, renderSubagentResult, renderSubagentSummary, setInlineWorkflowCoverage, subagentToolCallFields, withLaunchFacts } from "../tui/render.ts";
 import { getInspectorPlugins, registerInspectorEventListener } from "../inspectors/plugins.ts";
-import { SubagentFleetStatus, resolveFleetViewPlacement } from "../tui/fleet-status.ts";
+import type { SubagentFleetStatus } from "../tui/fleet-status.ts";
 import { readMainThinkingLevel, setMainThinkingLevelSource } from "../tui/running-tone.ts";
 import { resolveDisabledFeatureSurface } from "../shared/disabled-features.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import { createAsyncJobTracker } from "../runs/background/async-job-tracker.ts";
 import { getActiveAsyncCapacitySnapshot, resolveAbandonedSlotReleaseAfterMs, resolveMaxActiveAsyncRunsPerSession } from "../runs/background/active-async-capacity.ts";
-import { cleanupResultIndexes, missionObserverResultCandidateFiles, resultFilePath } from "../runs/background/result-files.ts";
-import { ASYNC_RETENTION_DELAY_MS, cleanupAsyncRetention } from "../runs/background/async-retention.ts";
+import { ASYNC_RETENTION_DELAY_MS } from "../runs/background/async-retention-constants.ts";
 import { createResultWatcher } from "../runs/background/result-watcher.ts";
 import { createResultDeliveryOwnership } from "../runs/background/result-delivery-ownership.ts";
-import { createScheduledRunManager } from "../runs/background/scheduled-runs.ts";
 import { registerSlashCommands } from "../slash/slash-commands.ts";
-import { ADMIN_MESSAGE_TYPE } from "../slash/subagents-admin.ts";
-import { registerPromptTemplateDelegationBridge } from "../slash/prompt-template-bridge.ts";
 import { registerMainWatchdog } from "../watchdog/register-main.ts";
-import { registerSlashSubagentBridge } from "../slash/slash-bridge.ts";
 import { createNativeSupervisorChannel, topLevelSupervisorTool } from "../intercom/native-supervisor-channel.ts";
 import { renderSubagentEntry, renderSubagentMessage, SUBAGENT_ENTRY_TYPES, SUBAGENT_MESSAGE_TYPES } from "../tui/subagent-messages.ts";
 import { registerHerdrStatusBridge, type HerdrStatusRun } from "../integrations/herdr-status.ts";
 import { registerProgramStatusReporter } from "../integrations/program-status.ts";
 import { hasLiveSubagentWork, registerPiWebSessionLiveness } from "../integrations/pi-web-session-liveness.ts";
-import { createRetainedNestedRouteTracker } from "../runs/background/retained-nested-route-tracker.ts";
-import { listHerdrProjectPaneRoots, restoreHerdrProjectPaneSnapshots } from "../inspectors/herdr/project-panes.ts";
-import { registerSubagentRpcBridge } from "./rpc.ts";
 import { clearSlashSnapshots, getSlashRenderableSnapshot, resolveSlashMessageDetails, restoreSlashFinalSnapshots, type SlashMessageDetails } from "../slash/slash-live-state.ts";
-import { createWaitExecute } from "../runs/background/wait-tool.ts";
 import { registerPinnedTool, setDeclarationPinning } from "./declaration-pinning.ts";
-import { buildActiveRunsSection } from "./active-runs-prompt.ts";
-import { createWaitSubscriptionManager } from "../runs/background/wait-subscriptions.ts";
-import { drainOutstandingWork } from "../runs/background/auto-drain.ts";
+import type { WaitSubscriptionManager } from "../runs/background/wait-subscriptions.ts";
 import registerSubagentNotify from "../runs/background/notify.ts";
 import { createParentWake } from "../shared/parent-wake.ts";
 import { handleSubagentSteeringNotice, type SubagentSteeringMessageDetails } from "./steering-notices.ts";
 import { SUBAGENT_CHILD_ENV, SUBAGENT_PARENT_SESSION_ENV } from "../runs/shared/child-runtime-config.ts";
-import { disposeChildSessionsForParent } from "../runs/shared/child-session.ts";
 import { resolveCurrentSubagentCapabilityCeiling } from "../runs/shared/capability-ceiling.ts";
 import { loadConfig, resolveAsyncByDefault, resolveConfigDefaultTimeoutMs, resolveScheduledStoreRoot } from "./config.ts";
 import { formatWorkflowPreflightSummary, normalizeWorkflowPreflight } from "../workflows/workflow-preflight.ts";
@@ -66,11 +53,6 @@ import { autoResumeFailureText, cancelPendingWorkflowAutoResumes, finishWorkflow
 import { recordWorkflowResumeRefusal, releaseWorkflowResumeClaim, resumedRunStarted } from "../workflows/workflow-resume-claim.ts";
 import { workflowResumeRefusal } from "../workflows/workflow-resume.ts";
 import { flattenSubagentToolOptions } from "./subagent-options.ts";
-import { collectGoalContinuationNotices } from "../missions/goal-driver.ts";
-import { restoreForegroundRunHistory } from "../runs/foreground/foreground-history.ts";
-import { createInterruptedElsewhereCollector } from "../runs/background/interrupted-elsewhere.ts";
-import { resolveMissionStoreLocation } from "../missions/store.ts";
-import { listRetainedChildren } from "../runs/background/retained-children.ts";
 import {
 	type Details,
 	type MainWindowRendererConfig,
@@ -78,12 +60,17 @@ import {
 	type SubagentState,
 	DIRS,
 	DEFAULT_ARTIFACT_CONFIG,
+	ADMIN_MESSAGE_TYPE,
 	SLASH_RESULT_TYPE,
 	SLASH_TEXT_RESULT_TYPE,
 	SUBAGENT_ASYNC_COMPLETE_EVENT,
 	SUBAGENT_ASYNC_STARTED_EVENT,
 	SUBAGENT_PROCESS_TERMINAL_EVENT,
+	INTERCOM_DETACH_REQUEST_EVENT,
 	SUBAGENT_CONTROL_EVENT,
+	SUBAGENT_CONTROL_INTERCOM_EVENT,
+	SUBAGENT_FOREGROUND_COMPLETE_EVENT,
+	SUBAGENT_RESULT_INTERCOM_EVENT,
 	SUBAGENT_STEERING_NOTICE_EVENT,
 	WIDGET_KEY,
 	resolveMaxSubagentSpawnsPerSession,
@@ -92,7 +79,6 @@ import {
 	handleSubagentControlNotice,
 	type SubagentControlMessageDetails,
 } from "./control-notices.ts";
-import { showUpgradeNotice } from "./upgrade-notice.ts";
 import { registerSubagentLaunchTool } from "./subagent-launch-tool.ts";
 import { registerRareTools } from "./rare-tools.ts";
 import { registerFronts, type FrontDeps } from "./typed-tools.ts";
@@ -289,7 +275,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	const slashCommandsEnabled = config.enableSlashCommands !== false;
 	// The detach shortcut is registered with the slash commands; a card must not advertise it when it is not.
 	const foregroundDetachShortcut = slashCommandsEnabled ? config.foregroundDetachShortcut : undefined;
-	const fleetViewPlacement = resolveFleetViewPlacement(config.fleetViewPlacement);
+	const fleetViewPlacement = config.fleetViewPlacement === "aboveEditor" ? "aboveEditor" : "belowEditor";
 	const asyncWidgetEnabled = config.asyncWidget !== false;
 	const asyncWidgetCollapsed = config.asyncWidgetCollapsed === true;
 	const asyncWidgetLayout = config.asyncWidgetLayout ?? "adaptive";
@@ -351,7 +337,25 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		getCurrentOwnerStates: () => executor?.getCurrentSupervisorOwnerStates() ?? [],
 		parentWake,
 	});
-	const waitSubscriptionManager = createWaitSubscriptionManager(wakingPi, state);
+	let waitSubscriptionManager: WaitSubscriptionManager | undefined;
+	const getWaitSubscriptionManager = async (): Promise<WaitSubscriptionManager> => {
+		if (!waitSubscriptionManager) {
+			const { createWaitSubscriptionManager } = await import("../runs/background/wait-subscriptions.ts");
+			waitSubscriptionManager = createWaitSubscriptionManager(wakingPi, state, { subscribeEvents: false });
+		}
+		return waitSubscriptionManager;
+	};
+	const waitWakeUnsubscribes = [
+		INTERCOM_DETACH_REQUEST_EVENT,
+		SUBAGENT_ASYNC_COMPLETE_EVENT,
+		SUBAGENT_FOREGROUND_COMPLETE_EVENT,
+		SUBAGENT_CONTROL_EVENT,
+		SUBAGENT_CONTROL_INTERCOM_EVENT,
+		SUBAGENT_RESULT_INTERCOM_EVENT,
+	].map((channel) => pi.events.on(channel, () => {
+		if (waitSubscriptionManager) waitSubscriptionManager.reconcile();
+		else void getWaitSubscriptionManager().then((manager) => manager.reconcile());
+	}));
 	const mainWatchdog = registerMainWatchdog(pi, { slashCommand: slashCommandsEnabled });
 	const resultDeliveryOwnership = createResultDeliveryOwnership(state);
 	const completionNotifier = registerSubagentNotify(wakingPi, state, {
@@ -367,9 +371,12 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		if (!job.parentWorkflowRunId && !deliveredRunIds.has(job.asyncId) && job.sessionId
 			&& resultDeliveryOwnership.owns(job.sessionId, job.completionOwnerId)) owedResultRunIds.add(job.asyncId);
 	};
-	let retainedNestedRouteTracker: ReturnType<typeof createRetainedNestedRouteTracker> | undefined;
-	const fleetStatus = fleetViewEnabled
-		? new SubagentFleetStatus(state, async (itemKey) => {
+	let retainedNestedRouteTracker: { track: (rootRunId: string) => void; clear: () => void } | undefined;
+	let fleetStatus: SubagentFleetStatus | undefined;
+	const createFleetStatus = async () => {
+		if (fleetStatus || !fleetViewEnabled) return;
+		const { SubagentFleetStatus: FleetStatus } = await import("../tui/fleet-status.ts");
+		fleetStatus = new FleetStatus(state, async (itemKey) => {
 			const ctx = withLastUiContext((current) => current);
 			if (!ctx) return;
 			try {
@@ -382,21 +389,28 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 				}
 				throw error;
 			}
-		}, { placement: fleetViewPlacement, onWorkflowCoverageChange: setInlineWorkflowCoverage })
-		: undefined;
+		}, { placement: fleetViewPlacement, onWorkflowCoverageChange: setInlineWorkflowCoverage });
+	};
 	let goalTurnId = 0;
 	let releaseHostSessionLiveness = () => {};
 	const scheduledStoreRoot = config.scheduledRuns?.storeRoot === undefined ? undefined : resolveScheduledStoreRoot(config.scheduledRuns.storeRoot);
-	const scheduledRunManager = createScheduledRunManager({
-		config,
-		storeRoot: scheduledStoreRoot,
-		launch: async (params, ctx, signal) => {
-			await waitForAgentDiscovery();
-			return (await getExecutor()).executeScheduled(randomUUID(), params, signal, ctx);
-		},
-		resolveCapabilityCeiling: (sessionId) => resolveCurrentSubagentCapabilityCeiling(sessionId),
-		reportWarning: (message, key) => reportSessionWarning(state, message, key),
-	});
+	let scheduledRunManager: ReturnType<typeof import("../runs/background/scheduled-runs.ts")["createScheduledRunManager"]> | undefined;
+	const ensureScheduledRunManager = async () => {
+		if (!scheduledRunManager) {
+			const { createScheduledRunManager } = await import("../runs/background/scheduled-runs.ts");
+			scheduledRunManager = createScheduledRunManager({
+				config,
+				storeRoot: scheduledStoreRoot,
+				launch: async (params, ctx, signal) => {
+					await waitForAgentDiscovery();
+					return (await getExecutor()).executeScheduled(randomUUID(), params, signal, ctx);
+				},
+				resolveCapabilityCeiling: (sessionId) => resolveCurrentSubagentCapabilityCeiling(sessionId),
+				reportWarning: (message, key) => reportSessionWarning(state, message, key),
+			});
+		}
+		return scheduledRunManager;
+	};
 	let refreshResultDelivery = () => {};
 	let discoveryGeneration = 0;
 	let discoveryLookup: AbortController | undefined;
@@ -419,7 +433,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		notifySessionChange();
 		sessionChanged = new Promise<void>((resolve) => { notifySessionChange = resolve; });
 		globalRoot = null;
-		discoveryReady = resolveGlobalNpmRoot({ signal: discoveryLookup.signal }).then((root) => {
+		const lookupSignal = discoveryLookup.signal;
+		discoveryReady = import("../agents/global-npm-root.ts").then(({ resolveGlobalNpmRoot }) => resolveGlobalNpmRoot({ signal: lookupSignal })).then((root) => {
 			if (generation !== discoveryGeneration) return;
 			globalRoot = root;
 			clearAgentDiscoveryCache();
@@ -430,13 +445,15 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			return { error };
 		});
 	};
+	let resultFilesModule: typeof import("../runs/background/result-files.ts") | undefined;
+	const getResultFiles = async () => resultFilesModule ??= await import("../runs/background/result-files.ts");
 	const activeAsyncJobCount = () => [...state.asyncJobs.values()].filter((job) => job.status === "queued" || job.status === "running").length;
 	const hasResultDeliveryDemand = () => {
 		if (owedResultRunIds.size > 0) return true;
 		if (activeAsyncJobCount() > 0) return true;
 		if (state.foregroundControls.size > 0) return true;
-		if (scheduledRunManager.observedCompletionRunIds().size > 0) return true;
-		return missionObserverResultCandidateFiles(DIRS.results).length > 0;
+		if (scheduledRunManager?.observedCompletionRunIds().size) return true;
+		return (resultFilesModule?.missionObserverResultCandidateFiles(DIRS.results).length ?? 0) > 0;
 	};
 	const discoverAgentsForRuntime = (cwd: string, scope: AgentScope, preferredModelProvider?: string, options: { projectTrusted?: boolean } = {}) => {
 		if (listRuntimeAgentConfigs(pi).length === 0) return discoverAgents(cwd, scope, preferredModelProvider, { globalNpmRoot: globalRoot, projectTrusted: options.projectTrusted });
@@ -489,8 +506,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 				owedResultRunIds.delete(runId);
 				if (state.asyncJobs.has(runId)) deliveredRunIds.add(runId);
 			},
-			observeCompletion: (result) => scheduledRunManager.handleAsyncCompletion(result),
-			observedCompletionRunIds: () => scheduledRunManager.observedCompletionRunIds(),
+			observeCompletion: (result) => scheduledRunManager?.handleAsyncCompletion(result),
+			observedCompletionRunIds: () => scheduledRunManager?.observedCompletionRunIds() ?? new Set<string>(),
 			hasDeliveryDemand: hasResultDeliveryDemand,
 			deliverIntercomResults: config.intercomBridge?.resultDelivery === true,
 			resultScanLogging: config.resultScanLogging,
@@ -509,10 +526,11 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	refreshResultDelivery = resultWatcher.refreshResultDelivery;
 	const asyncRetentionAbort = new AbortController();
 	let asyncRetentionTimer: ReturnType<typeof setTimeout> | undefined;
-	const startSessionMaintenance = () => {
+	const startSessionMaintenance = (waitManager: WaitSubscriptionManager) => {
 		if (!resultIndexCleanupTimer) {
-			resultIndexCleanupTimer = setTimeout(() => {
+			resultIndexCleanupTimer = setTimeout(async () => {
 				try {
+					const { cleanupResultIndexes } = await getResultFiles();
 					cleanupResultIndexes(DIRS.results);
 				} catch (error) {
 					console.error("Failed to clean stale subagent result indexes:", error);
@@ -520,10 +538,11 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			}, 30_000);
 			resultIndexCleanupTimer.unref?.();
 		}
-		waitSubscriptionManager.start();
+		waitManager.start();
 		if (!asyncRetentionTimer) {
 			asyncRetentionTimer = setTimeout(async () => {
 				try {
+					const { cleanupAsyncRetention } = await import("../runs/background/async-retention.ts");
 					await cleanupAsyncRetention({
 						asyncDirRoot: DIRS.async,
 						resultsDir: DIRS.results,
@@ -531,7 +550,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 						protectedRunIds: new Set([
 							...state.asyncJobs.keys(),
 							...(state.workflowControllers?.keys() ?? []),
-							...scheduledRunManager.referencedAsyncRunIds(),
+							...(scheduledRunManager?.referencedAsyncRunIds() ?? []),
 						]),
 					});
 				} catch (error) {
@@ -548,9 +567,9 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		state,
 		config,
 		asyncByDefault,
-		wait: createWaitExecute(pi, state, waitSubscriptionManager, undefined, supervisorChannel.hasPendingRequests),
+		wait: (...args) => getWaitExecute().then((execute) => execute(...args)),
 		runSupervisorAction: (input) => supervisorChannel.runParentAction(input),
-		handleScheduledRunAction: (params, ctx) => scheduledRunManager.handleToolCall(params, ctx),
+		handleScheduledRunAction: async (params, ctx) => (await ensureScheduledRunManager()).handleToolCall(params, ctx),
 		watchdog: mainWatchdog,
 		tempArtifactsDir,
 		getSubagentSessionRoot,
@@ -562,6 +581,14 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		findPendingAsks: (target) => supervisorChannel.findPendingAsks(target),
 		refreshResultDelivery: () => refreshResultDelivery(),
 		trackRetainedNestedRoute: undefined,
+	};
+	let waitExecutePromise: Promise<NonNullable<SubagentExecutorDeps["wait"]>> | undefined;
+	const getWaitExecute = async (): Promise<NonNullable<SubagentExecutorDeps["wait"]>> => {
+		if (!waitExecutePromise) {
+			const manager = await getWaitSubscriptionManager();
+			waitExecutePromise = import("../runs/background/wait-tool.ts").then(({ createWaitExecute }) => createWaitExecute(pi, state, manager, undefined, supervisorChannel.hasPendingRequests));
+		}
+		return waitExecutePromise;
 	};
 	let executor: SubagentExecutor | undefined;
 	let executorPromise: Promise<SubagentExecutor> | undefined;
@@ -702,33 +729,45 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		return executeSubagentReady(id, params, signal, onUpdate, ctx);
 	};
 
-	const slashBridge = registerSlashSubagentBridge({
-		events: pi.events,
-		getContext: () => state.lastUiContext,
-		execute: (id, params, signal, onUpdate, ctx) =>
-			executeSubagentCollapsed(id, params, signal, onUpdate, ctx),
-	});
-
-	const promptTemplateBridge = registerPromptTemplateDelegationBridge({
-		events: pi.events,
-		getContext: () => state.lastUiContext,
-		execute: (requestId, params, signal, ctx, onUpdate) =>
-			executeSubagentCollapsed(requestId, params, signal, onUpdate, ctx),
-		executeStructured: async (requestId, params, signal, ctx, onUpdate) => {
-			if (ctx.hasUI) ctx.ui.setToolsExpanded(false);
-			await waitForAgentDiscovery();
-			return (await getExecutor()).executeDelegated(requestId, params, signal, onUpdate, ctx);
-		},
-	});
-
+	let slashBridge: { cancelAll: () => void; dispose: () => void } | undefined;
+	let promptTemplateBridge: { cancelAll: () => void; dispose: () => void } | undefined;
+	let rpcBridge: { emitReady: (ctx?: ExtensionContext | null) => void; dispose: () => void } | undefined;
 	const disabledFeatures = resolveDisabledFeatureSurface(config);
-	const rpcBridge = registerSubagentRpcBridge({
-		events: pi.events,
-		getContext: () => state.lastUiContext,
-		execute: executeSubagentReady,
-		state,
-		disabledFeatures,
-	});
+	const ensureBridges = async () => {
+		if (!slashBridge) {
+			const { registerSlashSubagentBridge } = await import("../slash/slash-bridge.ts");
+			slashBridge = registerSlashSubagentBridge({
+				events: pi.events,
+				getContext: () => state.lastUiContext,
+				execute: (id, params, signal, onUpdate, ctx) =>
+					executeSubagentCollapsed(id, params, signal, onUpdate, ctx),
+			});
+		}
+		if (!promptTemplateBridge) {
+			const { registerPromptTemplateDelegationBridge } = await import("../slash/prompt-template-bridge.ts");
+			promptTemplateBridge = registerPromptTemplateDelegationBridge({
+				events: pi.events,
+				getContext: () => state.lastUiContext,
+				execute: (requestId, params, signal, ctx, onUpdate) =>
+					executeSubagentCollapsed(requestId, params, signal, onUpdate, ctx),
+				executeStructured: async (requestId, params, signal, ctx, onUpdate) => {
+					if (ctx.hasUI) ctx.ui.setToolsExpanded(false);
+					await waitForAgentDiscovery();
+					return (await getExecutor()).executeDelegated(requestId, params, signal, onUpdate, ctx);
+				},
+			});
+		}
+		if (!rpcBridge) {
+			const { registerSubagentRpcBridge } = await import("./rpc.ts");
+			rpcBridge = registerSubagentRpcBridge({
+				events: pi.events,
+				getContext: () => state.lastUiContext,
+				execute: executeSubagentReady,
+				state,
+				disabledFeatures,
+			});
+		}
+	};
 
 	// The agent a launch ran, found where the executor found it: at the call's cwd and agentScope, or a tasks item's own.
 	const launchedAgent = (ctx: ExtensionContext, request: SubagentParamsLike, launched: LaunchedAgent): AgentConfig | undefined => {
@@ -805,6 +844,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		// Structured sections let Pi append a transcript delta instead of replacing the
 		// cached system prompt. Set the section on every turn it applies: Pi rebuilds the
 		// options each turn, and an unset turn records a removal.
+		const { buildActiveRunsSection } = await import("./active-runs-prompt.ts");
 		const activeRuns = buildActiveRunsSection(state.asyncJobs.values(), state.currentSessionId ?? resolveCurrentSessionId(ctx.sessionManager));
 		if (activeRuns) event.systemPromptOptions.sections.active_subagents = activeRuns;
 	});
@@ -822,13 +862,21 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			// finished results to Pi now; Pi runs the queued completion turn after agent_end.
 			// A failed drain rejects without this step so its deadline stays exact.
 			// The parent ended its turn to wait for the wake, so the drain lasts as long as a run may.
-			if (!ctx.hasUI) await drainOutstandingWork({ state, events: pi.events, hasPendingSupervisorRequest: supervisorChannel.hasPendingRequests, timeoutMs: resolveConfigDefaultTimeoutMs(config.timeoutMs) }).then(resultWatcher.deliverPendingResults);
+			if (!ctx.hasUI) {
+				const { drainOutstandingWork } = await import("../runs/background/auto-drain.ts");
+				await drainOutstandingWork({ state, events: pi.events, hasPendingSupervisorRequest: supervisorChannel.hasPendingRequests, timeoutMs: resolveConfigDefaultTimeoutMs(config.timeoutMs) }).then(resultWatcher.deliverPendingResults);
+			}
 		} finally {
 			// Deliver notices after a failed drain without suppressing its rejection.
 			const ownerSessionId = state.currentSessionId;
 			if (ownerSessionId) {
 				goalTurnId += 1;
 				try {
+					const [{ resolveMissionStoreLocation }, { listRetainedChildren }, { collectGoalContinuationNotices }] = await Promise.all([
+						import("../missions/store.ts"),
+						import("../runs/background/retained-children.ts"),
+						import("../missions/goal-driver.ts"),
+					]);
 					const location = resolveMissionStoreLocation({ projectRoot: state.baseCwd, ...(config.missions ? { config: config.missions } : {}) });
 					const retainedChildren = listRetainedChildren(DIRS.async, ownerSessionId);
 					for (const notice of collectGoalContinuationNotices({ location, ownerSessionId, retainedChildren, turnId: goalTurnId })) {
@@ -884,11 +932,11 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		// Detached-workflow reconciliation publishes the result, then ends the job
 		// with this event; the next status refresh sees it already terminal.
 		const job = state.asyncJobs.get((payload as { id?: string } | null)?.id ?? "");
-		if (job && job.status !== "queued" && job.status !== "running"
-			&& fs.existsSync(resultFilePath(DIRS.results, job.asyncId))) holdOwedResult(job);
+		const resultPath = job ? resultFilesModule?.resultFilePath(DIRS.results, job.asyncId) : undefined;
+		if (job && job.status !== "queued" && job.status !== "running" && resultPath && fs.existsSync(resultPath)) holdOwedResult(job);
 		refreshResultDelivery();
 		refreshActiveAsyncCapacity();
-		scheduledRunManager.handleAsyncCompletion(payload);
+		void ensureScheduledRunManager().then((manager) => manager.handleAsyncCompletion(payload));
 		fleetStatus?.refresh();
 	};
 	const eventUnsubscribes = [
@@ -903,7 +951,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		pi.events.on(SUBAGENT_CONTROL_EVENT, controlEventHandler),
 		pi.events.on(SUBAGENT_STEERING_NOTICE_EVENT, steeringNoticeHandler),
 		herdrStatusBridge.dispose,
-		rpcBridge.dispose,
+		() => rpcBridge?.dispose(),
+		...waitWakeUnsubscribes,
 	];
 
 	pi.on("tool_result", (event, ctx) => {
@@ -957,7 +1006,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		);
 	};
 
-	const resetSessionState = (ctx: ExtensionContext, recovering: boolean, startup: boolean, previousSessionFile?: string) => {
+	const resetSessionState = async (ctx: ExtensionContext, recovering: boolean, startup: boolean, previousSessionFile?: string): Promise<void> => {
 		state.widgetsSuspended = false;
 		state.baseCwd = ctx.cwd;
 		goalTurnId = 0;
@@ -983,6 +1032,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			grantHistory: [],
 		};
 		const projectPaneOwnerRoot = path.resolve(ctx.cwd);
+		const { listHerdrProjectPaneRoots, restoreHerdrProjectPaneSnapshots } = await import("../inspectors/herdr/project-panes.ts");
 		restoreHerdrProjectPaneSnapshots(state, [...new Set([...(state.herdrProjectPanes?.keys() ?? []), ...listHerdrProjectPaneRoots(projectPaneOwnerRoot), projectPaneOwnerRoot])]);
 		// Root hosts may contain independent sessions, so a process-global parent
 		// identity is unsafe. Dedicated child runners retain their launch-owned value.
@@ -1006,6 +1056,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		logSlowPhase(state, "reset-jobs", phaseStartedAt);
 		phaseStartedAt = Date.now();
 		// Runs other sessions in this folder left when their Pi died, from what this restore reads anyway.
+		const { createInterruptedElsewhereCollector } = await import("../runs/background/interrupted-elsewhere.ts");
+		const { restoreForegroundRunHistory } = await import("../runs/foreground/foreground-history.ts");
 		const interruptedElsewhere = ctx.hasUI ? createInterruptedElsewhereCollector({ currentSessionId: state.currentSessionId, cwd: ctx.cwd, now: Date.now() }) : undefined;
 		restoreForegroundRunHistory(state, { resultsDir: DIRS.results, observeForeign: interruptedElsewhere?.observeForegroundRun });
 		logSlowPhase(state, "foreground-history", phaseStartedAt);
@@ -1028,13 +1080,13 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		}
 		logSlowPhase(state, "workflow-auto-resume", phaseStartedAt);
 		phaseStartedAt = Date.now();
-		scheduledRunManager.bindSession(ctx);
+		(await ensureScheduledRunManager()).bindSession(ctx);
 		logSlowPhase(state, "scheduled-runs", phaseStartedAt);
 		phaseStartedAt = Date.now();
 		restoreSlashFinalSnapshots(ctx.sessionManager.getEntries());
 		logSlowPhase(state, "slash-snapshots", phaseStartedAt);
 		phaseStartedAt = Date.now();
-		waitSubscriptionManager.restore();
+		(await getWaitSubscriptionManager()).restore();
 		logSlowPhase(state, "wait-subscriptions", phaseStartedAt);
 		phaseStartedAt = Date.now();
 		startResultWatcher();
@@ -1088,9 +1140,9 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			stopResultWatcher();
 			completionNotifier.dispose();
 			mainWatchdog.dispose();
-			scheduledRunManager.stop();
+			scheduledRunManager?.stop();
 			supervisorChannel.dispose();
-			waitSubscriptionManager.dispose();
+			waitSubscriptionManager?.dispose();
 			fleetStatus?.dispose();
 			disposeAsyncJobTracker();
 			for (const timer of state.cleanupTimers.values()) clearTimeout(timer);
@@ -1107,10 +1159,10 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 				}
 			}
 			disposeSlashCommands.dispose();
-			slashBridge.cancelAll();
-			slashBridge.dispose();
-			promptTemplateBridge.cancelAll();
-			promptTemplateBridge.dispose();
+			slashBridge?.cancelAll();
+			slashBridge?.dispose();
+			promptTemplateBridge?.cancelAll();
+			promptTemplateBridge?.dispose();
 			state.widgetsSuspended = false;
 			state.currentSessionId = null;
 			state.supervisorOwnerSessionId = null;
@@ -1235,14 +1287,16 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	pi.on("session_compact", wakeAfterCompaction(true));
 	pi.on("session_compact_failed", wakeAfterCompaction(false));
 
-	pi.on("session_start", (event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		parentWake.bindSession(ctx);
 		completionNotifier.bindSession(ctx.sessionManager);
 		installRuntime(ctx);
-		startSessionMaintenance();
+		const waitManager = await getWaitSubscriptionManager();
+		await Promise.all([ensureBridges(), createFleetStatus(), getResultFiles()]);
+		startSessionMaintenance(waitManager);
 		scheduleModulePreload();
 		const recovering = event.reason === "startup" || event.reason === "reload" || event.reason === "resume";
-		resetSessionState(ctx, recovering, event.reason === "startup", event.previousSessionFile);
+		await resetSessionState(ctx, recovering, event.reason === "startup", event.previousSessionFile);
 		releaseHostSessionLiveness();
 		const sessionId = ctx.sessionManager.getSessionId();
 		const sessionFile = ctx.sessionManager.getSessionFile();
@@ -1255,6 +1309,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			: { registered: false, release: () => {} };
 		releaseHostSessionLiveness = liveness.release;
 		if (liveness.registered) {
+			const { createRetainedNestedRouteTracker } = await import("../runs/background/retained-nested-route-tracker.ts");
 			retainedNestedRouteTracker = createRetainedNestedRouteTracker(state);
 			executorDeps.trackRetainedNestedRoute = retainedNestedRouteTracker.track;
 		}
@@ -1263,7 +1318,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			runs: activeHerdrRuns(),
 		});
 		programStatus.sessionStarted({ hasUI: ctx.hasUI === true, mode: ctx.mode });
-		rpcBridge.emitReady(ctx);
+		rpcBridge?.emitReady(ctx);
 		supervisorChannel.start();
 		supervisorChannel.activateTransport();
 	});
@@ -1277,6 +1332,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		parentWake.sessionShutdown(event?.reason);
 		runtimeEntry.cleanup(event?.reason);
 		try {
+			const { disposeChildSessionsForParent } = await import("../runs/shared/child-session.ts");
 			await disposeChildSessionsForParent(parentSessionFile);
 		} catch (error) {
 			console.error("Failed to dispose in-process child sessions:", error);
@@ -1285,6 +1341,13 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	});
 
 	// Child processes and Herdr panes never load this module; in-process children have no UI.
-	pi.on("session_start", (_event, ctx) => void showUpgradeNotice(ctx).catch((error) => console.error("Failed to show the pi-subagents upgrade notice:", error)));
+	pi.on("session_start", async (_event, ctx) => {
+		try {
+			const { showUpgradeNotice } = await import("./upgrade-notice.ts");
+			await showUpgradeNotice(ctx);
+		} catch (error) {
+			console.error("Failed to show the pi-subagents upgrade notice:", error);
+		}
+	});
 	pi.on("session_start", () => beginAgentDiscovery());
 }

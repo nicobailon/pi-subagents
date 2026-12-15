@@ -28,7 +28,8 @@ export interface SubagentCostChild {
 	sessionFile?: string;
 }
 
-export const SUBAGENT_COST_REPORT_VERSION = 1 as const;
+import { SUBAGENT_COST_REPORT_VERSION } from "../shared/cost-report-version.ts";
+export { SUBAGENT_COST_REPORT_VERSION };
 
 function emptyUsage(): Usage {
 	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };

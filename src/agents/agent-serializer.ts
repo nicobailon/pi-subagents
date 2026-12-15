@@ -1,51 +1,9 @@
 import { stringify as stringifyYaml } from "yaml";
 import type { AgentConfig } from "./agents.ts";
 import { frontmatterNameForConfig } from "./identity.ts";
+import { KNOWN_FIELDS } from "./frontmatter.ts";
+export { KNOWN_FIELDS };
 
-export const KNOWN_FIELDS = new Set([
-	"name",
-	"package",
-	"description",
-	"alias",
-	"aliases",
-	"tools",
-	"excludeTools",
-	"allowNestedSubagents",
-	"allowedAgents",
-	"model",
-	"fast",
-	"thinking",
-	"systemPromptMode",
-	"inheritProjectContext",
-	"inheritGlobalContext",
-	"inheritSkills",
-	"defaultContext",
-	"async",
-	"timeoutMs",
-	"toolTimeoutMs",
-	"acceptance",
-	"acceptanceRole",
-	"skill",
-	"skills",
-	"skillPath",
-	"extensions",
-	"subagentOnlyExtensions",
-	"mutationTools",
-	"machine",
-	"launcher",
-	"output",
-	"outputMode",
-	"outputSchema",
-	"defaultReads",
-	"defaultProgress",
-	"interactive",
-	"maxSubagentDepth",
-	"toolBudget",
-	"permission",
-	"permissions",
-	"memory",
-	"runner",
-]);
 
 function joinComma(values: string[] | undefined): string | undefined {
 	if (!values || values.length === 0) return undefined;

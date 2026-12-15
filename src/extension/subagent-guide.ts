@@ -2,19 +2,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const SUBAGENT_GUIDE_TOPICS = [
-	"overview",
-	"workflows",
-	"agents",
-	"missions",
-	"observability",
-	"tool-reference",
-	"configuration",
-	"models",
-	"watchdog",
-	"extension-api",
-	"council",
-] as const;
+import { SUBAGENT_GUIDE_TOPICS } from "../shared/types.ts";
+export { SUBAGENT_GUIDE_TOPICS };
 
 export type SubagentGuideTopic = (typeof SUBAGENT_GUIDE_TOPICS)[number];
 

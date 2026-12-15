@@ -522,8 +522,8 @@ const CONTEXT_OVERFLOW_PATTERNS = [
 	/context.*overflow/i,
 ];
 
-/** Separates an error from the reply text appended to it; classification reads only the part before it. */
-export const ERROR_REPLY_TEXT_SEPARATOR = "\nReply text: ";
+import { ERROR_REPLY_TEXT_SEPARATOR } from "../../shared/error-reply-text.ts";
+export { ERROR_REPLY_TEXT_SEPARATOR };
 
 /** The part of a child error that a classifier may read: everything before any appended reply text. */
 export function errorWithoutReplyText(error: string | undefined): string | undefined {

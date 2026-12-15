@@ -9,7 +9,8 @@ import { validateMissionLaunch } from "./actions.ts";
 import type { MissionArtifact, MissionRecord, MissionRunLink, MissionRunMode, MissionStatus, MissionStoreConfig, MissionStoreLocation } from "./types.ts";
 import { createMission, MissionNotFoundError, missionRecordPath, readMission, resolveMissionStoreLocation, updateMission, validateMissionId } from "./store.ts";
 
-export const MISSION_BINDING_FILE = "mission.json";
+export { MISSION_BINDING_FILE } from "./binding-file.ts";
+import { MISSION_BINDING_FILE } from "./binding-file.ts";
 
 export interface MissionLaunchParams {
 	missionId?: string;

@@ -35,3 +35,11 @@ export function toolCall(name: SubagentToolCallName, fields: ToolCallFields = {}
 	});
 	return `${name}({${parts.join(", ")}})`;
 }
+
+export function waitCall(fields: ToolCallFields = {}): string {
+	return toolCall("subagent_wait", fields);
+}
+
+export function waitForRunText(id: string): string {
+	return `wait with ${waitCall({ id })}`;
+}

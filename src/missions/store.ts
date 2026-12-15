@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { writePrivateAtomicJson } from "../shared/atomic-json.ts";
+export { validateMissionStoreConfig } from "./store-config.ts";
 import { getAgentDir } from "../shared/utils.ts";
 import {
 	MISSION_STATUSES,
@@ -259,29 +260,6 @@ function projectMissionDirectory(agentDir: string, projectRoot: string): string 
 	return path.join(agentDir, "missions", "projects", projectKey);
 }
 
-export function validateMissionStoreConfig(value: unknown, label = "config.missions"): MissionStoreConfig | undefined {
-	if (value === undefined) return undefined;
-	const input = asObject(value, label);
-	for (const key of Object.keys(input)) {
-		if (key !== "enabled" && key !== "directory" && key !== "globalIndex" && key !== "globalIndexDir" && key !== "retainTerminal") {
-			throw new Error(`${label}.${key} is unknown`);
-		}
-	}
-	if (input.enabled !== undefined && typeof input.enabled !== "boolean") throw new Error(`${label}.enabled must be boolean`);
-	if (input.globalIndex !== undefined && typeof input.globalIndex !== "boolean") throw new Error(`${label}.globalIndex must be boolean`);
-	if (input.retainTerminal !== undefined && (!Number.isInteger(input.retainTerminal) || (input.retainTerminal as number) < 1)) {
-		throw new Error(`${label}.retainTerminal must be a positive integer`);
-	}
-	const directory = optionalString(input.directory, `${label}.directory`);
-	const globalIndexDir = optionalString(input.globalIndexDir, `${label}.globalIndexDir`);
-	return {
-		...(typeof input.enabled === "boolean" ? { enabled: input.enabled } : {}),
-		...(directory ? { directory } : {}),
-		...(typeof input.globalIndex === "boolean" ? { globalIndex: input.globalIndex } : {}),
-		...(globalIndexDir ? { globalIndexDir } : {}),
-		...(input.retainTerminal !== undefined ? { retainTerminal: input.retainTerminal as number } : {}),
-	};
-}
 
 // Resolve the existing prefix and keep the missing components in the store key.
 function canonicalProjectRoot(root: string): string {

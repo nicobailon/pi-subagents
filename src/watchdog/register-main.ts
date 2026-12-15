@@ -2,9 +2,8 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { resolveEffectiveThinking, splitKnownThinkingSuffix, THINKING_LEVELS, type ThinkingLevel } from "../shared/model-info.ts";
 import { SLASH_TEXT_RESULT_TYPE, SLASH_TEXT_VIEW_ONLY_DETAILS } from "../shared/types.ts";
 import { toolCall } from "../shared/tool-call.ts";
-import { startWatchdogDiffBaselineCapture, type WatchdogDiffBaseline } from "./diff-tool.ts";
+import type { WatchdogDiffBaseline } from "./diff-tool.ts";
 import { formatWatchdogRecommendation, recommendWatchdogModel, resolveWatchdogModelInput, parseWatchdogThinkingInput } from "./model-selection.ts";
-import { createMainWatchdogReview } from "./review.ts";
 import { MainWatchdogRuntime, type WatchdogReviewFunction } from "./runtime.ts";
 import { getWatchdogUserSettingsPath, writeUserWatchdogEnabled, writeWatchdogModelSettings } from "./settings.ts";
 import {
@@ -376,8 +375,16 @@ export function registerMainWatchdog(pi: ExtensionAPI, options: RegisterMainWatc
 	const rememberContext = (ctx: ExtensionContext) => {
 		currentContext = ctx;
 	};
+	let review: ReturnType<typeof import("./review.ts")["createMainWatchdogReview"]> | undefined;
+	const reviewFunction: NonNullable<ConstructorParameters<typeof MainWatchdogRuntime>[0]>["review"] = options.review ?? (async (request) => {
+		if (!review) {
+			const { createMainWatchdogReview } = await import("./review.ts");
+			review = createMainWatchdogReview(() => currentContext, { getThinkingLevel: () => pi.getThinkingLevel(), diffBaseline: () => diffBaseline });
+		}
+		return review(request);
+	});
 	const runtime = options.runtime ?? new MainWatchdogRuntime({
-		review: options.review ?? createMainWatchdogReview(() => currentContext, { getThinkingLevel: () => pi.getThinkingLevel(), diffBaseline: () => diffBaseline }),
+		review: reviewFunction,
 		reviewDescription: options.review ? "injected seam" : "real model review",
 		reviewChangesOnly: true,
 		displayWarning: (details, options) => pi.sendMessage(createWatchdogWarningMessage(details, { display: true, details }), options),
@@ -393,8 +400,9 @@ export function registerMainWatchdog(pi: ExtensionAPI, options: RegisterMainWatc
 		},
 	});
 
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", async (_event, ctx) => {
 		rememberContext(ctx);
+		const { startWatchdogDiffBaselineCapture } = await import("./diff-tool.ts");
 		diffBaseline = startWatchdogDiffBaselineCapture(ctx.cwd);
 		runtime.bindSession(ctx);
 	});

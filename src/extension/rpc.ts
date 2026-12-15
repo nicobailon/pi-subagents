@@ -2,8 +2,6 @@ import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Compile } from "typebox/compile";
-import { resolveAsyncRunLocation } from "../runs/background/async-resume.ts";
-import { deliverAsyncRunStop } from "../runs/foreground/async-stop-action.ts";
 import { reconcileAsyncRun } from "../runs/background/stale-run-reconciler.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import { resolveCurrentSessionId } from "../shared/session-identity.ts";
@@ -27,7 +25,7 @@ import { readStatus } from "../shared/utils.ts";
 import { SubagentFlatParams } from "./schemas.ts";
 import { disabledFeatureUseError, type DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { isWorkflowScriptText, normalizePublicSubagentExecution } from "./public-execution.ts";
-import { collectSubagentCost, SUBAGENT_COST_REPORT_VERSION } from "../slash/subagent-cost.ts";
+import { SUBAGENT_COST_REPORT_VERSION } from "../shared/cost-report-version.ts";
 import { ASYNC_STATUS_SNAPSHOT_KIND, ASYNC_STATUS_SNAPSHOT_VERSION, buildAsyncStatusSnapshotForState } from "../runs/background/async-status-snapshot.ts";
 import { isStoppableAsyncStatusStep, resolveAsyncStatusChild, stopStoppableAsyncStatusChildren, type ResolvedAsyncStatusChild } from "../runs/shared/child-identity.ts";
 
@@ -586,11 +584,11 @@ function resumeParams(params: unknown): SubagentParamsLike {
 	};
 }
 
-function stopAsyncRun(
+async function stopAsyncRun(
 	params: unknown,
 	options: RegisterSubagentRpcBridgeOptions,
 	ctx: ExtensionContext,
-): { runId: string; asyncDir: string; previousState: string; state: "stopping"; message: string; childId?: string } {
+): Promise<{ runId: string; asyncDir: string; previousState: string; state: "stopping"; message: string; childId?: string }> {
 	const input = assertRecordParams(params, "stop");
 	const rawChildId = input.childId;
 	if (rawChildId !== undefined && (typeof rawChildId !== "string" || !rawChildId.trim() || /[\r\n]/.test(rawChildId) || rawChildId.length > 256)) {
@@ -603,6 +601,7 @@ function stopAsyncRun(
 	const resultsDir = options.resultsDir ?? DIRS.results;
 	let location;
 	try {
+		const { resolveAsyncRunLocation } = await import("../runs/background/async-resume.ts");
 		location = resolveAsyncRunLocation(target, asyncDirRoot, resultsDir);
 	} catch (error) {
 		throw new SubagentRpcError("invalid_params", error instanceof Error ? error.message : String(error));
@@ -706,6 +705,7 @@ function stopAsyncRun(
 	}
 
 	try {
+		const { deliverAsyncRunStop } = await import("../runs/foreground/async-stop-action.ts");
 		const failure = deliverAsyncRunStop({
 			asyncDir: location.asyncDir,
 			status,
@@ -803,6 +803,7 @@ async function handleRequest(
 		// Read-only: it walks the current session branch and existing artifacts,
 		// so callers should request it on their own turn boundaries, not on a timer.
 		if (request.params !== undefined && !isRecord(request.params)) throw new SubagentRpcError("invalid_params", "RPC cost params must be an object when provided.");
+		const { collectSubagentCost } = await import("../slash/subagent-cost.ts");
 		return collectSubagentCost(ctx, options.state ?? { baseCwd: ctx.cwd });
 	}
 	throw new SubagentRpcError("unsupported_method", `Unsupported subagent RPC method: ${String(request.method)}`);

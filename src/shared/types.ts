@@ -3007,6 +3007,7 @@ export const DIRS = {
 	artifacts: TEMP_ARTIFACTS_DIR,
 };
 export const WIDGET_KEY = "subagent-async";
+export const ADMIN_MESSAGE_TYPE = "subagents-admin";
 export const SLASH_RESULT_TYPE = "subagent-slash-result";
 export const SLASH_TEXT_RESULT_TYPE = "subagent-slash-text-result";
 // Only reports carrying this marker leave model context. Reports stored before the marker existed
@@ -3185,3 +3186,17 @@ export function truncateOutput(
 		artifactPath,
 	};
 }
+
+export const SUBAGENT_GUIDE_TOPICS = [
+	"overview",
+	"workflows",
+	"agents",
+	"missions",
+	"observability",
+	"tool-reference",
+	"configuration",
+	"models",
+	"watchdog",
+	"extension-api",
+	"council",
+] as const;

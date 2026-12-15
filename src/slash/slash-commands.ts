@@ -6,29 +6,16 @@ import { Key, matchesKey, truncateToWidth, type Component, type KeyId, type TUI 
 import { discoverAgentSnapshot, discoverAgents, findBlockingAgentDiagnostic, formatUnknownAgentError, resolveAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type UnknownAgentDiagnosticContext } from "../agents/agents.ts";
 import { listRuntimeAgentConfigs, mergeRuntimeAgents } from "../agents/runtime-agent-registry.ts";
 import { resolveExistingReadPaths } from "../shared/settings.ts";
-import {
-	DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS,
-	applySubagentProfile,
-	checkSubagentProfile,
-	generateProfilesForProvider,
-	listSubagentProfiles,
-	readSubagentProfile,
-	refreshProviderModelCatalog,
-} from "../profiles/profiles.ts";
+import { DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS, listSubagentProfiles } from "../profiles/profile-list.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import { findModelInfo, toModelInfo } from "../shared/model-info.ts";
 import { shortenPath } from "../shared/formatters.ts";
 import { canRenderComponents } from "../shared/extension-context.ts";
-import { listAsyncRuns, formatAsyncRunProgressLabel, type AsyncRunSummary } from "../runs/background/async-status.ts";
-import { encodeInspectReply, handleInspectRpcArgs, INSPECT_WIDGET_KEY } from "../runs/background/inspect-rpc.ts";
-import { listScheduledRunSummaries } from "../runs/background/scheduled-runs.ts";
+import type { AsyncRunSummary } from "../runs/background/async-status.ts";
 import { resolveAsyncStatusChild } from "../runs/shared/child-identity.ts";
 import { readStatus } from "../shared/utils.ts";
 import type { SlashSubagentResponse, SlashSubagentUpdate } from "./slash-bridge.ts";
 import { registerPromptWorkflowCommands } from "./prompt-workflows.ts";
-import { collectSubagentCost, formatSubagentCostReport } from "./subagent-cost.ts";
-import { openSubagentsAdmin } from "./subagents-admin.ts";
-import { SUBAGENT_GUIDE_TOPICS } from "../extension/subagent-guide.ts";
 import { getInspectorPlugins } from "../inspectors/plugins.ts";
 import {
 	applySlashUpdate,
@@ -37,6 +24,7 @@ import {
 	finalizeSlashResult,
 } from "./slash-live-state.ts";
 import {
+	SUBAGENT_GUIDE_TOPICS,
 	SLASH_RESULT_TYPE,
 	SLASH_TEXT_RESULT_TYPE,
 	SLASH_TEXT_VIEW_ONLY_DETAILS,
@@ -50,8 +38,7 @@ import {
 	type SingleResult,
 	type SubagentState,
 } from "../shared/types.ts";
-import { waitCall } from "../shared/wait-call.ts";
-import { toolCall } from "../shared/tool-call.ts";
+import { toolCall, waitCall } from "../shared/tool-call.ts";
 
 interface InlineConfig {
 	output?: string | false;
@@ -185,21 +172,29 @@ function commandForTarget(target: StopSelectorTarget): string {
 		: toolCall("subagent_stop", { ids: [target.id] });
 }
 
-function formatAsyncStopTarget(run: AsyncRunSummary): StopSelectorTarget {
-	const progress = formatAsyncRunProgressLabel(run);
-	const cwd = run.cwd ? shortenPath(run.cwd) : shortenPath(run.asyncDir);
-	return {
-		kind: "async",
-		id: run.id,
-		label: `${run.id} · ${run.mode} · ${progress}`,
-		detail: `${run.state} · ${cwd}`,
-		actionLabel: "stop async run",
-	};
-}
-
-function scheduledStopTargets(ctx: ExtensionContext, _state: SubagentState): StopSelectorTarget[] {
+async function discoverStopTargets(ctx: ExtensionContext, state: SubagentState): Promise<StopSelectorTarget[]> {
+	const [{ listAsyncRuns, formatAsyncRunProgressLabel }, { listScheduledRunSummaries }] = await Promise.all([
+		import("../runs/background/async-status.ts"),
+		import("../runs/background/scheduled-runs.ts"),
+	]);
+	const sessionId = state.currentSessionId ?? ctx.sessionManager.getSessionId() ?? undefined;
+	const asyncTargets: StopSelectorTarget[] = listAsyncRuns(DIRS.async, {
+		states: ["queued", "running"],
+		...(sessionId ? { sessionId } : {}),
+	}).map((run: AsyncRunSummary): StopSelectorTarget => {
+		const progress = formatAsyncRunProgressLabel(run);
+		const cwd = run.cwd ? shortenPath(run.cwd) : shortenPath(run.asyncDir);
+		return {
+			kind: "async",
+			id: run.id,
+			label: `${run.id} · ${run.mode} · ${progress}`,
+			detail: `${run.state} · ${cwd}`,
+			actionLabel: "stop async run",
+		};
+	});
+	let scheduledTargets: StopSelectorTarget[] = [];
 	try {
-		return listScheduledRunSummaries(ctx.cwd)
+		scheduledTargets = listScheduledRunSummaries(ctx.cwd)
 			.filter((schedule) => !schedule.paused && !schedule.activeRunId && schedule.trigger.nextRunAt)
 			.sort((left, right) => left.trigger.nextRunAt!.localeCompare(right.trigger.nextRunAt!))
 			.map((schedule) => ({
@@ -210,17 +205,9 @@ function scheduledStopTargets(ctx: ExtensionContext, _state: SubagentState): Sto
 				actionLabel: "pause schedule",
 			}));
 	} catch {
-		return [];
+		scheduledTargets = [];
 	}
-}
-
-function discoverStopTargets(ctx: ExtensionContext, state: SubagentState): StopSelectorTarget[] {
-	const sessionId = state.currentSessionId ?? ctx.sessionManager.getSessionId() ?? undefined;
-	const asyncTargets = listAsyncRuns(DIRS.async, {
-		states: ["queued", "running"],
-		...(sessionId ? { sessionId } : {}),
-	}).map(formatAsyncStopTarget);
-	return [...asyncTargets, ...scheduledStopTargets(ctx, state)];
+	return [...asyncTargets, ...scheduledTargets];
 }
 
 function stopFallbackText(targets: StopSelectorTarget[]): string {
@@ -650,6 +637,7 @@ export function registerSlashCommands(
 	pi.registerCommand("subagents", {
 		description: "Administer subagents: inspect metadata and update models, thinking, or prompts",
 		handler: async (args, ctx) => {
+			const { openSubagentsAdmin } = await import("./subagents-admin.ts");
 			await openSubagentsAdmin(pi, ctx, args);
 		},
 	});
@@ -695,6 +683,7 @@ export function registerSlashCommands(
 	pi.registerCommand("subagent-cost", {
 		description: "Show parent and subagent child usage cost for this session",
 		handler: async (_args, ctx) => {
+			const { collectSubagentCost, formatSubagentCostReport } = await import("./subagent-cost.ts");
 			sendSlashText(pi, formatSubagentCostReport(collectSubagentCost(ctx, state)));
 		},
 	});
@@ -714,6 +703,7 @@ export function registerSlashCommands(
 				return;
 			}
 			if (!ctx.hasUI) return;
+			const { encodeInspectReply, handleInspectRpcArgs, INSPECT_WIDGET_KEY } = await import("../runs/background/inspect-rpc.ts");
 			const reply = handleInspectRpcArgs(args, { state });
 			// Emit-then-retract in one handler: stdio delivers the two widget
 			// updates in order, the host buffers the payload by requestId, and
@@ -807,7 +797,7 @@ export function registerSlashCommands(
 
 			let targets: StopSelectorTarget[];
 			try {
-				targets = discoverStopTargets(ctx, state);
+				targets = await discoverStopTargets(ctx, state);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				ctx.ui.notify(message, "error");
@@ -866,6 +856,7 @@ export function registerSlashCommands(
 			let targetId = id;
 			let childIndex: number | undefined;
 			if (childId !== undefined) {
+				const { listAsyncRuns } = await import("../runs/background/async-status.ts");
 				const sessionId = state.currentSessionId ?? ctx.sessionManager.getSessionId() ?? undefined;
 				const run = listAsyncRuns(DIRS.async, {
 					runId: id,
@@ -956,6 +947,7 @@ export function registerSlashCommands(
 			}
 			try {
 				await withSlashStatus(ctx, `Loading profile ${parsed.value}…`, async () => {
+					const { applySubagentProfile, readSubagentProfile } = await import("../profiles/profiles.ts");
 					const { profile } = readSubagentProfile(parsed.value);
 					const workerModel = getProfileWorkerModel(profile);
 					const result = applySubagentProfile(parsed.value);
@@ -1007,6 +999,7 @@ export function registerSlashCommands(
 			}
 			try {
 				await withSlashStatus(ctx, `Refreshing provider models for ${parsed.value}…`, async () => {
+					const { refreshProviderModelCatalog } = await import("../profiles/profiles.ts");
 					const result = await refreshProviderModelCatalog(pi, ctx, parsed.value, { force, maxAgeDays: DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS });
 					const lines = [
 						"Provider model catalog",
@@ -1038,6 +1031,7 @@ export function registerSlashCommands(
 			}
 			try {
 				await withSlashStatus(ctx, `Generating profiles for ${parsed.value}…`, async () => {
+					const { generateProfilesForProvider } = await import("../profiles/profiles.ts");
 					const result = await generateProfilesForProvider(pi, ctx, parsed.value, { maxAgeDays: DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS });
 					const lines = [
 						"Generated subagent profiles",
@@ -1081,6 +1075,7 @@ export function registerSlashCommands(
 			}
 			try {
 				await withSlashStatus(ctx, `Checking profile ${parsed.value}…`, async () => {
+					const { checkSubagentProfile } = await import("../profiles/profiles.ts");
 					const result = await checkSubagentProfile(pi, ctx, parsed.value);
 					const lines = [
 						"Subagent profile check",

@@ -59,6 +59,8 @@ export interface WaitSubscriptionManager {
 }
 
 interface WaitSubscriptionManagerOptions {
+	/** False when the caller registers ordered wake listeners itself. */
+	subscribeEvents?: boolean;
 	asyncDirRoot?: string;
 	resultsDir?: string;
 	subscriptionsDir?: string;
@@ -384,7 +386,7 @@ export function createWaitSubscriptionManager(
 		SUBAGENT_CONTROL_INTERCOM_EVENT,
 		SUBAGENT_RESULT_INTERCOM_EVENT,
 	];
-	const unsubscribes = wakeChannels.map((channel) => pi.events.on(channel, reconcile));
+	const unsubscribes = options.subscribeEvents === false ? [] : wakeChannels.map((channel) => pi.events.on(channel, reconcile));
 
 	return {
 		start() {

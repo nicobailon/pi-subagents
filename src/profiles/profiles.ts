@@ -8,7 +8,8 @@ import { findModelInfo, getSupportedThinkingLevels, splitKnownThinkingSuffix, to
 import { withSettingsFileLease } from "../shared/settings-file-lease.ts";
 import { getAgentDir } from "../shared/utils.ts";
 
-export const DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS = 7;
+import { DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS, ensureSubagentProfilesDir, getSubagentProfilesDir, getSubagentProfilesRootDir, listSubagentProfiles } from "./profile-list.ts";
+export { DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS, ensureSubagentProfilesDir, getSubagentProfilesDir, getSubagentProfilesRootDir, listSubagentProfiles };
 
 type BuiltinAgentName = typeof BUILTIN_AGENT_NAMES[number];
 export type ProfileKind = "quota" | "quality";
@@ -438,20 +439,6 @@ function resolveProfilePath(name: string): string {
 	return path.join(dir, `${normalizeProfileName(name)}.json`);
 }
 
-export function getSubagentProfilesRootDir(): string {
-	return path.join(getAgentDir(), "profiles", "pi-subagents");
-}
-
-export function getSubagentProfilesDir(): string {
-	return getSubagentProfilesRootDir();
-}
-
-export function ensureSubagentProfilesDir(): string {
-	const dir = getSubagentProfilesDir();
-	fs.mkdirSync(dir, { recursive: true });
-	return dir;
-}
-
 export function getProviderModelsDir(): string {
 	return path.join(getSubagentProfilesRootDir(), "providers");
 }
@@ -466,13 +453,6 @@ export function getProviderModelsPath(provider: string): string {
 	return path.join(ensureProviderModelsDir(), `${normalizeProviderName(provider)}.models.json`);
 }
 
-export function listSubagentProfiles(): string[] {
-	const dir = ensureSubagentProfilesDir();
-	return fs.readdirSync(dir, { withFileTypes: true })
-		.filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
-		.map((entry) => entry.name.slice(0, -5))
-		.sort((a, b) => a.localeCompare(b));
-}
 
 export function readSubagentProfile(name: string): { filePath: string; profile: SubagentProfileFile } {
 	const filePath = resolveProfilePath(name);

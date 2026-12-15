@@ -7,13 +7,8 @@ import { checkModelScope, type ResolvedModelScope } from "./model-scope.ts";
 const MAX_EVENT_TYPE_LENGTH = 128;
 const MAX_ERROR_LENGTH = 4_096;
 
-export const CLAUDE_CODE_ADAPTER_ID = "claude-code" as const;
-export const CLAUDE_CODE_WRITER_ADAPTER_ID = "claude-code-writer" as const;
-
-/** True for the two code-owned adapters that launch the Claude Code CLI. */
-export function isClaudeCodeAdapterId(value: unknown): value is typeof CLAUDE_CODE_ADAPTER_ID | typeof CLAUDE_CODE_WRITER_ADAPTER_ID {
-	return value === CLAUDE_CODE_ADAPTER_ID || value === CLAUDE_CODE_WRITER_ADAPTER_ID;
-}
+import { CLAUDE_CODE_ADAPTER_ID, CLAUDE_CODE_WRITER_ADAPTER_ID, isClaudeCodeAdapterId } from "./claude-code-adapter-ids.ts";
+export { CLAUDE_CODE_ADAPTER_ID, CLAUDE_CODE_WRITER_ADAPTER_ID, isClaudeCodeAdapterId };
 export const CLAUDE_CODE_WRITER_TOOLS = "Read,Write,Edit,Glob,Grep" as const;
 export const CLAUDE_CODE_ENV_ALLOWLIST = [
 	"PATH",
