@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { LaunchToolNames } from "../agents/inline-agent.ts";
 import type { DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { RUNNER_LAUNCHER_NAME_PATTERN } from "../shared/types.ts";
 import { MAX_ARGS_BYTES, MAX_ARGS_DEPTH, MAX_ARGS_FIELDS, MAX_ARGS_ITEMS } from "../workflows/workflow-resources.ts";
@@ -268,10 +269,9 @@ export const SubagentFlatParams = Type.Object(SubagentParamProperties);
 const { runId: _runId, maxRuntimeMs: _maxRuntimeMs, isolation: _isolation, ...ModelProperties } = SubagentParamProperties;
 const { agent, task, workflow, args, async, model, cwd, worktree, output, action, id, message, ...SubagentOptionProperties } = ModelProperties;
 
-/** Values the model passes in `options`. The tool selector is only for single typed launches. */
 export const SubagentOptionParams = Type.Object({
 	...SubagentOptionProperties,
-	tools: Type.Optional(Type.Array(Type.String({ pattern: "^[a-zA-Z0-9_-]+$", maxLength: 128 }), { minItems: 1, maxItems: 256 })),
+	tools: Type.Optional(LaunchToolNames),
 }, { additionalProperties: false });
 
 export const SUBAGENT_OPTION_KEYS: readonly string[] = Object.keys(SubagentOptionParams.properties);

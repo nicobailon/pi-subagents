@@ -24,7 +24,7 @@ const childLabel = Type.Optional(Type.String({ minLength: 1, maxLength: 80 }));
 const TASK = strict({ agent: Type.String(), task: Type.String(), cwd: str(), model: str("Omit: the top-level model, else the agent's, else this session's; a CLI agent without one uses its CLI's default"), label: childLabel });
 
 const LAUNCH = strict({
-	agent: Type.Optional(Type.Union([Type.String(), InlineAgent], { description: "Agent name (subagent_agents lists all) or a one-off local Pi role for this task" })),
+	agent: Type.Optional(Type.Union([Type.String(), InlineAgent], { description: "Agent name or one-off local role" })),
 	task: str("The child starts cold: goal, paths, what to return"),
 	tasks: Type.Optional(Type.Array(TASK, { minItems: 1 })),
 	cwd: str(),
@@ -176,7 +176,6 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 			const { chain, ...launchOptions } = checkOptions("subagent", rawOptions, [...LAUNCH_OPTION_KEYS, "tools", ...TASKS_OPTION_KEYS, ...(scripts ? [] : ["chain"])]) ?? {};
 			if (launchOptions.tools !== undefined) {
 				if (tasks !== undefined || chain !== undefined) throw new Error("subagent: options.tools requires a single agent; use separate calls for different tool lists.");
-				// Check before option conversion can turn a scalar (even null) into a list of names.
 				if (!Array.isArray(launchOptions.tools) || launchOptions.tools.some((tool) => typeof tool !== "string")) {
 					throw new Error("subagent: options.tools must be an array of tool names.");
 				}

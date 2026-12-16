@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ForegroundResumeChild, ForegroundResumeRun, SubagentState } from "../../shared/types.ts";
+import { checkInlineAgent } from "../../agents/inline-agent.ts";
 import { DIRS } from "../../shared/types.ts";
 import { writePrivateAtomicJson } from "../../shared/atomic-json.ts";
 import { utf8Tail } from "../../shared/utf8.ts";
@@ -83,14 +84,15 @@ function isAdmittedChildStatus(run: Partial<ForegroundResumeRun>, status: unknow
 function isRestorableResumeContract(value: unknown): boolean {
 	if (value === undefined) return true;
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const contract = value as NonNullable<ForegroundResumeChild["resumeContract"]>;
 	try {
 		if (Buffer.byteLength(JSON.stringify(value), "utf8") > MAX_RESUME_CONTRACT_BYTES) return false;
-		validateModelResponseAliases((value as ForegroundResumeChild["resumeContract"])?.modelResponseAliases);
+		if (contract.inlineAgent !== undefined) checkInlineAgent(contract.inlineAgent);
+		validateModelResponseAliases(contract.modelResponseAliases);
 	} catch {
 		return false;
 	}
-	const contract = value as NonNullable<ForegroundResumeChild["resumeContract"]>;
-	if (Object.keys(contract).some((key) => !["modelResponseAliases", "outputSchema", "agentContract", "acceptance", "output", "outputMode"].includes(key))) return false;
+	if (Object.keys(contract).some((key) => !["inlineAgent", "modelResponseAliases", "outputSchema", "agentContract", "acceptance", "output", "outputMode"].includes(key))) return false;
 	if (contract.outputSchema !== undefined && contract.outputSchema !== false && (!contract.outputSchema || typeof contract.outputSchema !== "object" || Array.isArray(contract.outputSchema))) return false;
 	if (contract.agentContract !== undefined && (!contract.agentContract || typeof contract.agentContract !== "object" || Array.isArray(contract.agentContract) || contract.agentContract.version !== 1)) return false;
 	if (validateAcceptanceInput(contract.acceptance).length > 0) return false;

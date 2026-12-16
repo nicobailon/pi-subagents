@@ -528,6 +528,9 @@ function manageParams(params: unknown, options: RegisterSubagentRpcBridgeOptions
 
 function spawnParams(params: unknown, options: RegisterSubagentRpcBridgeOptions): SubagentParamsLike {
 	const { script, ...input } = assertRecordParams(params, "spawn");
+	if (Object.hasOwn(input, "inlineAgent") || Object.hasOwn(input, "tools") || (isRecord(input.options) && Object.hasOwn(input.options, "tools"))) {
+		throw new SubagentRpcError("invalid_params", "RPC spawn does not accept inlineAgent, tools or options.tools. Use the subagent tool for one-off roles or tool selection.");
+	}
 	if (Object.hasOwn(input, "workflowScript")) throw new SubagentRpcError("invalid_params", "RPC spawn workflowScript was removed; pass inline script text as script.");
 	if (Object.hasOwn(input, "workflowScriptPath")) throw new SubagentRpcError("invalid_params", "RPC spawn workflowScriptPath was removed; pass the file as workflow: \"./path/to/script.js\".");
 	if (input.workflow === true || input.workflow === "true") throw new SubagentRpcError("invalid_params", "RPC spawn has no reply block for workflow: true; pass inline script text as script or a file as workflow: \"./path/to/script.js\".");

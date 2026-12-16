@@ -622,6 +622,10 @@ describe("subagent extension RPC bridge", () => {
 		assert.equal((await request(events, "spawn-path", "spawn", { workflow: "./ci/sweep.js" })).success, true);
 		assert.deepEqual([executed[1]?.workflow, executed[1]?.workflowScript], ["./ci/sweep.js", undefined]);
 		for (const [params, message] of [
+			[{ agent: "audit", inlineAgent: { name: "audit", instructions: "Review.", tools: ["read"] } }, /RPC spawn does not accept inlineAgent/],
+			[{ agent: "scout", tools: "read" }, /RPC spawn does not accept inlineAgent/],
+			[{ agent: "scout", tools: [] }, /RPC spawn does not accept inlineAgent/],
+			[{ agent: "scout", options: { tools: ["read"] } }, /RPC spawn does not accept inlineAgent/],
 			[{ workflowScript: "return 1" }, /workflowScript was removed; pass inline script text as script/],
 			[{ workflowScriptPath: "ci/sweep.js" }, /workflowScriptPath was removed; pass the file as workflow: "\.\/path\/to\/script\.js"/],
 			[{ workflow: true }, /no reply block for workflow: true/],

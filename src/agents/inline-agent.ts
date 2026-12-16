@@ -1,11 +1,13 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
+import { isSubagentToolName } from "../shared/subagent-tool-names.ts";
+import type { ResolvedSubagentCapabilityCeiling } from "../runs/shared/capability-ceiling.ts";
 import { applyRuntimeAgentSettings, BUILTIN_AGENT_NAMES, findBlockingAgentDiagnostic, type AgentConfig, type AgentDiscoveryDiagnostic, type RuntimeAgentSettingsContext } from "./agents.ts";
 
 export const InlineAgent = Type.Object({
 	name: Type.String({ pattern: "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$" }),
 	instructions: Type.String({ minLength: 1, maxLength: 16384 }),
-	tools: Type.Array(Type.String({ enum: ["read", "grep", "find", "ls", "bash", "edit", "write"] }), { uniqueItems: true, maxItems: 7 }),
+	tools: Type.Array(Type.String({ enum: ["read", "grep", "find", "ls", "bash", "edit", "write"] }), { uniqueItems: true }),
 }, { additionalProperties: false });
 
 export type InlineAgent = Static<typeof InlineAgent>;
@@ -16,7 +18,21 @@ export function checkInlineAgent(value: unknown): asserts value is InlineAgent {
 	}
 }
 
-/** Build a launch-local definition. Never publish it to discovery, even while the child starts. */
+export const LaunchToolNames = Type.Array(Type.String({ pattern: "^[a-zA-Z0-9_-]+$", maxLength: 128 }), { minItems: 1, maxItems: 256 });
+
+export function launchToolCeiling(agent: AgentConfig | undefined, tools: string[], inline = false): ResolvedSubagentCapabilityCeiling {
+	if (!agent?.tools || agent.machine || agent.launcher || (agent.runner && agent.runner.type !== "pi")) {
+		throw new Error("options.tools requires one local Pi agent with an explicit tools list and no launcher.");
+	}
+	if (!inline && !Value.Check(LaunchToolNames, tools)) throw new Error("options.tools must be a nonempty array of tool names.");
+	for (const tool of tools) {
+		if (!agent.tools.includes(tool) || agent.excludeTools?.includes(tool) || isSubagentToolName(tool)) {
+			throw new Error(`options.tools: '${tool}' is not a selectable tool of '${agent.name}'.`);
+		}
+	}
+	return { version: 1, allowedTools: [...tools], denyExtensions: false, sources: [inline ? "agent.tools" : "options.tools"] };
+}
+
 export function resolveInlineAgent(
 	definition: InlineAgent,
 	discovered: { agents: AgentConfig[]; disabledAgents?: string[]; agentDiagnostics?: AgentDiscoveryDiagnostic[]; maxThinking?: AgentConfig["maxThinking"] },
@@ -36,7 +52,6 @@ export function resolveInlineAgent(
 			throw new Error(`Inline agent '${name}' cannot use '${tool}': it is not active in the parent.`);
 		}
 	}
-	// Copy only the declared fields. Instructions append to Pi's prompt; they cannot replace host policy.
 	return applyRuntimeAgentSettings([{
 		name, description: name, source: "runtime", filePath: `runtime:${name}`,
 		systemPrompt: instructions, systemPromptMode: "append", tools: [...tools],

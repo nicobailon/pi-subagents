@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
 import type { SubagentDelegationProviderDiagnostics } from "../api/delegation.ts";
 import type { AgentConfig } from "../agents/agents.ts";
+import type { InlineAgent } from "../agents/inline-agent.ts";
 import type { FSWatcher } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ModelScopeRule } from "../runs/shared/model-scope.ts";
@@ -2266,6 +2267,7 @@ export interface ForegroundResumeChild {
 	agentContract?: AgentContract;
 	/** Private bounded launch fields needed to preserve the child contract on resume. */
 	resumeContract?: {
+		inlineAgent?: InlineAgent;
 		modelResponseAliases?: Record<string, string[]>;
 		outputSchema?: JsonSchemaObject | false;
 		agentContract?: AgentContract;

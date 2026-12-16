@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { resolveInlineAgent, type InlineAgent } from "../../agents/inline-agent.ts";
-import { isSubagentToolName } from "../../shared/subagent-tool-names.ts";
+import { launchToolCeiling, resolveInlineAgent, type InlineAgent } from "../../agents/inline-agent.ts";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { agentRunDescription, discoverAgents, discoverAgentsAll, findBlockingAgentDiagnostic, formatAvailableAgentLines, formatUnknownAgentError, resolveAgentName, suggestAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
@@ -859,6 +858,7 @@ type RememberedForegroundRunInput = { modelResponseAliases?: Record<string, stri
 /** One remembered child: the result's outcome plus the launch contract that resume needs. */
 function rememberedForegroundChild(input: RememberedForegroundRunInput, result: Partial<SingleResult> & Pick<SingleResult, "agent">, index: number, status: ForegroundResumeChild["status"], updatedAt: number): ForegroundResumeChild {
 	const resumeContract = omitUndefinedProperties({
+		inlineAgent: input.params.inlineAgent,
 		modelResponseAliases: input.modelResponseAliases,
 		outputSchema: input.params.outputSchema,
 		agentContract: input.params.agentContract,
@@ -2060,6 +2060,22 @@ export function revivedChildLabel(target: { agent?: string; sessionName?: string
 	return label || undefined;
 }
 
+function inlineLaunchAgent(
+	definition: InlineAgent, params: SubagentParamsLike, deps: ExecutorDeps, ctx: ExtensionContext,
+	discovered: ReturnType<ExecutorDeps["discoverAgents"]>, cwd: string, provider?: string,
+): AgentConfig {
+	if (deps.config.disabledFeatures?.includes("agent-management") || deps.allowMutatingManagementActions === false) {
+		throw new Error("Inline agents are unavailable with agent-management disabled or in child-safe fanout.");
+	}
+	if (params.agent !== definition?.name || params.agentScope !== undefined || params.machine !== undefined
+		|| params.requireLauncher || params.extensionBindings || params.tools !== undefined) {
+		throw new Error("Inline agents require a local launch without agentScope, machine, requireLauncher, extensionBindings or options.tools.");
+	}
+	return resolveInlineAgent(definition, discovered, {
+		cwd, scope: discovered.scope ?? "both", preferredModelProvider: provider, projectTrusted: sessionProjectTrust(ctx),
+	}, deps.pi.getActiveTools?.() ?? []);
+}
+
 async function resumeAsyncRun(input: {
 	params: SubagentParamsLike;
 	requestCwd: string;
@@ -2157,8 +2173,21 @@ async function resumeAsyncRun(input: {
 	const agents = intercomBridge.active
 		? discoveredAgents.map((agent) => applyIntercomBridgeToAgent(agent, intercomBridge))
 		: discoveredAgents;
+	const foregroundContract = target.source === "foreground" ? target.resumeContract : undefined;
+	let retainedAgent: AgentConfig | undefined;
+	if (foregroundContract?.inlineAgent !== undefined) {
+		try {
+			const current = resolveCurrentSubagentCapabilityCeiling(input.ctx.sessionManager.getSessionId() ?? undefined);
+			if (current?.allowedAgents !== undefined || input.deps.childRuntime?.capabilityCeiling?.allowedAgents !== undefined) {
+				throw new Error("Inline agents are unavailable under an agent allowlist. Use a permitted named agent.");
+			}
+			retainedAgent = inlineLaunchAgent(foregroundContract.inlineAgent, { ...input.params, agent: target.agent }, input.deps, input.ctx, discovered, effectiveCwd, input.parentModel?.provider);
+		} catch (error) {
+			return buildRequestedModeError(input.params, error instanceof Error ? error.message : String(error));
+		}
+	}
 	const discoveredAgentConfig = discoveredAgents.find((agent) => agent.name === target.agent);
-	const baseAgentConfig: AgentConfig | undefined = discoveredAgentConfig ?? (recoveryDescriptor ? {
+	const baseAgentConfig: AgentConfig | undefined = retainedAgent ?? discoveredAgentConfig ?? (recoveryDescriptor ? {
 		name: recoveryDescriptor.agent,
 		description: "Persisted async recovery contract",
 		systemPrompt: "",
@@ -2367,7 +2396,6 @@ async function resumeAsyncRun(input: {
 	// Without a recovery descriptor nothing records how the run was wrapped, so the agent file's launcher applies.
 	const recoveryAgentConfig = recoveryDescriptor ? applySteeringRecoveryAgentConfig(baseAgentConfig, recoveryDescriptor) : baseAgentConfig;
 	const agentConfig = intercomBridge.active ? applyIntercomBridgeToAgent(recoveryAgentConfig, intercomBridge) : recoveryAgentConfig;
-	const foregroundContract = target.source === "foreground" ? target.resumeContract : undefined;
 	const outputSchema = Object.hasOwn(input.params, "outputSchema")
 		? input.params.outputSchema
 		: Object.hasOwn(foregroundContract ?? {}, "outputSchema")
@@ -7968,17 +7996,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		const discovered = deps.discoverAgents(effectiveCwd, scope, requestParentModel?.provider);
 		let discoveredAgents = discovered.agents;
 		if (effectiveParams.inlineAgent !== undefined) {
-			if (disabledFeatures.features.has("agent-management") || deps.allowMutatingManagementActions === false) {
-				return buildRequestedModeError(effectiveParams, "Inline agents are unavailable with agent-management disabled or in child-safe fanout.");
-			}
-			if (effectiveParams.agent !== effectiveParams.inlineAgent?.name || effectiveParams.agentScope !== undefined
-				|| effectiveParams.machine !== undefined || effectiveParams.requireLauncher || effectiveParams.extensionBindings || effectiveParams.tools !== undefined) {
-				return buildRequestedModeError(effectiveParams, "Inline agents require a local launch without agentScope, machine, requireLauncher, extensionBindings or options.tools.");
-			}
 			try {
-				const agent = resolveInlineAgent(effectiveParams.inlineAgent, discovered, {
-					cwd: effectiveCwd, scope: discovered.scope ?? scope, preferredModelProvider: requestParentModel?.provider, projectTrusted: sessionProjectTrust(ctx),
-				}, deps.pi.getActiveTools?.() ?? []);
+				const agent = inlineLaunchAgent(effectiveParams.inlineAgent, effectiveParams, deps, ctx, discovered, effectiveCwd, requestParentModel?.provider);
 				discoveredAgents = [...discovered.agents, agent];
 				effectiveParams = { ...effectiveParams, tools: agent.tools };
 			} catch (error) {
@@ -8046,22 +8065,13 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		if (validationError) return validationError;
 
 		if (effectiveParams.tools !== undefined) {
-			// Without an explicit profile list a ceiling can *supply* tools. Only narrow a known list.
-			const agent = discoveredAgents.find((candidate) => candidate.name === effectiveParams.agent);
-			if (!hasSingle || !agent?.tools || agent.machine || effectiveParams.machine || agent.launcher || (agent.runner && agent.runner.type !== "pi")) {
-				return buildRequestedModeError(effectiveParams, "options.tools requires one local Pi agent with an explicit tools list and no launcher.");
+			const agent = hasSingle && !effectiveParams.machine ? discoveredAgents.find((candidate) => candidate.name === effectiveParams.agent) : undefined;
+			try {
+				const ceiling = launchToolCeiling(agent, effectiveParams.tools, effectiveParams.inlineAgent !== undefined);
+				effectiveParams = { ...effectiveParams, capabilityCeiling: intersectSubagentCapabilityCeilings(effectiveParams.capabilityCeiling, ceiling) };
+			} catch (error) {
+				return buildRequestedModeError(effectiveParams, error instanceof Error ? error.message : String(error));
 			}
-			for (const tool of effectiveParams.tools) {
-				if (!agent.tools.includes(tool) || agent.excludeTools?.includes(tool) || isSubagentToolName(tool)) {
-					return buildRequestedModeError(effectiveParams, `options.tools: '${tool}' is not a selectable tool of '${agent.name}'.`);
-				}
-			}
-			effectiveParams = {
-				...effectiveParams,
-				capabilityCeiling: intersectSubagentCapabilityCeilings(effectiveParams.capabilityCeiling, {
-					version: 1, allowedTools: effectiveParams.tools, denyExtensions: false, sources: [effectiveParams.inlineAgent ? "agent.tools" : "options.tools"],
-				}),
-			};
 		}
 
 		const foregroundMode: "single" | "parallel" | "chain" = hasChain ? "chain" : hasTasks ? "parallel" : "single";
@@ -8082,7 +8092,6 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			intersectSubagentCapabilityCeilings(effectiveParams.capabilityCeiling, resolveCurrentSubagentCapabilityCeiling(requestPiSessionId)),
 			deps.childRuntime?.capabilityCeiling,
 		);
-		// An allowlist authorizes existing definitions, not a caller-supplied role with a matching name.
 		const inlineDenied = () => effectiveParams.inlineAgent !== undefined && launchCapabilityCeiling()?.allowedAgents !== undefined;
 		const inlineDeniedResult = () => buildRequestedModeError(effectiveParams, "Inline agents are unavailable under an agent allowlist. Use a permitted named agent.");
 		if (inlineDenied()) return inlineDeniedResult();

@@ -73,6 +73,25 @@ describe("public launch contract preflight", () => {
 		fs.rmSync(tempDir, { recursive: true, force: true });
 	});
 
+	it("narrows named tools before planning and refuses unsupported role inputs", async () => {
+		const cwd = tempDir;
+		writeAgent(path.join(cwd, ".pi", "agents", "audit.md"), "---\nname: audit\ndescription: Audit\ntools: read, grep, bash\nexcludeTools: bash\n---\nAudit.");
+		const result = await resolveSubagentLaunchContract({
+			cwd, agent: "audit", tools: ["read", "grep"],
+			inheritedCapabilityCeiling: { version: 1, allowedTools: ["read", "write"], denyExtensions: false, sources: ["host"] },
+		});
+		assert.equal(result.ok, true);
+		if (result.ok) assert.deepEqual(result.contract.tools.effectiveAllowlist, ["read"]);
+		for (const fields of [
+			{ tools: ["bash"] }, { tools: ["write"] }, { tools: [] }, { tools: "read" },
+			{ agent: { name: "one-off", instructions: "Audit.", tools: ["read"] } }, { options: { tools: ["read"] } },
+		]) {
+			const refused = await resolveSubagentLaunchContract({ cwd, agent: "audit", ...fields } as Parameters<typeof resolveSubagentLaunchContract>[0]);
+			assert.equal(refused.ok, false);
+			if (!refused.ok) assert.equal(refused.code, "unsupported_mode");
+		}
+	});
+
 	it("exposes required host IDs without exposing their private paths", async () => {
 		const cwd = path.join(tempDir, "repo");
 		fs.mkdirSync(path.join(cwd, ".pi", "agents"), { recursive: true });

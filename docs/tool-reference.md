@@ -59,7 +59,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: { 
 
 #### One-off agents
 
-For one local Pi child, pass `agent: { name, instructions, tools }` instead of a profile name. Pi appends the role instructions to its prompt. Put the assignment in `task`, and use the usual `model` (including a thinking suffix), `context`, `async` and `options.skill`. The name belongs to that run, not the agent catalog. Concurrent runs can use the same name; address them by run ID. Run artifacts still record the launch.
+For one local Pi child, pass `agent: { name, instructions, tools }` instead of a profile name. Pi appends the role instructions to its prompt. Put the assignment in `task`, and use the usual `model` (including a thinking suffix), `context`, `async` and `options.skill`. The name belongs to that run, not the agent catalog. Concurrent runs can use the same name; address them by run ID. Run artifacts still record the launch. `subagent_resume` uses the saved role and tool restrictions, not a new profile with that name.
 
 - Choose a new name (1–64 letters, digits, hyphens or underscores, starting with an ASCII letter). Existing agents and aliases are reserved. Instructions must be nonblank and at most 16,384 characters.
 - List the builtins the child can use: `read`, `grep`, `find`, `ls`, and, only when active in the parent, `bash`, `edit`, `write`. Use `[]` for none. Host restrictions still apply. A tool list is not an OS sandbox.

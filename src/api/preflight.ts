@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverAgentSnapshot, findBlockingAgentDiagnostic, formatUnknownAgentError, resolveAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryAllResult, type AgentScope, type AgentSource } from "../agents/agents.ts";
+import { launchToolCeiling } from "../agents/inline-agent.ts";
 import { projectScopeRequiresTrustMessage, resolveExecutionAgentScope } from "../agents/agent-scope.ts";
 import { normalizeSkillInput, resolveSkillsWithFallback } from "../agents/skills.ts";
 import { inheritsParentModel, resolveEffectiveSubagentModel, resolveModelOrigin, resolveModelSelection, type AvailableModelInfo, type KnownProviders, type ParentModel } from "../runs/shared/model-resolution.ts";
@@ -60,6 +61,7 @@ export interface SubagentLaunchContractDiagnostic {
 
 export interface SubagentLaunchContractInput {
 	agent: string;
+	tools?: string[];
 	cwd: string;
 	task?: string;
 	agentScope?: AgentScope;
@@ -286,6 +288,12 @@ function candidateList(inputAgent: string, selected: AgentConfig | undefined, al
 
 export async function resolveSubagentLaunchContract(input: SubagentLaunchContractInput): Promise<SubagentLaunchContractResult> {
 	const diagnostics: SubagentLaunchContractDiagnostic[] = [];
+	if (typeof input.agent !== "string" || Object.hasOwn(input, "inlineAgent")) {
+		return { ok: false, code: "unsupported_mode", message: "Preflight requires a named agent. Inline roles need the live parent session.", diagnostics };
+	}
+	if ("options" in input && input.options && typeof input.options === "object" && Object.hasOwn(input.options, "tools")) {
+		return { ok: false, code: "unsupported_mode", message: "Preflight takes flat fields, not options. Pass tools at the top level.", diagnostics };
+	}
 	const authorityDiagnostic = taskWorkspaceScopeAuthorityDiagnostic(input.task);
 	if (authorityDiagnostic) diagnostics.push(authorityDiagnostic);
 	const effectiveCwd = path.resolve(input.cwd);
@@ -361,7 +369,14 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 		diagnostics.push({ code: "host_required", severity: "host-required", message: "The intercomBridge instruction file names the supervisor session; supply orchestratorTarget to bind the exact child prompt." });
 	}
 	const agent = applyIntercomBridgeToAgent(definitionAgent, bridge);
-	const effectiveCapabilityCeiling = intersectSubagentCapabilityCeilings(input.capabilityCeiling, input.inheritedCapabilityCeiling);
+	let effectiveCapabilityCeiling = intersectSubagentCapabilityCeilings(input.capabilityCeiling, input.inheritedCapabilityCeiling);
+	if (input.tools !== undefined) {
+		try {
+			effectiveCapabilityCeiling = intersectSubagentCapabilityCeilings(effectiveCapabilityCeiling, launchToolCeiling(definitionAgent, input.tools));
+		} catch (error) {
+			return { ok: false, code: "unsupported_mode", message: error instanceof Error ? error.message : String(error), diagnostics };
+		}
+	}
 	const restrictionMessage = capabilityCeilingAgentRestrictionMessage(agent.name, effectiveCapabilityCeiling);
 	if (restrictionMessage) return { ok: false, code: "restricted_agent", message: restrictionMessage, diagnostics };
 	const runId = input.runId ?? "preflight";

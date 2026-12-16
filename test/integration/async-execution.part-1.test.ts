@@ -28,13 +28,14 @@ import {
 	tempDir, mockPi, makeAsyncExecutor, readAsyncPayload, launchProtocolTest,
 } from "../support/async-execution-fixture.ts";
 import { recoveryDescriptorPath } from "../../src/runs/shared/run-launch-folder.ts";
+import { restoreForegroundRunHistory } from "../../src/runs/foreground/foreground-history.ts";
 import { readSessionMessagesTail } from "../../src/runs/background/fleet-view.ts";
 
 describe("async execution utilities", { skip: !available ? "pi packages not available" : undefined }, () => {
 	installAsyncExecutionHooks();
-	const makeLifecycleExecutor = (eventBus: ReturnType<typeof createEventBus>) => createSubagentExecutor!({
+	const makeLifecycleExecutor = (eventBus: ReturnType<typeof createEventBus>, state?: SubagentState) => createSubagentExecutor!({
 		pi: { events: eventBus, getSessionName: () => undefined, sendMessage() {} },
-		state: { baseCwd: tempDir, currentSessionId: null, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null },
+		state: state ?? { baseCwd: tempDir, currentSessionId: null, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null },
 		config: {},
 		asyncByDefault: false,
 		tempArtifactsDir: tempDir,
@@ -1299,6 +1300,37 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 				else process.env[name] = value;
 			}
 		}
+	});
+
+	it("resumes a foreground inline role by run ID with its own instructions and tools", { skip: !isAsyncAvailable() || !createSubagentExecutor }, async () => {
+		const executor = makeAsyncExecutor([]);
+		const ctx = makeMinimalCtx(tempDir);
+		mockPi.onCall({ output: "first" });
+		const inlineAgent = { name: "audit", instructions: "Check the index definitions.", tools: ["read"] };
+		const first = await executor.executePublic("initial", {
+			agent: inlineAgent.name, inlineAgent, task: "Review SQL", async: false, acceptance: false,
+		}, new AbortController().signal, undefined, ctx);
+		assert.ok(first.details.runId, first.content[0]?.text);
+		const state: SubagentState = { baseCwd: tempDir, currentSessionId: ctx.sessionManager.getSessionId(), asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null };
+		restoreForegroundRunHistory(state, { resultsDir: RESULTS_DIR });
+		const reopened = makeLifecycleExecutor(createEventBus(), state);
+		const resume = () => reopened.executePublic("continue", {
+			action: "resume", id: first.details.runId, message: "Check joins.",
+		}, new AbortController().signal, undefined, ctx);
+		const limit = registerSubagentCapabilityCeiling({ sessionId: ctx.sessionManager.getSessionId(), source: "host", ceiling: { allowedAgents: ["audit"] } });
+		try {
+			assert.match((await resume()).content[0]?.text ?? "", /agent allowlist/);
+		} finally {
+			limit.dispose();
+		}
+		mockPi.onCall({ output: "continued" });
+		const revived = await resume();
+		assert.ok(revived.details.asyncId, revived.content[0]?.text);
+		const payload = await readAsyncPayload(revived.details.asyncId);
+		assert.equal(payload.success, true, payload.error);
+		assert.deepEqual(payload.capabilityAudit?.effectiveTools, ["read"]);
+		const call = await waitForMockPiCall(mockPi, mockPi.callCount() - 1);
+		assert.ok(call.systemPrompts.some((prompt) => prompt.text?.includes(inlineAgent.instructions)));
 	});
 
 	it("isolates concurrent inline definitions with the same name and refuses profile collisions", { skip: !isAsyncAvailable() || !createSubagentExecutor }, async () => {
