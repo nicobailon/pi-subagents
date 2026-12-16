@@ -26,7 +26,7 @@ describe("reviewed workflow worktree cleanup", { skip: !available || !createSuba
 		git(tempDir, "-c", "user.email=test@example.com", "-c", "user.name=Test User", "commit", "-qm", "base");
 		mockPi.onCall({ output: "child done" });
 
-		const started = await makeExecutor([makeAgent("echo")]).execute(
+		const started = await makeExecutor([makeAgent("echo")], { worktreeProvider: "native" }).execute(
 			"reviewed-cleanup", { workflowScript: 'const child = await runs.run("child", { agent: "echo", task: "Reply without editing", async: true, worktree: true }); await child.wait?.(); return child.runId;' },
 			new AbortController().signal, undefined, makeMinimalCtx(tempDir),
 		);
