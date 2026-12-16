@@ -30,6 +30,24 @@ it("announces each upgrade's highlights once, only in a UI session", async () =>
 	}
 });
 
+it("skips stale contexts at session start and at notification time without hiding other errors", async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-upgrade-notice-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const changelog = path.join(dir, "CHANGELOG.md");
+	fs.writeFileSync(changelog, CHANGELOG);
+	const stale = new Error("This extension ctx is stale after session replacement or reload.");
+	const ui = { notify: () => assert.fail("unexpected notice") };
+	await showUpgradeNotice({ get hasUI(): boolean { throw stale; }, ui }, dir, changelog, "0.1.0");
+	assert.equal(fs.existsSync(path.join(dir, "last-seen-version.json")), false);
+
+	await showUpgradeNotice({ hasUI: true, ui }, dir, changelog, "0.1.0");
+	await showUpgradeNotice({ hasUI: true, get ui(): never { throw stale; } }, dir, changelog, "0.2.0");
+	const failure = new Error("notification failed");
+	await assert.rejects(showUpgradeNotice({
+		hasUI: true, ui: { notify: () => { throw failure; } },
+	}, dir, changelog, "0.3.0"), failure);
+});
+
 it("starts quietly when the seen version cannot be recorded", async () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-upgrade-notice-"));
 	const changelog = path.join(dir, "CHANGELOG.md");
