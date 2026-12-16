@@ -77,6 +77,22 @@ export function resolveHostPiPackageRoot(deps: PiSpawnDeps = {}): string | undef
 	return selectPiPackage(deps)?.root;
 }
 
+/**
+ * When an upgrade has removed the install Pi started from, the first `pi` on PATH is the host a restart would run.
+ * Only a new process can use it: the running Pi's own SDK files are gone, so this serves detached launches only.
+ */
+export function resolveReplacedHostPiPackageRoot(deps: PiSpawnDeps = {}): string | undefined {
+	const argv1 = deps.argv1 ?? process.argv[1];
+	const existsSync = deps.existsSync ?? fs.existsSync;
+	if (!argv1 || existsSync(argv1)) return undefined;
+	for (const dir of ((deps.env ?? process.env).PATH ?? "").split(path.delimiter)) {
+		if (!path.isAbsolute(dir)) continue;
+		const candidate = path.join(dir, "pi");
+		if (existsSync(candidate)) return resolvePiPackageRoot(candidate);
+	}
+	return undefined;
+}
+
 export interface PiSpawnDeps {
 	platform?: NodeJS.Platform;
 	execPath?: string;

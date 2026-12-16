@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import { loadHostPiCodingAgent } from "../../src/runs/shared/child-session.ts";
 import { HOST_PEER_ALIASES } from "../../src/runs/background/runner-aliases.ts";
-import { getPiSpawnCommand, PI_CODING_AGENT_PACKAGE, resolveHostDependencyPiPackageRoot, resolveHostPiPackageRoot, resolveInstalledPiPackageRoot } from "../../src/runs/shared/pi-spawn.ts";
+import { getPiSpawnCommand, PI_CODING_AGENT_PACKAGE, resolveHostDependencyPiPackageRoot, resolveHostPiPackageRoot, resolveInstalledPiPackageRoot, resolveReplacedHostPiPackageRoot } from "../../src/runs/shared/pi-spawn.ts";
 import { PI_CODING_AGENT_PACKAGE_ROOT_ENV } from "../../src/shared/utils.ts";
 
 function writePackage(root: string, name = PI_CODING_AGENT_PACKAGE, owner = "host"): void {
@@ -301,4 +301,55 @@ test("a Pi-owned entry reached through a directory junction still outranks a bro
 	assert.equal(resolveHostPiPackageRoot(), pi);
 	assert.equal((await loadHostPiCodingAgent() as { owner?: string }).owner, "host");
 	assert.equal(getPiSpawnCommand([]).args[0], path.join(pi, "cli.mjs"));
+});
+
+test("after an upgrade removes the install Pi started from, background launches start from the install behind the pi on PATH", async (t) => {
+	const { tmp } = fixture(t);
+	const started = path.join(tmp, "Cellar", "pi", "1.7.0", "libexec", "bin", "pi");
+	const current = path.join(tmp, "Cellar", "pi", "1.10.0", "libexec", "lib", "node_modules", PI_CODING_AGENT_PACKAGE);
+	writePackage(current);
+	writePeers(current);
+	const bin = path.join(tmp, "bin", "pi");
+	fs.mkdirSync(path.dirname(bin), { recursive: true });
+	try {
+		fs.symlinkSync(path.join(current, "cli.mjs"), bin, "file");
+	} catch (error) {
+		if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM") {
+			t.skip("file symlinks require elevated privileges on Windows");
+			return;
+		}
+		throw error;
+	}
+	const empty = path.join(tmp, "empty");
+	fs.mkdirSync(empty);
+	// The extension's own SDK copy would otherwise be selected first; the reporter's install had none.
+	const fsModule = createRequire(import.meta.url)("node:fs") as typeof fs;
+	const extensionManifest = path.join(resolveInstalledPiPackageRoot()!, "package.json");
+	const realExists = fsModule.existsSync;
+	const hide = t.mock.method(fsModule, "existsSync", (file: fs.PathLike) => String(file) !== extensionManifest && realExists(file));
+	const previousPath = process.env.PATH;
+	process.argv[1] = started;
+	try {
+		process.env.PATH = path.dirname(bin);
+		const launched = await captureBackground(t, tmp);
+		assert.equal(launched.calls.length, 1, launched.result.content[0]!.text);
+		assert.equal(launched.calls[0]!.arguments[2].env.PI_PACKAGE_DIR, current);
+		process.env.PATH = empty;
+		const refused = await captureBackground(t, tmp);
+		assert.equal(refused.calls.length, 0);
+		assert.match(refused.result.content[0]!.text, new RegExp(`${started.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}, which Pi started from, no longer exists .*; restart Pi\\.$`));
+	} finally {
+		process.env.PATH = previousPath;
+		hide.mock.restore();
+		syncBuiltinESMExports();
+	}
+
+	const env = { PATH: ["relative-bin", empty, path.dirname(bin)].join(path.delimiter) };
+	assert.equal(resolveReplacedHostPiPackageRoot({ argv1: path.join(current, "cli.mjs"), env }), undefined, "nothing changes while the started install exists");
+
+	const other = path.join(tmp, "other", "pi");
+	fs.mkdirSync(path.dirname(other));
+	fs.writeFileSync(other, "#!/bin/sh\n");
+	const shadowed = { PATH: [path.dirname(other), path.dirname(bin)].join(path.delimiter) };
+	assert.equal(resolveReplacedHostPiPackageRoot({ argv1: started, env: shadowed }), undefined, "the pi a restart would run decides, not a later one");
 });
