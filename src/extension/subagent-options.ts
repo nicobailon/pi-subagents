@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { TSchema } from "typebox";
+import { checkInlineAgent } from "../agents/inline-agent.ts";
 import { Compile } from "typebox/compile";
 import { Value } from "typebox/value";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
@@ -42,6 +43,15 @@ function checkTopLevelFields(params: Record<string, unknown>, disabled: Disabled
  * flat API's schemas and moves the keys of `options` to the top level.
  */
 export function flattenSubagentToolOptions(params: Record<string, unknown>, disabled?: DisabledFeatureSurface): SubagentParamsLike {
+	if (typeof params.agent === "object") {
+		const inlineAgent = params.agent;
+		checkInlineAgent(inlineAgent);
+		const request = flattenSubagentToolOptions({ ...params, agent: inlineAgent.name }, disabled);
+		if (request.tasks || request.chain || request.action || request.workflow || request.tools !== undefined) {
+			throw new Error("subagent: pass one inline agent with its own tools, without options.tools, tasks or a workflow.");
+		}
+		return { ...request, inlineAgent };
+	}
 	const { options, ...topLevel } = params;
 	checkTopLevelFields(topLevel, disabled);
 	if (options === undefined) return topLevel;

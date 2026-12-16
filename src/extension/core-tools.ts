@@ -1,5 +1,6 @@
 import { Type, type TSchema } from "typebox";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import { InlineAgent, checkInlineAgent } from "../agents/inline-agent.ts";
 import { getCurrentTools } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
@@ -23,7 +24,7 @@ const childLabel = Type.Optional(Type.String({ minLength: 1, maxLength: 80 }));
 const TASK = strict({ agent: Type.String(), task: Type.String(), cwd: str(), model: str("Omit: the top-level model, else the agent's, else this session's; a CLI agent without one uses its CLI's default"), label: childLabel });
 
 const LAUNCH = strict({
-	agent: str("Agent name: scout reads, worker edits, reviewer reviews; subagent_agents lists all"),
+	agent: Type.Optional(Type.Union([Type.String(), InlineAgent], { description: "Agent name (subagent_agents lists all) or a one-off local Pi role for this task" })),
 	task: str("The child starts cold: goal, paths, what to return"),
 	tasks: Type.Optional(Type.Array(TASK, { minItems: 1 })),
 	cwd: str(),
@@ -167,6 +168,7 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 			if (params.workflow !== undefined || params.args !== undefined) throw new Error(scripts ? WORKFLOW_REFUSAL : STRUCTURED_REFUSAL);
 			if (typeof params.tasks === "string") throw new Error("subagent: pass tasks as a JSON array of objects, not a string.");
 			if (Array.isArray(params.tasks)) rejectMixedBatch(params.agent, params.task);
+			if (params.agent !== null && typeof params.agent === "object") checkInlineAgent(params.agent);
 		},
 		call: ({ tasks, agent, task, options: rawOptions, output, ...rest }) => {
 			// A tool_call hook can still change the validated input.

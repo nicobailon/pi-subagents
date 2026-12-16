@@ -101,7 +101,7 @@ const named = (value: unknown, key: string): string | undefined => typeof value 
 
 // The field each subagent tool's call row shows after the tool name; a rare tool's op comes first.
 const CALL_ROW_FIELDS: Record<string, (args: Record<string, unknown>) => Array<string | undefined>> = {
-	subagent: (args) => [Array.isArray(args.tasks) ? `parallel ×${args.tasks.length}` : text(args.agent) ?? "?"],
+	subagent: (args) => [Array.isArray(args.tasks) ? `parallel ×${args.tasks.length}` : text(args.agent) ?? named(args.agent, "name") ?? "?"],
 	subagent_workflow: (args) => [text(args.file) ?? text(args.name) ?? (args.script !== undefined ? "(script)" : "(reply block)"), args.validate === true ? "validate" : undefined],
 	subagent_agents: (args) => [text(args.agent) ?? (text(args.search) ? `search ${args.search}` : undefined)],
 	subagent_status: (args) => [shortId(args.id), text(args.view)],

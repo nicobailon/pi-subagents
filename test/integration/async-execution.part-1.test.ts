@@ -1301,6 +1301,54 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		}
 	});
 
+	it("isolates concurrent inline definitions with the same name and refuses profile collisions", { skip: !isAsyncAvailable() || !createSubagentExecutor }, async () => {
+		const agents = [makeAgent("existing", { aliases: ["alias"] })];
+		const executor = makeAsyncExecutor(agents);
+		const ctx = makeMinimalCtx(tempDir);
+		const launch = (name: string, tool: string) => executor.executePublic(
+			`inline-${name}-${tool}`,
+			{ agent: name, inlineAgent: { name, instructions: `Only use ${tool} for this audit.`, tools: [tool] }, task: "Check queries", async: true, acceptance: false },
+			new AbortController().signal, undefined, ctx,
+		);
+		for (const name of ["worker", "existing", "alias"]) {
+			const refused = await launch(name, "read");
+			assert.equal(refused.isError, true);
+			assert.match(refused.content[0]?.text ?? "", /conflicts with an existing agent/);
+		}
+		const disabled = await makeAsyncExecutor(agents, { disabledFeatures: ["agent-management"] }).executePublic(
+			"disabled", { agent: "auditor", inlineAgent: { name: "auditor", instructions: "Review.", tools: [] }, task: "Inspect" },
+			new AbortController().signal, undefined, ctx,
+		);
+		assert.equal(disabled.isError, true);
+		assert.match(disabled.content[0]?.text ?? "", /agent-management disabled/);
+		const handle = registerSubagentCapabilityCeiling({ sessionId: ctx.sessionManager.getSessionId(), source: "host", ceiling: { allowedAgents: ["existing", "auditor"] } });
+		try {
+			const refused = await launch("auditor", "read");
+			assert.equal(refused.isError, true);
+			assert.match(refused.content[0]?.text ?? "", /agent allowlist/);
+		} finally {
+			handle.dispose();
+		}
+		assert.equal(mockPi.callCount(), 0);
+		mockPi.onCall({ output: "done" });
+		const ids = await Promise.all(["read", "grep"].map(async (tool) => {
+			const result = await launch("auditor", tool);
+			const id = result.details?.asyncId;
+			assert.ok(id, result.content[0]?.text);
+			const payload = await readAsyncPayload(id);
+			assert.equal(payload.success, true, payload.error);
+			assert.deepEqual(payload.capabilityAudit?.effectiveTools, [tool]);
+			return id;
+		}));
+		assert.notEqual(ids[0], ids[1]);
+		assert.deepEqual(agents.map((agent) => agent.name), ["existing"]);
+		for (const index of [0, 1]) {
+			const call = await waitForMockPiCall(mockPi, index);
+			const [tool] = readMockPiRequiredTools(mockPi, index);
+			assert.ok(call.systemPrompts.some((prompt) => prompt.text?.includes(`Only use ${tool} for this audit.`)));
+		}
+	});
+
 	it("narrows simultaneous launches independently without changing a named agent", { skip: !isAsyncAvailable() || !createSubagentExecutor }, async () => {
 		const agent = makeAgent("mapper", { tools: ["read", "grep", "write", "bash"], excludeTools: ["bash"] });
 		const executor = makeAsyncExecutor([agent, makeAgent("worker"), makeAgent("delegate", { tools: ["subagent"] })]);

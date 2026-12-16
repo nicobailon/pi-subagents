@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { resolveInlineAgent, type InlineAgent } from "../../agents/inline-agent.ts";
 import { isSubagentToolName } from "../../shared/subagent-tool-names.ts";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -338,6 +339,7 @@ export interface SubagentParamsLike {
 	agent?: string;
 	task?: string;
 	tools?: string[];
+	inlineAgent?: InlineAgent;
 	capabilities?: boolean;
 	search?: string;
 	extensionBindings?: ExtensionBindings;
@@ -7964,7 +7966,25 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		const effectiveCwd = effectiveParams.cwd ?? ctx.cwd;
 		const parentSessionFile = ctx.sessionManager.getSessionFile() ?? null;
 		const discovered = deps.discoverAgents(effectiveCwd, scope, requestParentModel?.provider);
-		const discoveredAgents = discovered.agents;
+		let discoveredAgents = discovered.agents;
+		if (effectiveParams.inlineAgent !== undefined) {
+			if (disabledFeatures.features.has("agent-management") || deps.allowMutatingManagementActions === false) {
+				return buildRequestedModeError(effectiveParams, "Inline agents are unavailable with agent-management disabled or in child-safe fanout.");
+			}
+			if (effectiveParams.agent !== effectiveParams.inlineAgent?.name || effectiveParams.agentScope !== undefined
+				|| effectiveParams.machine !== undefined || effectiveParams.requireLauncher || effectiveParams.extensionBindings || effectiveParams.tools !== undefined) {
+				return buildRequestedModeError(effectiveParams, "Inline agents require a local launch without agentScope, machine, requireLauncher, extensionBindings or options.tools.");
+			}
+			try {
+				const agent = resolveInlineAgent(effectiveParams.inlineAgent, discovered, {
+					cwd: effectiveCwd, scope: discovered.scope ?? scope, preferredModelProvider: requestParentModel?.provider, projectTrusted: sessionProjectTrust(ctx),
+				}, deps.pi.getActiveTools?.() ?? []);
+				discoveredAgents = [...discovered.agents, agent];
+				effectiveParams = { ...effectiveParams, tools: agent.tools };
+			} catch (error) {
+				return buildRequestedModeError(effectiveParams, error instanceof Error ? error.message : String(error));
+			}
+		}
 		const unknownAgentDiagnosticContext = diagnosticContextFromDiscovery(discovered, effectiveCwd, scope);
 		const canonicalParams = canonicalizeExecutionParams(effectiveParams, discoveredAgents, discovered.agentDiagnostics, unknownAgentDiagnosticContext);
 		if (canonicalParams.error) return buildRequestedModeError(effectiveParams, canonicalParams.error);
@@ -8039,7 +8059,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			effectiveParams = {
 				...effectiveParams,
 				capabilityCeiling: intersectSubagentCapabilityCeilings(effectiveParams.capabilityCeiling, {
-					version: 1, allowedTools: effectiveParams.tools, denyExtensions: false, sources: ["options.tools"],
+					version: 1, allowedTools: effectiveParams.tools, denyExtensions: false, sources: [effectiveParams.inlineAgent ? "agent.tools" : "options.tools"],
 				}),
 			};
 		}
@@ -8062,6 +8082,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			intersectSubagentCapabilityCeilings(effectiveParams.capabilityCeiling, resolveCurrentSubagentCapabilityCeiling(requestPiSessionId)),
 			deps.childRuntime?.capabilityCeiling,
 		);
+		// An allowlist authorizes existing definitions, not a caller-supplied role with a matching name.
+		const inlineDenied = () => effectiveParams.inlineAgent !== undefined && launchCapabilityCeiling()?.allowedAgents !== undefined;
+		const inlineDeniedResult = () => buildRequestedModeError(effectiveParams, "Inline agents are unavailable under an agent allowlist. Use a permitted named agent.");
+		if (inlineDenied()) return inlineDeniedResult();
 		const assertLaunchableAgentsAllowedBeforeFork = (): void => {
 			if (!contextPolicy.usesFork) return;
 			const ceiling = launchCapabilityCeiling();
@@ -8314,6 +8338,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			}
 		};
 
+		if (inlineDenied()) {
+			activeAsyncCapacity?.rollback();
+			return inlineDeniedResult();
+		}
 		const reservation = reserveSpawnBudget(
 			deps.state,
 			deps.config,

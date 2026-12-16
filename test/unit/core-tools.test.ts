@@ -371,6 +371,26 @@ describe("the parent session's subagent tools", () => {
 		}
 	});
 
+	it("runs a one-off role through Pi validation without making it a named profile", { timeout: 60_000 }, async () => {
+		mockPi.reset();
+		mockPi.onCall({ output: "done" });
+		const agent = { name: "sql-auditor", instructions: "Review database indexes.", tools: ["read"] };
+		const session = await startParent([
+			["subagent", { agent, task: "Check queries", context: "fork", async: false }],
+			["subagent", { agent: agent.name, task: "Repeat", async: false }],
+			["subagent", { agent: { ...agent, tools: ["bash"] }, task: "Check queries", async: false }],
+			"done",
+		], { persisted: true });
+		await session.prompt("go");
+		const [inline, missing, forbidden] = results(session);
+		assert.equal(inline!.isError, false, inline!.text);
+		assert.match(inline!.text, /Fork: the child got a copy/);
+		assert.match(missing!.text, /Unknown agent: sql-auditor/);
+		assert.match(forbidden!.text, /not active in the parent/);
+		assert.equal(mockPi.callCount(), 1);
+		assert.equal(fs.existsSync(path.join(agentDir, "agents", "sql-auditor.md")), false);
+	});
+
 	it("launch several labeled children from tasks, and end a foreground reply with how to continue it, with no tips and no notes on the notice", { timeout: 60_000 }, async () => {
 		mockPi.reset();
 		mockPi.onCall({ output: "done" });

@@ -33,6 +33,22 @@ const OPTION_SAMPLES: Record<string, unknown> = {
 };
 
 describe("subagent tool options", () => {
+	it("accepts only a name, instructions and explicit Pi builtins for a one-off agent", () => {
+		const launch = coreFronts().find((front) => front.name === "subagent")!;
+		const agent = { name: "sql-auditor", instructions: "Review indexes.", tools: ["read", "grep"] };
+		const call = (definition: object, options = {}) => flattenSubagentToolOptions(launch.call({ agent: definition, task: "Check SQL", options }));
+		assert.deepEqual(call(agent, { skill: false }), { agent: agent.name, inlineAgent: agent, task: "Check SQL", skill: false });
+		for (const extra of ["runner", "extensions", "permissions", "allowNestedSubagents", "systemPrompt", "machine"]) {
+			assert.throws(() => call({ ...agent, [extra]: true }), /inline agent/);
+		}
+		for (const tools of [["./evil.ts"], ["subagent"], ["intercom"], ["read", "read"], "*", undefined]) {
+			assert.throws(() => call({ ...agent, tools }), /inline agent/);
+		}
+		assert.throws(() => call({ ...agent, name: "../alias" }), /inline agent/);
+		assert.throws(() => call({ ...agent, instructions: " " }), /inline agent/);
+		assert.throws(() => call(agent, { tools: ["write"] }), /options.tools/);
+	});
+
 	it("accepts tool names on single launches only, not profile or authority fields", () => {
 		const launch = coreFronts().find((front) => front.name === "subagent")!;
 		const single = { agent: "scout", task: "trace login", label: "worker" };

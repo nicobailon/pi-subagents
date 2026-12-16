@@ -34,6 +34,7 @@ Every session declares these, plus `contact_supervisor`, except one that starts 
 Starts children: one with `agent` and `task`, or several in parallel with `tasks`. Without `async`, the run goes to the background and its completion wakes the session. With `async: false`, the call waits and returns the result.
 
 ```ts
+subagent({ agent: { name: "query-auditor", instructions: "Review SQL for missing indexes.", tools: ["read", "grep"] }, task: "Check queries in src/db and cite the slow paths.", async: true })
 subagent({ agent: "scout", label: "Login mapper", task: "Trace login in src/auth. Return entry points with line numbers.", options: { tools: ["read", "grep"] } })
 subagent({ agent: "worker", task: "Fix the retry bug in src/login.ts and run npm test", worktree: true, label: "Fix login retry" })
 subagent({ tasks: [{ agent: "reviewer", task: "Review correctness" }, { agent: "reviewer", task: "Review the tests" }] })
@@ -43,7 +44,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: { 
 
 | Field | Type | Default | What it does |
 |-------|------|---------|--------------|
-| `agent` | string | - | Agent name: scout reads, worker edits, reviewer reviews; `subagent_agents` lists all. Goes with `task`; excludes `tasks`. |
+| `agent` | string or object | - | A name (scout reads, worker edits, reviewer reviews; `subagent_agents` lists all) or a [one-off agent](#one-off-agents). Goes with `task`; excludes `tasks`. |
 | `task` | string | agent default | The child starts cold: goal, paths, what to return. |
 | `tasks` | array of `{ agent, task, cwd?, model?, label? }`, at least 1 | - | Children that run in parallel; their results come back in order. Use `label` inside each item to name that child. Excludes top-level `agent` and `task`. An item without `model` takes the top-level `model`, else falls back as `model` below. With `workflow-scripts` disabled, see [Chain and tasks without workflow scripts](configuration.md#chain-and-tasks-without-workflow-scripts). |
 | `cwd` | string | session cwd | The child's working directory. With `options.machine`, the directory on that machine. |
@@ -55,6 +56,14 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: { 
 | `timeoutMs` | integer ≥ 1 | config `timeoutMs`, else 30 min in the foreground; in the background none in an interactive session, 30 min without a UI | Run deadline in milliseconds. Time a child spends waiting for a supervisor reply (`contact_supervisor`, an `intercom` ask) does not count. An interactive background run with no deadline gets a check-in every 30 minutes instead; see [`timeoutMs`](configuration.md#timeoutms). Running out of time ends the run. |
 | `async` | boolean | background | Omit: runs in the background. `false`: waits for the result here (not from codemode scripts). A local foreground child runs inside the parent Pi process and never loads the parent's ambient extensions, but it does inherit the providers those extensions registered. Agents that need MCP tools (`mcpDirectTools`, or MCP tools from an adapter such as pi-mcp-adapter) must run in the background, where the runner process loads them. |
 | `options` | object | - | Rare launch fields: the table below. An unknown key is refused. |
+
+#### One-off agents
+
+For one local Pi child, pass `agent: { name, instructions, tools }` instead of a profile name. Pi appends the role instructions to its prompt. Put the assignment in `task`, and use the usual `model` (including a thinking suffix), `context`, `async` and `options.skill`. The name belongs to that run, not the agent catalog. Concurrent runs can use the same name; address them by run ID. Run artifacts still record the launch.
+
+- Choose a new name (1–64 letters, digits, hyphens or underscores, starting with an ASCII letter). Existing agents and aliases are reserved. Instructions must be nonblank and at most 16,384 characters.
+- List the builtins the child can use: `read`, `grep`, `find`, `ls`, and, only when active in the parent, `bash`, `edit`, `write`. Use `[]` for none. Host restrictions still apply. A tool list is not an OS sandbox.
+- No runner, extension, permission, or nested delegation fields. Use separate calls, not `tasks` or workflows. Omit `options.tools`, `agentScope`, `machine`, `extensionBindings` and `requireLauncher`. Not available under an agent allowlist, in child-safe fanout or with `agent-management` disabled.
 
 #### Launch options
 
