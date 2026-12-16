@@ -1162,6 +1162,43 @@ export default function() {
 		}
 	});
 
+	it("frees the capacity slot of a resume refused because the model cannot take Fast", { timeout: 60_000, skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
+		mockPi.onCall({ output: "First pass done" });
+		mockPi.onCall({ output: "Resumed pass done" });
+		fs.rmSync(path.join(ACTIVE_ASYNC_CAPACITY_DIR, activeAsyncCapacitySessionKey("session-cap-fast")), { recursive: true, force: true });
+		const executor = createSubagentExecutor!({
+			pi: { events: createEventBus(), getSessionName: () => undefined },
+			state: { baseCwd: tempDir, currentSessionId: "session-cap-fast", asyncJobs: new Map(), fleetJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null },
+			config: { maxActiveAsyncRunsPerSession: 1 },
+			asyncByDefault: false,
+			tempArtifactsDir: tempDir,
+			getSubagentSessionRoot: () => path.join(tempDir, "sessions"),
+			expandTilde: (p: string) => p,
+			discoverAgents: () => ({ agents: [makeAgent("worker", { model: "anthropic/claude-sonnet-4" })] }),
+		});
+		const context = makeMinimalCtx(tempDir);
+		context.sessionManager.getSessionId = () => "session-cap-fast";
+		context.modelRegistry.getAvailable = () => [{ provider: "anthropic", id: "claude-sonnet-4", api: "anthropic-messages" }];
+		const previousDepth = process.env.PI_SUBAGENT_DEPTH;
+		process.env.PI_SUBAGENT_DEPTH = "0";
+		try {
+			const first = await executor.execute("cap-fast-first", { agent: "worker", task: "First pass", async: false }, new AbortController().signal, undefined, context);
+			const runId = first.details?.runId;
+			assert.ok(runId, first.content[0]?.type === "text" ? first.content[0].text : "");
+			await assert.rejects(
+				executor.execute("cap-fast-refused", { action: "resume", id: runId, message: "More", fast: true }, new AbortController().signal, undefined, context),
+				/Cannot forward fast mode: 'anthropic\/claude-sonnet-4' uses 'anthropic-messages'/,
+			);
+			const resumed = await executor.execute("cap-fast-valid", { action: "resume", id: runId, message: "More" }, new AbortController().signal, undefined, context);
+			assert.equal(resumed.isError, undefined, resumed.content[0]?.type === "text" ? resumed.content[0].text : "");
+			assert.equal((await readAsyncPayload(resumed.details!.asyncId!)).success, true);
+		} finally {
+			if (previousDepth === undefined) delete process.env.PI_SUBAGENT_DEPTH;
+			else process.env.PI_SUBAGENT_DEPTH = previousDepth;
+			fs.rmSync(path.join(ACTIVE_ASYNC_CAPACITY_DIR, activeAsyncCapacitySessionKey("session-cap-fast")), { recursive: true, force: true });
+		}
+	});
+
 	it("scheduled executor launches retain the live active session ownership", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
 		mockPi.onCall({ output: "Scheduled work completed" });
 		const liveCwd = path.join(tempDir, "live-project");

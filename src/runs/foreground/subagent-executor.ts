@@ -2473,7 +2473,8 @@ async function resumeAsyncRun(input: {
 	const inheritedOutputPath = input.params.output === undefined && input.params.workflowParentRunId === undefined
 		? (target.source === "foreground" ? target.savedOutputPath : undefined) ?? resolveSingleOutputPath(inheritedOutput, input.requestCwd, effectiveCwd, revivalOutputBaseDir)
 		: undefined;
-	const result = await executeAsyncSingle(runId, compactOptional<Parameters<typeof executeAsyncSingle>[1]>({
+	const currentSessionId = input.deps.state.currentSessionId;
+	const launchRevival = () => executeAsyncSingle(runId, compactOptional<Parameters<typeof executeAsyncSingle>[1]>({
 		agent: target.agent,
 		// A resume may name a machine; a pane on this machine restores the child's transcript (serializeHerdrPiLaunch).
 		machine: input.params.machine,
@@ -2487,7 +2488,7 @@ async function resumeAsyncRun(input: {
 		ctx: compactOptional<Parameters<typeof executeAsyncSingle>[1]["ctx"]>({
 			pi: input.deps.pi,
 			cwd: input.requestCwd,
-			currentSessionId: input.deps.state.currentSessionId,
+			currentSessionId,
 			parentSessionId: input.ctx.sessionManager.getSessionId() ?? undefined,
 			parentSessionFile: input.ctx.sessionManager.getSessionFile() ?? undefined,
 			currentModelProvider: parentModel?.provider,
@@ -2564,6 +2565,15 @@ async function resumeAsyncRun(input: {
 		workflowKey: input.params.workflowKey,
 		activeAsyncCapacity,
 	}));
+	let result: Awaited<ReturnType<typeof launchRevival>>;
+	try {
+		result = await launchRevival();
+	} catch (error) {
+		// A launch that throws (e.g. Fast refused for the model's adapter) started no runner, so its reserved or
+		// transferred slot must not stay occupied; the launch path frees an unstarted slot the same way.
+		if (activeAsyncCapacity && !activeAsyncCapacity.owner.runnerStartedAt) activeAsyncCapacity.rollback();
+		throw error;
+	}
 	const notifyLaunch = (): void => input.onLaunch?.({ agent: target.agent, sessionFile: revivalSessionFile, async: true, runId });
 	if (result.isError) {
 		const startedStatus = readStatus(revivalAsyncDir);
