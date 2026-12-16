@@ -89,7 +89,7 @@ import {
 } from "../shared/long-running-guard.ts";
 import { acceptanceFailureMessage, buildSkippedAcceptanceLedger, captureStagedIndexBaseline, evaluateAcceptance, formatAcceptancePrompt, resolveEffectiveAcceptance, stripAcceptanceReport, validateAcceptanceInput, typedVerifyOutput } from "../shared/acceptance.ts";
 import { PROMPT_REDACTED } from "../../shared/utils.ts";
-import { unavailableToolError, unavailableToolName } from "../shared/unavailable-tool.ts";
+import { unavailableToolStreak } from "../shared/unavailable-tool.ts";
 import { attachContractProjections, isAgentContract } from "../shared/agent-contract.ts";
 import { initialToolBudgetState, isToolBudgetBlockedMessage, toolBudgetState } from "../shared/tool-budget.ts";
 import { resolveWatchdogConfig } from "../../watchdog/settings.ts";
@@ -606,6 +606,7 @@ async function runSingleAttempt(
 		let activityTimer: NodeJS.Timeout | undefined;
 		let timeoutTimer: PausableTimer | undefined;
 		let timeoutHardFinishTimer: NodeJS.Timeout | undefined;
+		const unavailableToolStop = unavailableToolStreak();
 		const clearTimeoutTimers = () => {
 			if (timeoutTimer) {
 				remainingTimeoutMs = timeoutTimer.remainingMs();
@@ -1210,9 +1211,9 @@ async function runSingleAttempt(
 				// toolResult message after tool_execution_end; it emits no separate result event.
 				if (evt.message.role === "toolResult") {
 					const resultText = extractTextFromContent(evt.message.content);
-					const unavailableTool = unavailableToolName(evt.message);
-					if (unavailableTool) {
-						result.error = unavailableToolError(unavailableTool);
+					const unavailableToolError = unavailableToolStop(evt.message);
+					if (unavailableToolError) {
+						result.error = unavailableToolError;
 						result.finalOutput = result.error;
 						abortChild();
 						if (!timeoutHardFinishTimer) {

@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { runSync } from "../../src/runs/foreground/execution.ts";
 import { makeAgentConfigs } from "../support/helpers.ts";
-import { runChildSession } from "../../src/runs/background/run-child-session.ts";
+import { runChildSession, type StepSteerHandler } from "../../src/runs/background/run-child-session.ts";
 import { unavailableToolName } from "../../src/runs/shared/unavailable-tool.ts";
 import type { ChildSession, ChildSessionFactory } from "../../src/runs/shared/child-session.ts";
 import type { InProcessChildLaunch } from "../../src/runs/shared/child-launch.ts";
@@ -14,8 +14,21 @@ const launch = { capture: { finalDrainHeld: () => false }, session: {
 	runtime: { fanoutChild: false, fast: false, depth: 1 },
 } } as InProcessChildLaunch;
 
+const missingCall = (id: string, tool = "subagent") => [
+	{ role: "assistant", content: [{ type: "toolCall", id, name: tool, arguments: {} }], stopReason: "toolUse" },
+	{ role: "toolResult", toolCallId: id, toolName: tool, content: [{ type: "text", text: `Tool ${tool} not found` }], isError: true },
+];
+const workingCall = (id: string) => [
+	{ role: "assistant", content: [{ type: "toolCall", id, name: "read", arguments: { path: "README.md" } }], stopReason: "toolUse" },
+	{ role: "toolResult", toolCallId: id, toolName: "read", content: [{ type: "text", text: "# README" }], isError: false },
+];
+
 for (const mode of ["foreground", "background"] as const) {
-	it(`${mode}: stops on the first unavailable tool result instead of retrying`, { timeout: 5_000 }, async () => {
+	const run = (factory: ChildSessionFactory, task: string) => mode === "foreground"
+		? runSync(process.cwd(), makeAgentConfigs(["worker"]), "worker", task, { childSessionFactory: factory })
+		: runChildSession({ factory, launch, prompt: task, appendChildEvent() {}, writeOutputLine() {} });
+
+	it(`${mode}: stops after three unavailable tool results in a row instead of retrying until the timeout`, { timeout: 5_000 }, async () => {
 		let listener: Parameters<ChildSession["subscribe"]>[0] = () => {};
 		const messages: ChildSession["messages"] = [];
 		let iterations = 0;
@@ -23,14 +36,13 @@ for (const mode of ["foreground", "background"] as const) {
 		const session: ChildSession = {
 			subscribe(handler) { listener = handler; return () => {}; },
 			async prompt() {
-				for (let index = 0; index < 5; index++) {
+				for (let index = 0; index < 6; index++) {
 					if (aborts > 0) throw new Error("aborted by the mock session");
 					iterations++;
-					const call = { role: "assistant", content: [{ type: "toolCall", id: `call-${index}`, name: "subagent", arguments: {} }], stopReason: "toolUse" };
-					const result = { role: "toolResult", toolCallId: `call-${index}`, toolName: "subagent", content: [{ type: "text", text: "Tool subagent not found" }], isError: true };
-					messages.push(call, result);
-					listener({ type: "message_end", message: call });
-					listener({ type: "message_end", message: result });
+					for (const message of missingCall(`call-${index}`)) {
+						messages.push(message);
+						listener({ type: "message_end", message });
+					}
 					await new Promise((resolve) => setImmediate(resolve));
 				}
 				const done = fauxAssistantMessage("This retry must not be reached");
@@ -41,15 +53,37 @@ for (const mode of ["foreground", "background"] as const) {
 			async abort() { aborts++; },
 			messages, sessionId: `unavailable-${mode}`, modelId: "mock/model",
 		};
-		const factory: ChildSessionFactory = { create: async () => session, async dispose() {} };
-		const result = mode === "foreground"
-			? await runSync(process.cwd(), makeAgentConfigs(["worker"]), "worker", "Stop the unavailable call", { childSessionFactory: factory })
-			: await runChildSession({ factory, launch, prompt: "Stop the unavailable call", appendChildEvent() {}, writeOutputLine() {} });
+		const result = await run({ create: async () => session, async dispose() {} }, "Stop the unavailable call");
 
 		assert.equal(result.exitCode, 1);
-		assert.equal(iterations, 1, "the unavailable call must not become a retry loop");
+		assert.equal(iterations, 3, "the unavailable calls must not become a retry loop");
 		assert.equal(aborts, 1, "the runner must abort the child session");
-		assert.match(result.error ?? result.finalOutput ?? "", /unavailable tool.*subagent/i);
+		assert.match(result.error ?? result.finalOutput ?? "", /unavailable tools 3 times in a row \('subagent'\)/);
+	});
+
+	it(`${mode}: keeps a child that recovers after unavailable tool calls`, { timeout: 5_000 }, async () => {
+		let listener: Parameters<ChildSession["subscribe"]>[0] = () => {};
+		const messages: ChildSession["messages"] = [];
+		let aborts = 0;
+		const session: ChildSession = {
+			subscribe(handler) { listener = handler; return () => {}; },
+			async prompt() {
+				// Two misses, a working call that resets the count, two more misses, then the answer.
+				const turns = [...missingCall("miss-1"), ...missingCall("miss-2", "Bash"), ...workingCall("read-1"), ...missingCall("miss-3"), ...missingCall("miss-4"), fauxAssistantMessage("Recovered with the tools I have")];
+				for (const message of turns) {
+					messages.push(message);
+					listener({ type: "message_end", message });
+				}
+			},
+			async steer() {}, async followUp() {}, async dispose() {},
+			async abort() { aborts++; },
+			messages, sessionId: `recovers-${mode}`, modelId: "mock/model",
+		};
+		const result = await run({ create: async () => session, async dispose() {} }, "Recover from a wrong tool name");
+
+		assert.equal(result.exitCode, 0);
+		assert.equal(aborts, 0);
+		assert.match(result.finalOutput ?? "", /Recovered with the tools I have/);
 	});
 
 	it(`${mode}: does not stop for an ordinary failed tool result`, { timeout: 5_000 }, async () => {
@@ -69,16 +103,63 @@ for (const mode of ["foreground", "background"] as const) {
 			async abort() { aborts++; },
 			messages, sessionId: `ordinary-failure-${mode}`, modelId: "mock/model",
 		};
-		const factory: ChildSessionFactory = { create: async () => session, async dispose() {} };
-		const result = mode === "foreground"
-			? await runSync(process.cwd(), makeAgentConfigs(["worker"]), "worker", "Continue after an ordinary failure", { childSessionFactory: factory })
-			: await runChildSession({ factory, launch, prompt: "Continue after an ordinary failure", appendChildEvent() {}, writeOutputLine() {} });
+		const result = await run({ create: async () => session, async dispose() {} }, "Continue after an ordinary failure");
 
 		assert.equal(result.exitCode, 0);
 		assert.equal(aborts, 0);
 		assert.match(result.finalOutput ?? "", /Completed after an ordinary tool failure/);
 	});
 }
+
+it("background: does not report a steer that Pi drains after the unavailable-tool stop as delivered", { timeout: 5_000 }, async () => {
+	let register!: (handler: StepSteerHandler) => void;
+	const registered = new Promise<StepSteerHandler>((resolve) => { register = resolve; });
+	let markTwoMisses!: () => void;
+	const twoMisses = new Promise<void>((resolve) => { markTwoMisses = resolve; });
+	let steerQueued!: () => void;
+	const queuedSteer = new Promise<void>((resolve) => { steerQueued = resolve; });
+	let listener: ((event: any) => void) | undefined;
+	let steeredText: string | undefined;
+	const outcomes: unknown[] = [];
+	const session: ChildSession = {
+		subscribe(callback) { listener = callback; return () => {}; },
+		async prompt() {
+			for (const message of [...missingCall("miss-1"), ...missingCall("miss-2")]) listener?.({ type: "message_end", message });
+			markTwoMisses();
+			await queuedSteer;
+			for (const message of missingCall("miss-3")) listener?.({ type: "message_end", message });
+			// Pi's order after an abort: the queued steer as a user message, then an aborted assistant.
+			listener?.({ type: "message_end", message: { role: "user", content: [{ type: "text", text: steeredText }] } });
+			listener?.({ type: "message_end", message: { role: "assistant", content: [], stopReason: "aborted", errorMessage: "This operation was aborted", model: "mock/model" } });
+			listener?.({ type: "agent_end", messages: [], willRetry: false });
+		},
+		async steer(text) { steeredText = text; },
+		async followUp() {}, async abort() {}, async dispose() {},
+		messages: [], sessionId: "steer-after-unavailable-stop", modelId: "mock/model",
+	};
+	const factory: ChildSessionFactory = { async create() { return session; }, async dispose() {} };
+	const run = runChildSession({
+		factory, launch, prompt: "Call the parent's tool",
+		appendChildEvent() {}, writeOutputLine() {},
+		registerSteer(handler) { if (handler) register(handler); },
+		onSteerOutcome(_request, outcome) { outcomes.push(outcome); },
+	});
+	const steer = await registered;
+	await twoMisses;
+	const queued = await steer({ type: "steer", id: "steer-1", ts: Date.now(), message: "Use read instead." });
+	assert.equal(queued.state, "queued");
+	assert.ok(steeredText);
+	steerQueued();
+	const result = await run;
+
+	assert.equal(result.exitCode, 1);
+	assert.match(result.error ?? "", /unavailable tools 3 times in a row/);
+	assert.deepEqual(outcomes, [{
+		state: "failed",
+		failureKind: "unconsumed",
+		message: "child stopped after repeated unavailable tool calls before acting on steering",
+	}]);
+});
 
 it("matches only Pi's exact unavailable-tool result", () => {
 	const result = (text: string, isError = true, toolName = "subagent") => ({
