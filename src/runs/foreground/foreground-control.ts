@@ -22,6 +22,7 @@ function copyProgress(target: ForegroundChildControl, progress: AgentProgress | 
 	target.sessionName = progress.sessionName;
 	target.currentActivityState = progress.activityState;
 	target.lastActivityAt = progress.lastActivityAt;
+	target.progressText = progress.progressText;
 	target.currentTool = progress.currentTool;
 	target.currentToolStartedAt = progress.currentToolStartedAt;
 	target.currentPath = progress.currentPath;
@@ -43,6 +44,7 @@ function syncCurrentChild(control: ForegroundRunControl, child: ForegroundChildC
 	control.description = child.description;
 	control.currentActivityState = child.currentActivityState;
 	control.lastActivityAt = child.lastActivityAt;
+	control.progressText = child.progressText;
 	control.currentTool = child.currentTool;
 	control.currentToolStartedAt = child.currentToolStartedAt;
 	control.currentPath = child.currentPath;
@@ -67,6 +69,7 @@ function clearCurrentChild(control: ForegroundRunControl): void {
 	control.currentIndex = undefined;
 	control.currentActivityState = undefined;
 	control.lastActivityAt = undefined;
+	control.progressText = undefined;
 	control.currentTool = undefined;
 	control.currentToolStartedAt = undefined;
 	control.currentPath = undefined;

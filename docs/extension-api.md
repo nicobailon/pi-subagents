@@ -176,6 +176,8 @@ When `ping.capabilities.fleetStatus` is `{ version: 1 }`, successful `status` re
 
 Entries are bounded, current-session public display records with an opaque reconciliation `key`, resolved `agent`, optional `role`, `model`, `effort`, caller-facing `goal`, safe `startedAt`, and `{ input, output, total }` tokens. `totalActive` and `omitted` preserve overflow information beyond the bounded entry window.
 
+An entry's optional `activity` says what that child is doing now: its latest progress report (from a `contact_supervisor` progress update), the tool it is running, or both joined by ` · `, as in `Checking the login redirect · read`. It is sanitized, bounded display text, never tool arguments or paths, and is left out when the child has reported nothing and runs no tool. Successive `status` reads follow the child from tool to tool; for a background child `subagent:jobs-changed` signals the change, and a foreground child's change arrives as an update to the parent's tool call (see [Refresh a host view without polling](#refresh-a-host-view-without-polling)). Show it as text; don't parse it.
+
 The DTO intentionally never exposes run, async, or tool IDs. Clients must ignore unknown fields and fall back to status text when the capability is absent.
 
 `data.asyncSnapshot` is a separate bounded projection included on successful status replies when available. Its `runs[].id` contains the async run id; unlike the fleet DTO, it is not an opaque display key. Fleet keys remain opaque and must not be interpreted as run or async identifiers.
