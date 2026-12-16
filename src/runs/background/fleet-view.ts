@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { safeTerminalText, truncateDisplayText } from "../../shared/display-text.ts";
-import { formatDuration, formatModelThinking, formatTokens, shortenPath } from "../../shared/formatters.ts";
+import { formatDuration, formatFastSetting, formatModelThinking, formatTokens, shortenPath } from "../../shared/formatters.ts";
 import { formatActivityLabel } from "../../shared/status-format.ts";
 import {
 	DIRS,
@@ -368,7 +368,7 @@ function formatAsyncFleetLines(runs: AsyncRunSummary[], now = Date.now()): strin
 			const phase = step.phase ? `[${step.phase}] ` : "";
 			const stepActivity = formatActivityFacts(step);
 			const modelThinking = formatModelThinking(step.model, step.thinking);
-			const parts = [`${step.index}. ${phase}${display}${stepContext ? ` ${stepContext}` : ""}`, step.status, externalCliStepFacts(step, now), stepActivity, modelThinking].filter(Boolean);
+			const parts = [`${step.index}. ${phase}${display}${stepContext ? ` ${stepContext}` : ""}`, step.status, externalCliStepFacts(step, now), stepActivity, modelThinking, formatFastSetting(step.fast, !!step.fastControlId)].filter(Boolean);
 			lines.push(`  ${parts.join(" | ")}`);
 			const output = path.join(run.asyncDir, `output-${step.index}.log`);
 			if (fs.existsSync(output)) lines.push(`    output: ${shortenPath(output)}`);
@@ -474,6 +474,7 @@ function stepStateLine(mode: SubagentRunMode, index: number | undefined, step: A
 		step.status,
 		formatActivityFacts(step),
 		modelThinking,
+		formatFastSetting(step.fast, !!step.fastControlId),
 		step.error ? `error: ${step.error}` : undefined,
 	].filter(Boolean);
 	return parts.join(" | ");

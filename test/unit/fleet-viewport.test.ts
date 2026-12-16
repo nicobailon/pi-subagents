@@ -48,12 +48,20 @@ it("keeps intentional top resets paused even when content initially fits", () =>
 it("maps only visible stable roster keys and excludes borders and blank rows", () => {
 	const items = Array.from({ length: 50 }, (_, i) => ({ key: `key-${i}` }));
 	const layout = fleetLayout(100, 32, 49, items)!;
-	assert.equal(layout.rosterKeys.at(-1), "key-49");
-	assert.equal(layout.rosterKeys.length, layout.bodyHeight);
+	assert.equal(layout.rosterRows.at(-1)?.key, "key-49");
+	assert.equal(layout.rosterRows.length, layout.bodyHeight);
 	assert.equal(fleetContains(layout.roster, 0, 3), false);
 	assert.equal(fleetContains(layout.roster, layout.output.x - 1, 3), false);
 	assert.equal(fleetContains(layout.output, layout.output.x, 3), true);
 	assert.equal(fleetContains(layout.output, 99, 3), false);
 	assert.equal(fleetLayout(35, 32, 0, items), undefined);
-	assert.deepEqual(fleetLayout(60, 12, 0, [{ key: "one" }])!.rosterKeys, ["one"]);
+	assert.deepEqual(fleetLayout(60, 12, 0, [{ key: "one" }])!.rosterRows.map(row => row.key), ["one"]);
+});
+
+it("scrolls whole children and keeps both lines of the selection on screen", () => {
+	const items = [{ key: "a" }, { key: "b" }, { key: "c" }];
+	const render = (selected: number) => fleetLayout(80, 11, selected, items, item => item.key !== "b")!.rosterRows;
+	assert.deepEqual(render(0).map(row => row.key), ["a", "a", "b"]);
+	assert.deepEqual(render(2).map(row => row.key), ["b", "c", "c"]);
+	assert.deepEqual(render(2).at(-1), { key: "c", index: 2, subtitle: true });
 });

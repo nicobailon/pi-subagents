@@ -1407,6 +1407,84 @@ describe("native subagent fleet", () => {
 		}
 	});
 
+	it("keeps same-name tasks distinct, selects by model line, and toggles only that live child", async () => {
+		const state = stateForTest();
+		const child = (index: number, description: string, fast: boolean | undefined) => ({
+			index, agent: "worker", description, model: "openai-codex/gpt-6.3-astra:high", startedAt: 1, updatedAt: 1,
+			fastControl: { fast, setFast(enabled: boolean) { this.fast = enabled; } },
+		});
+		const first = child(0, "review frontend", undefined);
+		const second = child(1, "debug backend", true);
+		const activeChildren = new Map([[0, first], [1, second]]);
+		state.foregroundControls.set("run", { runId: "run", sessionId: state.currentSessionId!, mode: "parallel", startedAt: 1, updatedAt: 1, activeChildren });
+		const ctx = { ui: {
+			async confirm() {
+				activeChildren.set(1, child(1, "retry", false));
+				return true;
+			},
+			async custom(factory: (tui: unknown, theme: unknown) => SubagentFleetComponent) {
+				const component = factory({ terminal: { rows: 32, columns: 80 }, requestRender() {} }, theme);
+				const toggle = async () => {
+					component.handleInput("f");
+					await new Promise(resolve => setImmediate(resolve));
+					return component.render(100).join("\n");
+				};
+				try {
+					for (const width of [80, 100]) {
+						const lines = component.render(width);
+						const roster = lines.map(line => line.split("│")[1]);
+						assert.ok(lines.every(line => visibleWidth(line) <= width));
+						assert.match(roster[3]!, /worker.*review/);
+						assert.match(roster[4]!, /gpt-6\.3-astra\s+Fast unset/);
+						assert.match(roster[5]!, /worker.*debug/);
+						assert.match(roster[6]!, /gpt-6\.3-astra\s+Fast on/);
+						assert.match(lines.at(-2)!, /f Fast/);
+					}
+					component.handleMouse({ type: "click", button: "left", x: 6, y: 6, width: 100, height: 27 } as TuiMouseEvent);
+					state.authorityPolicy = { steerRun: "forbid" };
+					assert.match(await toggle(), /forbids/);
+					assert.equal(second.fastControl.fast, true);
+					state.authorityPolicy = { steerRun: "auto" };
+					assert.match(await toggle(), /gpt-6\.3-astra\s+Fast off/);
+					assert.equal(second.fastControl.fast, false);
+					assert.equal(first.fastControl.fast, undefined);
+					state.authorityPolicy = { steerRun: "confirm" };
+					assert.match(await toggle(), /attempt has changed/);
+					assert.equal(activeChildren.get(1)!.fastControl.fast, false, "confirmation must not switch a retry");
+				} finally { component.dispose(); }
+			},
+		} };
+		await openSubagentFleet(ctx as never, state, { refreshMs: 60_000, markdownTheme });
+	});
+
+	it("projects a running child's Fast control from disk, hides it on pending siblings and respects remapping", async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-fast-"));
+		try {
+			const dir = writeAsyncRun(root, { id: "disk", agents: ["worker", "reviewer"], models: ["openai/gpt-6-sol"] });
+			const file = path.join(dir, "status.json");
+			const status = JSON.parse(fs.readFileSync(file, "utf8"));
+			Object.assign(status.steps[0], { fast: false, fastControlId: "current-attempt" });
+			fs.writeFileSync(file, JSON.stringify(status));
+			const calls: unknown[] = [];
+			const component = new SubagentFleetComponent({ terminal: { rows: 32, columns: 100 }, requestRender() {} } as never, theme as never, stateForTest(), () => {}, {
+				asyncDirRoot: root, resultsDir: path.join(root, "results"), refreshMs: 60_000, fleetKeybindings: { toggleFast: ["v"] },
+				actions: { async configureFast({ target, index, expected, fast }) { calls.push([target.kind, target.id, index, expected, fast]); return { text: "applied" }; } },
+			});
+			try {
+				assert.match(component.render(100)[4]!, /gpt-6-sol\s+Fast off/);
+				assert.match(component.render(100).at(-2)!, /v Fast/);
+				component.handleInput("f");
+				assert.deepEqual(calls, []);
+				component.handleInput("v");
+				await new Promise(resolve => setImmediate(resolve));
+				component.handleInput("j");
+				assert.doesNotMatch(component.render(100).at(-2)!, /v Fast/);
+				component.handleInput("v");
+				assert.deepEqual(calls, [["async", "disk", 0, "current-attempt", true]]);
+			} finally { component.dispose(); }
+		} finally { fs.rmSync(root, { recursive: true, force: true }); }
+	});
+
 	it("selects rendered roster rows and consumes normalized output wheel input", (t) => {
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-pointer-"));

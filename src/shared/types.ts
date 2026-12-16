@@ -2774,6 +2774,7 @@ export const FLEET_KEYBINDING_ACTIONS = [
 	"inspect",
 	"stop",
 	"toggleTools",
+	"toggleFast",
 ] as const;
 
 export type FleetKeybindingAction = typeof FLEET_KEYBINDING_ACTIONS[number];

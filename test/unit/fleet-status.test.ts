@@ -1644,7 +1644,7 @@ describe("below-editor subagent FleetView", () => {
 			startedAt: 100,
 			updatedAt: 200,
 			steps: [
-				{ agent: "reviewer", index: 0, status: "running", description: "[prompt redacted]", sessionName: "reviewer: Review only authentication", startedAt: 120, model: "openai/gpt-5", thinking: "medium", tokens: { input: 4_000, output: 200, total: 4_200 } },
+				{ agent: "reviewer", index: 0, status: "running", description: "[prompt redacted]", sessionName: "reviewer: Review only authentication", startedAt: Date.now() - 1_000, model: "openai/gpt-5", thinking: "medium", fast: false, fastControlId: "attempt", tokens: { input: 4_000, output: 200, total: 4_200 } },
 				{ agent: "worker", index: 1, status: "running", description: "[prompt redacted]", sessionName: "worker: Implement only billing", startedAt: 121, tokens: { input: 100, output: 20, total: 120 } },
 			],
 		});
@@ -1667,11 +1667,12 @@ describe("below-editor subagent FleetView", () => {
 			const component = widgetFactory!(tui, theme);
 			assert.deepEqual(fleet.handleKey("\x1b[B"), { consume: true });
 			const lines = component.render(180);
-			assert.ok(lines.some((line) => line.includes("reviewer (openai/gpt-5 · thinking medium) · running · Review only authentication") && line.includes("↓ 4.2k tokens")));
+			assert.ok(lines.some((line) => line.includes("reviewer (openai/gpt-5 · thinking medium · Fast off) · running · Review only authentication") && line.includes("↓ 4.2k tokens")));
 			assert.ok(lines.some((line) => line.includes("worker · running · Implement only billing")));
 			assert.ok(lines.every((line) => !line.includes("Review the authentication changes") && !line.includes("prompt redacted")));
 			const narrow = component.render(70).find((line) => line.includes("reviewer"))!;
 			assert.ok(visibleWidth(narrow) <= 70 && narrow.includes("↓ 4.2k tokens"), narrow);
+			assert.match(narrow, /reviewer \(gpt-5 · Fast off\) · Review/);
 		} finally {
 			fleet.dispose();
 		}

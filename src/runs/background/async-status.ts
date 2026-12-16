@@ -70,6 +70,8 @@ interface AsyncRunStepSummary {
 	totalCost?: CostSummary;
 	skills?: string[];
 	model?: string;
+	fast?: boolean;
+	fastControlId?: string;
 	contextLimit?: number;
 	thinking?: string;
 	requestedModel?: string;
@@ -389,6 +391,8 @@ function statusToSummary(asyncDir: string, status: AsyncStatus & { cwd?: string 
 			...(step.totalCost ? { totalCost: step.totalCost } : {}),
 			...(step.skills ? { skills: step.skills } : {}),
 			...(stepModel ? { model: stepModel } : {}),
+			...(step.fast !== undefined ? { fast: step.fast } : {}),
+			...(step.fastControlId ? { fastControlId: step.fastControlId } : {}),
 			...(step.contextLimit !== undefined ? { contextLimit: step.contextLimit } : {}),
 			...(stepThinking ? { thinking: stepThinking } : {}),
 			...(step.thinkingCeiling ? { thinkingCeiling: step.thinkingCeiling } : {}),

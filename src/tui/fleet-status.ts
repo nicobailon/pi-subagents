@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type EditorComponent, isKeyRelease, Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { snapshotExternalRuns } from "../api/external-runs.ts";
-import { formatModelThinking } from "../shared/formatters.ts";
+import { compactModelName, formatFastSetting, formatModelThinking } from "../shared/formatters.ts";
 import { formatToolUseStat } from "../shared/run-facts.ts";
 import type { AsyncJobState, AsyncJobStep, FleetViewPlacement, HerdrProjectPaneSnapshot, HostStepState, HostStepVerdict, NestedRunSummary, NestedStepSummary, SubagentState } from "../shared/types.ts";
 import { projectAsyncWorkflowRows, workflowChildOwners, workflowOwnerRunId, type AsyncStatusWorkflowRow } from "../runs/shared/async-status-projection.ts";
@@ -62,6 +62,7 @@ type FleetStatusEntry = {
 	agent: string;
 	displayLabel?: string;
 	modelThinking?: string;
+	compactModel?: string;
 	description?: string;
 	/** The child's task summary shown on its row, from the same source as the async status card. */
 	task?: string;
@@ -136,6 +137,15 @@ function rightAlign(left: string, right: string, width: number): string {
 	const leftClamped = truncateToWidth(left, maxLeftWidth);
 	const gap = Math.max(1, width - visibleWidth(leftClamped) - rightWidth);
 	return truncateToWidth(`${leftClamped}${" ".repeat(gap)}${right}`, width);
+}
+
+function fleetModel(model?: string, thinking?: string, speed?: string) {
+	const full = formatModelThinking(model, thinking);
+	if (!speed) return full ? { modelThinking: full } : {};
+	return {
+		modelThinking: [full, speed].filter(Boolean).join(" · "),
+		compactModel: [compactModelName(model), speed].filter(Boolean).join(" · "),
+	};
 }
 
 function isActiveState(value: string): boolean {
@@ -404,7 +414,7 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 				nestedChildrenByParentStep.set(nested.parentStepIndex, children);
 			}
 			for (const child of [...control.activeChildren.values()].sort((left, right) => left.index - right.index)) {
-				const modelThinking = formatModelThinking(child.model, child.thinking) || undefined;
+				const speed = formatFastSetting(child.fastControl?.fast, !!child.fastControl);
 				const childNestedChildren = nestedChildrenByParentStep.get(child.index)
 					?? (control.activeChildren.size === 1 && nestedChildren.length ? nestedChildren : undefined);
 				const task = stepTaskSummary({ sessionName: child.sessionName }, child.agent);
@@ -412,7 +422,7 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 					key: `foreground-active:${control.runId}:${child.index}`,
 					...(linkedParentKey ? { parentKey: linkedParentKey } : {}),
 					agent: child.agent,
-					...(modelThinking ? { modelThinking } : {}),
+					...fleetModel(child.model, child.thinking, speed),
 					description: foregroundDescription(control, child.description),
 					...(task ? { task } : {}),
 					startedAt: child.startedAt,
@@ -498,7 +508,7 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 			if (!isActiveState(step.status)) continue;
 			const index = step.index ?? offset;
 			if (step.status === "pending" && job.mode === "chain" && !job.activeParallelGroup && index !== (job.currentStep ?? 0)) continue;
-			const modelThinking = formatModelThinking(step.model, step.thinking) || undefined;
+			const speed = formatFastSetting(step.fast, !!step.fastControlId);
 			// A labeled step already names itself in its display label.
 			const task = step.label ? undefined : stepTaskSummary(step, step.agent);
 			entries.push({
@@ -506,7 +516,7 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 				...(linkedParentKey ? { parentKey: linkedParentKey } : {}),
 				agent: step.agent,
 				...(step.label ? { displayLabel: `${step.label} (${step.agent})` } : {}),
-				...(modelThinking ? { modelThinking } : {}),
+				...fleetModel(step.model, step.thinking, speed),
 				description: step.description ?? job.description,
 				...(task ? { task } : {}),
 				startedAt: step.startedAt ?? startedAt,
@@ -904,13 +914,19 @@ export class SubagentFleetStatus {
 			: "";
 		// The coverage check renders unclipped; a truncated task must not count as hidden workflow progress.
 		const task = entry.task && !unclipped ? ` · ${entry.task}` : "";
-		const left = `${prefix} ${this.bullet(rosterIndex, selectedIndex, theme)} ${theme.fg(fleetAgentIdentityColor(entry.agent), agent)} · ${entry.state}${checklist}${task}`;
+		const marker = `${prefix} ${this.bullet(rosterIndex, selectedIndex, theme)} `;
+		const color = fleetAgentIdentityColor(entry.agent);
+		const left = `${marker}${theme.fg(color, agent)} · ${entry.state}${checklist}${task}`;
 		const elapsed = Date.now() - entry.startedAt;
 		const rightText = entry.projectPane
 			? `${entry.projectPane.summary ?? "—"} · ${formatFleetElapsed(Date.now() - entry.projectPane.refreshedAt)} ago`
 				: entry.external ? formatFleetElapsed(elapsed) : `${formatFleetElapsed(elapsed)} · ${entry.workflowWrapper ? "usage on child rows" : formatFleetTokens(entry.tokens, entry.window)}`;
 		const right = theme.fg("dim", rightText);
 		if (unclipped) return `${left} ${right}`;
+		if (entry.compactModel && visibleWidth(left) + visibleWidth(right) + 1 > width) {
+			const compact = theme.fg(color, `${label} (${entry.compactModel})`);
+			return rightAlign(`${marker}${compact}${task || ` · ${entry.state}`}`, right, width);
+		}
 		return rightAlign(left, right, width);
 	}
 

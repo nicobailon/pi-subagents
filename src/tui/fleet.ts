@@ -7,7 +7,7 @@ import { fleetContains, fleetLayout, type FleetLayout } from "./fleet-layout.ts"
 import { FleetViewport } from "./fleet-viewport.ts";
 import { snapshotExternalRuns, type ExternalRun } from "../api/external-runs.ts";
 import { getArtifactPaths, getArtifactsDir } from "../shared/artifacts.ts";
-import { formatDuration, formatModelThinking, formatTokenUsage, shortenPath } from "../shared/formatters.ts";
+import { compactModelName, formatDuration, formatFastSetting, formatModelThinking, formatTokenUsage, shortenPath } from "../shared/formatters.ts";
 import { runFactParts } from "../shared/run-facts.ts";
 import { DIRS, type AsyncJobState, type AsyncJobStep, type Details, type FleetKeybindingAction, type FleetKeybindingsConfig, type ForegroundChildControl, type ForegroundResumeChild, type ForegroundResumeRun, type ForegroundRunControl, type SubagentState } from "../shared/types.ts";
 import { decodeUtf8Tail } from "../shared/utf8.ts";
@@ -15,6 +15,8 @@ import { readStatus } from "../shared/utils.ts";
 import { formatAsyncRunTranscript } from "../runs/background/fleet-view.ts";
 import { listAsyncRuns, type AsyncRunSummary } from "../runs/background/async-status.ts";
 import { steerAsyncRun } from "../runs/foreground/async-steering-action.ts";
+import { configureFast } from "../runs/foreground/configure-action.ts";
+import { managementActionAuthority } from "../policy/authority.ts";
 import type { SteerDeliveryMode } from "../runs/background/control-channel.ts";
 import { stopAsyncRun } from "../runs/foreground/async-stop-action.ts";
 import { resolveWorkflowForegroundSteeringTarget, steerWorkflowForegroundTarget } from "../runs/foreground/workflow-foreground-steering.ts";
@@ -54,6 +56,7 @@ export const DEFAULT_FLEET_KEYBINDINGS: Record<FleetKeybindingAction, string[]> 
 	inspect: ["return", "H"],
 	stop: ["D"],
 	toggleTools: ["x", "X", "ctrl+o"],
+	toggleFast: ["f"],
 };
 
 type ResolvedFleetKeybindings = Record<FleetKeybindingAction, string[]>;
@@ -104,7 +107,25 @@ export interface FleetActionResult {
 	isError?: boolean;
 }
 
+function fastTarget(item: FleetItem | undefined) {
+	if (item?.state !== "running" || item.kind === "external" || item.index === undefined) return undefined;
+	const id = item.runId;
+	const index = item.index;
+	if (item.kind === "foreground-active" && item.activeChild?.fastControl) {
+		const control = item.activeChild.fastControl;
+		return { target: { kind: "foreground" as const, id }, index, expected: control, fast: !control.fast };
+	}
+	if (item.kind === "async" && item.run.state === "running" && item.step?.fastControlId) {
+		const location = { asyncDir: item.run.asyncDir, resolvedId: id, resultPath: null };
+		return { target: { kind: "async" as const, id, location }, index, expected: item.step.fastControlId, fast: !item.step.fast };
+	}
+	return undefined;
+}
+
+type FastTarget = NonNullable<ReturnType<typeof fastTarget>>;
+
 export interface FleetActionHandlers {
+	configureFast?(input: FastTarget): Promise<FleetActionResult>;
 	steer(input: { runId: string; asyncDir: string; index?: number; message: string; mode: SteerDeliveryMode }): Promise<FleetActionResult>;
 	stop(input: { runId: string; asyncDir: string; index?: number }): Promise<FleetActionResult> | FleetActionResult;
 	inspect?(input: { runId: string; asyncDir: string; index?: number }): Promise<FleetActionResult>;
@@ -436,6 +457,7 @@ function foregroundActiveDetail(item: Extract<FleetItem, { kind: "foreground-act
 		control.supersededByRunId ? `Superseded by: ${control.supersededByRunId}` : undefined,
 		item.index !== undefined ? `Child: ${item.index} (${item.agent})` : `Agent: ${item.agent}`,
 		modelThinking ? `Model: ${modelThinking}` : undefined,
+		itemFastSetting(item),
 		promptSummary ? `Task: ${promptSummary}` : undefined,
 		`Started: ${new Date(live.startedAt).toISOString()}`,
 		live.currentTool ? `Current tool: ${live.currentTool}${live.currentPath ? ` · ${shortenPath(live.currentPath)}` : ""}` : undefined,
@@ -606,6 +628,8 @@ function asyncDetail(item: Extract<FleetItem, { kind: "async" }>, state: Subagen
 		`State: ${item.state}`,
 		`Mode: ${item.run.mode}${contextModeLabel(item.run.context) ? ` ${contextModeLabel(item.run.context)}` : ""}`,
 		item.index !== undefined ? `Child: ${item.index} (${item.agent})${contextModeLabel(item.step?.context) ? ` ${contextModeLabel(item.step?.context)}` : ""}` : `Agent: ${item.agent}${contextModeLabel(item.run.context) ? ` ${contextModeLabel(item.run.context)}` : ""}`,
+		item.step?.model ? `Model: ${formatModelThinking(item.step.model, item.step.thinking)}` : undefined,
+		itemFastSetting(item),
 		outputPath ? `Output: ${outputPath}` : undefined,
 		item.step?.sessionFile ? `Session: ${item.step.sessionFile}` : item.run.sessionFile ? `Session: ${item.run.sessionFile}` : undefined,
 		"",
@@ -732,6 +756,21 @@ function itemSource(item: FleetItem): string {
 	return item.kind === "foreground-active" ? "foreground · live" : "foreground · recent";
 }
 
+function itemFastSetting(item: FleetItem): string | undefined {
+	if (item.kind === "async") return formatFastSetting(item.step?.fast, !!item.step?.fastControlId);
+	if (item.kind === "foreground-active") {
+		const control = item.activeChild?.fastControl;
+		return formatFastSetting(control?.fast, !!control);
+	}
+	return undefined;
+}
+
+function liveModel(item: FleetItem): string | undefined {
+	if (item.kind === "foreground-active") return (item.activeChild ?? item.control).model;
+	if (item.kind === "async" && item.state === "running") return item.step?.model;
+	return undefined;
+}
+
 function itemStats(item: FleetItem): string[] {
 	let model: string | undefined;
 	let tokens: number | undefined;
@@ -768,6 +807,7 @@ function itemStats(item: FleetItem): string[] {
 	}
 	return [
 		model,
+		itemFastSetting(item),
 		...runFactParts({
 			turns,
 			tools,
@@ -1086,7 +1126,7 @@ export class SubagentFleetComponent implements Component, Focusable {
 		if (this.promptAuditOpen) return { handled: true, render: false };
 		if (event.type === "click" && event.button === "left" && !event.shift && !event.alt && !event.ctrl
 			&& fleetContains(layout.roster, event.x, event.y)) {
-			const key = layout.rosterKeys[event.y - layout.roster.y];
+			const key = layout.rosterRows[event.y - layout.roster.y]?.key;
 			const index = key === undefined ? -1 : this.snapshot.items.findIndex((item) => item.key === key);
 			if (index < 0) return undefined;
 			this.selectItem(index);
@@ -1287,21 +1327,33 @@ export class SubagentFleetComponent implements Component, Focusable {
 			this.inspectSelected();
 			return;
 		}
+		if (matchesFleetAction(data, this.keybindings, "toggleFast")) {
+			const input = fastTarget(this.snapshot.items[this.selected]);
+			const apply = this.options.actions?.configureFast;
+			if (!input || !apply) this.setActionNotice({ text: "Fast is unavailable for the selected child.", isError: true });
+			else this.runAction(() => apply(input));
+		}
 	}
 
 	private rosterLines(layout: FleetLayout): string[] {
 		if (this.snapshot.items.length === 0) return [this.theme.fg("dim", "No tracked children")];
-		return layout.rosterKeys.map((_key, offset) => {
-			const index = layout.rosterStart + offset;
+		return layout.rosterRows.map(({ index, subtitle }) => {
 			const item = this.snapshot.items[index]!;
+			if (subtitle) {
+				const label = this.theme.fg("dim", `  ${compactModelName(liveModel(item))}`);
+				const speed = itemFastSetting(item);
+				return speed ? rightAligned(label, this.theme.fg("muted", speed), layout.roster.width) : label;
+			}
 			const marker = index === this.selected ? this.theme.fg("accent", "›") : " ";
 			const context = item.kind === "async" ? contextModeBadge(this.theme, item.step?.context ?? item.run.context) : item.kind === "foreground-recent" ? contextModeBadge(this.theme, item.child.context) : "";
 			// A child's task tells rows of one run apart; the run id stays in the detail header.
-			const task = item.kind === "async" ? item.task : undefined;
+			const task = item.kind === "async" ? item.task : item.kind === "foreground-active" && item.activeChild ? stepTaskSummary(item.activeChild, item.agent) : undefined;
 			const name = task && item.kind === "async" && item.step ? item.step.agent : item.agent;
 			const agent = index === this.selected ? this.theme.bold(name) : name;
 			const identity = task ?? item.runId.slice(0, 8);
 			const left = `${marker} ${statusGlyph(item, this.theme)} ${agent}${context} ${this.theme.fg("dim", `· ${identity}`)}`;
+			// The running glyph already identifies a live child. Give a clipped task those columns.
+			if (task && item.state === "running" && visibleWidth(left) + 1 + item.state.length > layout.roster.width) return left;
 			return rightAligned(left, this.theme.fg("dim", item.state), layout.roster.width);
 		});
 	}
@@ -1410,7 +1462,8 @@ export class SubagentFleetComponent implements Component, Focusable {
 			this.renderedLayout = undefined;
 			return [];
 		}
-		const layout = fleetLayout(width, this.tui.terminal?.rows ?? 32, this.selected, this.snapshot.items);
+		const layout = fleetLayout(width, this.tui.terminal?.rows ?? 32, this.selected, this.snapshot.items,
+			(item) => item.state === "running" && !!(liveModel(item) || itemFastSetting(item)));
 		this.renderedLayout = layout;
 		if (!layout) return [truncateToWidth("Subagent fleet needs at least 36 columns. Esc closes.", width)];
 		const innerWidth = width - 2;
@@ -1446,11 +1499,12 @@ export class SubagentFleetComponent implements Component, Focusable {
 		}
 		lines.push(this.theme.fg("border", `├${"─".repeat(rosterWidth)}┴${"─".repeat(detailWidth)}┤`));
 		const position = this.snapshot.items.length ? `${this.selected + 1}/${this.snapshot.items.length}` : "0/0";
+		const fastHint = this.options.actions?.configureFast && fastTarget(selected) ? ` · ${bindingLabel(this.keybindings, "toggleFast")} Fast` : "";
 		const footer = this.promptAuditOpen
 			? ` j/k child · 1/2/3 view · g redo with guidance · c copy · Esc close Prompt Audit · ${position}`
 			: selected?.kind === "external"
 				? ` ${bindingLabel(this.keybindings, "selectUp")}/${bindingLabel(this.keybindings, "selectDown")} job · display-only · ${bindingLabel(this.keybindings, "refresh")} refresh · ${bindingLabel(this.keybindings, "close")} close · ${position}`
-				: ` ${bindingLabel(this.keybindings, "selectUp")}/${bindingLabel(this.keybindings, "selectDown")} agent · p Prompt Audit · ${bindingLabel(this.keybindings, "inspect")} Inspect · ${bindingLabel(this.keybindings, "steer")} steer · ${bindingLabel(this.keybindings, "stop")} stop · ${bindingLabel(this.keybindings, "toggleTools")} tools · ${bindingLabel(this.keybindings, "refresh")} refresh · ${bindingLabel(this.keybindings, "close")} close · ${position}`;
+				: ` ${bindingLabel(this.keybindings, "selectUp")}/${bindingLabel(this.keybindings, "selectDown")} agent${fastHint} · p Prompt Audit · ${bindingLabel(this.keybindings, "inspect")} Inspect · ${bindingLabel(this.keybindings, "steer")} steer · ${bindingLabel(this.keybindings, "stop")} stop · ${bindingLabel(this.keybindings, "toggleTools")} tools · ${bindingLabel(this.keybindings, "refresh")} refresh · ${bindingLabel(this.keybindings, "close")} close · ${position}`;
 		lines.push(this.theme.fg("border", "│") + fit(this.theme.fg("dim", footer), innerWidth) + this.theme.fg("border", "│"));
 		lines.push(this.theme.fg("border", `╰${"─".repeat(innerWidth)}╯`));
 		return lines.map((line) => truncateToWidth(line, width));
@@ -1478,6 +1532,14 @@ export async function openSubagentFleet(ctx: ExtensionContext, state: SubagentSt
 		await copyToClipboard(text);
 	});
 	const actions = options.actions ?? {
+		configureFast: async ({ target, index, fast, expected }: FastTarget) => {
+			const policy = managementActionAuthority("configure", undefined, state.authorityPolicy)?.decision;
+			if (policy === "forbid") return { text: "Authority policy forbids configuring Fast.", isError: true };
+			if (policy === "confirm" && !await ctx.ui.confirm(`Turn Fast ${fast ? "on" : "off"}?`, `${target.id} [${index}] · next model request`)) {
+				return { text: "Fast setting unchanged." };
+			}
+			return { text: await configureFast(state, target, index, fast, undefined, expected) };
+		},
 		steer: async (input: { runId: string; asyncDir: string; index?: number; message: string; mode: SteerDeliveryMode }) => {
 			const status = readStatus(input.asyncDir);
 			const liveWorkflowRunId = status?.mode === "workflow" && state.workflowControllers?.has(status.runId || input.runId)

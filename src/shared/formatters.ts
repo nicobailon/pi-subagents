@@ -37,6 +37,17 @@ export function formatContextUsage(usage: Pick<TokenUsage, "window" | "windowPea
 	return `ctx ${formatTokens(used)}/${formatTokens(contextLimit)} (${Math.round((used / contextLimit) * 100)}%)`;
 }
 
+/** Unset leaves the tier to the adapter and other extensions; it is not an explicit off. */
+export function formatFastSetting(fast: boolean | undefined, controllable: boolean): string | undefined {
+	if (fast === undefined) return controllable ? "Fast unset" : undefined;
+	return fast ? "Fast on" : "Fast off";
+}
+
+export function compactModelName(model?: string): string {
+	const { baseModel } = splitKnownThinkingSuffix(model ?? "");
+	return baseModel.slice(baseModel.lastIndexOf("/") + 1);
+}
+
 export function formatModelThinking(model?: string, thinking?: string): string {
 	const parsed = model ? splitKnownThinkingSuffix(model) : undefined;
 	const displayModel = parsed?.baseModel ?? model;
