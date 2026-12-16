@@ -21,7 +21,7 @@ import { applyWatchdogLaunchRules, sendRuleViolationWarning } from "../../watchd
 import { buildChainInstructions, getStepAgents, isDynamicParallelStep, isParallelStep, resolveExistingReadInstructionPaths, resolveExistingReadPaths, writeInitialProgressFile, type ChainStep, type SequentialStep, type StepOverrides } from "../../shared/settings.ts";
 import { isDynamicRunnerGroup, isParallelGroup, type RunnerStep } from "../shared/parallel-utils.ts";
 import type { ContextMode } from "../shared/context-mode.ts";
-import { PI_CODING_AGENT_PACKAGE, resolveBunPiExecutable, resolveHostPiPackageRoot, resolveReplacedHostPiPackageRoot } from "../shared/pi-spawn.ts";
+import { PI_CODING_AGENT_PACKAGE, resolveBunPiExecutable, resolveHostPiPackageRoot } from "../shared/pi-spawn.ts";
 import { JITI_ALIAS_ENV, resolveHostPeerAliases } from "./runner-aliases.ts";
 import { preflightLaunchCwd } from "../shared/launch-cwd.ts";
 import { resolveNodeExecutable } from "../../shared/node-executable.ts";
@@ -102,7 +102,7 @@ const require = nodeModule.createRequire(import.meta.url);
 // Cache failures as well as roots: management must remain loadable, and launches must not retry another SDK.
 const piPackageSelection = ((): { root?: string } | { error: unknown; root?: never } => {
 	try {
-		return { root: resolveHostPiPackageRoot() ?? resolveReplacedHostPiPackageRoot() };
+		return { root: resolveHostPiPackageRoot() };
 	} catch (error) {
 		return { error };
 	}
@@ -734,9 +734,10 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 			: "Background runner requires enabled native TypeScript with synchronous module hooks, or installed upstream jiti for TypeScript execution." };
 	}
 	if (!binaryHost && !piPackageRoot) {
+		// Loaded after an upgrade deleted the install Pi started from: no root resolves, and only a restart finds the new one.
 		const started = process.argv[1];
 		if (started && !fs.existsSync(started)) {
-			return { error: `Background children require an installed Pi, but ${started}, which Pi started from, no longer exists (was Pi upgraded or removed while it was running?), and no Pi install was found through the \`pi\` on PATH; restart Pi.` };
+			return { error: `Background children require the host npm package (${PI_CODING_AGENT_PACKAGE}), but ${started}, which Pi started from, no longer exists (was Pi upgraded or removed while it was running?); restart Pi.` };
 		}
 		return { error: `Background children require a supported standalone Pi host or the installed npm package (${PI_CODING_AGENT_PACKAGE}); neither is available.` };
 	}
