@@ -324,16 +324,90 @@ describe("below-editor subagent FleetView", () => {
 		assert.equal(resolveFleetViewPlacement("side"), "belowEditor");
 	});
 
-	it("resolves configured FleetView refresh interval with a 150ms default and 50ms floor", () => {
-		assert.equal(resolveFleetViewRefreshMs(undefined), 150);
-		assert.equal(resolveFleetViewRefreshMs(250), 250);
+	it("resolves configured FleetView refresh interval with a 500ms default and 50ms floor", () => {
+		assert.equal(resolveFleetViewRefreshMs(undefined), 500);
+		assert.equal(resolveFleetViewRefreshMs(150), 150);
 		assert.equal(resolveFleetViewRefreshMs(149.6), 150);
 		assert.equal(resolveFleetViewRefreshMs(10), 50);
-		assert.equal(resolveFleetViewRefreshMs(0), 150);
-		assert.equal(resolveFleetViewRefreshMs(-100), 150);
-		assert.equal(resolveFleetViewRefreshMs(Number.NaN), 150);
-		assert.equal(resolveFleetViewRefreshMs(Number.POSITIVE_INFINITY), 150);
-		assert.equal(resolveFleetViewRefreshMs("200"), 150);
+		assert.equal(resolveFleetViewRefreshMs(0), 500);
+		assert.equal(resolveFleetViewRefreshMs(-100), 500);
+		assert.equal(resolveFleetViewRefreshMs(Number.NaN), 500);
+		assert.equal(resolveFleetViewRefreshMs(Number.POSITIVE_INFINITY), 500);
+		assert.equal(resolveFleetViewRefreshMs("200"), 500);
+	});
+
+	it("pauses FleetView refresh ticks while unfocused and resumes on focus-in", () => {
+		const state = stateForTest();
+		state.foregroundControls.set("run-1", {
+			runId: "run-1",
+			mode: "single",
+			startedAt: Date.now() - 1_000,
+			updatedAt: Date.now(),
+			currentAgent: "worker",
+			description: "Active task",
+			tokens: 100,
+		});
+		const writes: string[] = [];
+		let renders = 0;
+		const scheduled: Array<{ fn: () => void; cleared: boolean }> = [];
+		const origSetInterval = globalThis.setInterval;
+		const origClearInterval = globalThis.clearInterval;
+		globalThis.setInterval = ((fn: () => void) => {
+			const entry = { fn, cleared: false };
+			scheduled.push(entry);
+			return entry as unknown as ReturnType<typeof setInterval>;
+		}) as typeof setInterval;
+		globalThis.clearInterval = ((handle: unknown) => {
+			const entry = handle as { cleared?: boolean } | undefined;
+			if (entry) entry.cleared = true;
+		}) as typeof clearInterval;
+
+		const tui = {
+			requestRender: () => { renders++; },
+			terminal: { write: (seq: string) => { writes.push(seq); } },
+		};
+		const inputListeners = new Set<(data: string) => { consume?: boolean; data?: string } | undefined>();
+		const ctx = {
+			hasUI: true,
+			ui: {
+				theme,
+				getEditorText: () => "",
+				onTerminalInput: (fn: (data: string) => { consume?: boolean; data?: string } | undefined) => {
+					inputListeners.add(fn);
+					return () => { inputListeners.delete(fn); };
+				},
+				setWidget: (_key: string, factory: ((t: unknown, th: unknown) => unknown) | undefined) => {
+					factory?.(tui, theme);
+				},
+			},
+		} as unknown as ExtensionContext;
+
+		const fleet = new SubagentFleetStatus(state, () => {}, { refreshMs: 150 });
+		try {
+			fleet.setContext(ctx);
+			assert.deepEqual(writes, ["\x1b[?1004h"]);
+			assert.equal(scheduled.length, 1);
+			assert.equal(scheduled[0]!.cleared, false);
+			const [listener] = [...inputListeners];
+			assert.ok(listener);
+
+			assert.deepEqual(listener("\x1b[O"), { consume: true });
+			assert.equal(scheduled[0]!.cleared, true, "focus-out clears the refresh timer");
+
+			const beforeFocusIn = renders;
+			assert.deepEqual(listener("\x1b[Iabc"), { data: "abc" });
+			assert.equal(scheduled.length, 2, "focus-in restarts the refresh timer");
+			assert.equal(scheduled[1]!.cleared, false);
+			assert.ok(renders > beforeFocusIn, "focus-in triggers an immediate refresh");
+
+			fleet.dispose();
+			assert.equal(scheduled[1]!.cleared, true);
+			assert.equal(writes.at(-1), "\x1b[?1004l");
+		} finally {
+			fleet.dispose();
+			globalThis.setInterval = origSetInterval;
+			globalThis.clearInterval = origClearInterval;
+		}
 	});
 
 	it("renders main plus active children below the editor and bounds every line", () => {

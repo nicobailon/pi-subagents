@@ -19,8 +19,11 @@ export const FLEET_STATUS_WIDGET_KEY = "subagent-fleet-status";
 
 // Six rows fit the accepted collapsed hierarchy: one owner, four visible descendants, and overflow.
 const MAX_AGENT_ROWS = 6;
-const DEFAULT_REFRESH_MS = 150;
+const DEFAULT_REFRESH_MS = 500;
 const MIN_REFRESH_MS = 50;
+const FOCUS_REPORTING_ENABLE = "\x1b[?1004h";
+const FOCUS_REPORTING_DISABLE = "\x1b[?1004l";
+const FOCUS_SEQUENCE = /\x1b\[([IO])/gu;
 
 type Theme = ExtensionContext["ui"]["theme"];
 
@@ -54,6 +57,7 @@ export function fleetAgentIdentityColor(identity: string): (typeof FLEET_AGENT_I
 
 type FleetStatusTui = {
 	requestRender(): void;
+	terminal?: { write?(data: string): void };
 };
 type FleetStatusEntry = {
 	key: string;
@@ -559,6 +563,8 @@ export class SubagentFleetStatus {
 	private tui: FleetStatusTui | undefined;
 	private inputUnsubscribe: (() => void) | undefined;
 	private timer: ReturnType<typeof setInterval> | undefined;
+	private terminalFocused = true;
+	private focusReportingTerminal: { write?(data: string): void } | undefined;
 	private widgetRegistered = false;
 	private active = false;
 	private selectedKey = "main";
@@ -605,9 +611,39 @@ export class SubagentFleetStatus {
 		if (typeof ui.onTerminalInput === "function") {
 			this.inputUnsubscribe = ui.onTerminalInput((data) => this.handleKey(data));
 		}
+		this.terminalFocused = true;
+		this.startTimer();
+		this.refresh();
+	}
+
+	private startTimer(): void {
+		if (this.timer || !this.ui || !this.terminalFocused) return;
 		this.timer = setInterval(() => this.refresh(), this.refreshMs);
 		this.timer.unref?.();
+	}
+
+	private stopTimer(): void {
+		if (!this.timer) return;
+		clearInterval(this.timer);
+		this.timer = undefined;
+	}
+
+	private setTerminalFocused(focused: boolean): void {
+		if (this.terminalFocused === focused) return;
+		this.terminalFocused = focused;
+		if (!focused) {
+			this.stopTimer();
+			return;
+		}
+		this.startTimer();
 		this.refresh();
+	}
+
+	private disableFocusReporting(): void {
+		const terminal = this.focusReportingTerminal;
+		if (!terminal) return;
+		this.focusReportingTerminal = undefined;
+		terminal.write?.(FOCUS_REPORTING_DISABLE);
 	}
 
 	dispose(): void {
@@ -703,6 +739,11 @@ export class SubagentFleetStatus {
 		if (!this.widgetRegistered) {
 			ctx.ui.setWidget(FLEET_STATUS_WIDGET_KEY, (tui, theme) => {
 				this.tui = tui;
+				if (typeof tui.terminal?.write === "function" && this.focusReportingTerminal !== tui.terminal) {
+					this.disableFocusReporting();
+					this.focusReportingTerminal = tui.terminal;
+					tui.terminal.write(FOCUS_REPORTING_ENABLE);
+				}
 				return {
 					render: (width: number) => {
 						this.lastPaint = { width, theme };
@@ -722,6 +763,7 @@ export class SubagentFleetStatus {
 						this.prepaint = undefined;
 						this.lastPaint = undefined;
 						this.clearWorkflowCoverage();
+						this.disableFocusReporting();
 						this.widgetRegistered = false;
 						this.tui = undefined;
 					},
@@ -742,6 +784,19 @@ export class SubagentFleetStatus {
 	}
 
 	handleKey(data: string): { consume?: boolean; data?: string } | undefined {
+		if (data.includes("\x1b[")) {
+			let sawFocus = false;
+			const stripped = data.replace(FOCUS_SEQUENCE, (_match, kind: string) => {
+				sawFocus = true;
+				this.setTerminalFocused(kind === "I");
+				return "";
+			});
+			if (sawFocus) {
+				if (stripped.length === 0) return { consume: true };
+				const delegated = this.handleKey(stripped);
+				return delegated ?? { data: stripped };
+			}
+		}
 		if (this.state.widgetsSuspended) return undefined;
 		const ctx = this.getActiveUiContext();
 		if (!ctx || this.entries.length === 0 || isKeyRelease(data)) return undefined;
@@ -1125,8 +1180,9 @@ export class SubagentFleetStatus {
 	private clearUiRegistration(): void {
 		this.prepaint = undefined;
 		this.clearWorkflowCoverage();
-		if (this.timer) clearInterval(this.timer);
-		this.timer = undefined;
+		this.stopTimer();
+		this.terminalFocused = true;
+		this.disableFocusReporting();
 
 		const inputUnsubscribe = this.inputUnsubscribe;
 		const ui = this.ui;

@@ -2814,7 +2814,7 @@ export interface ExtensionConfig {
 	fleetView?: boolean;
 	/** Place the persistent FleetView above or below the editor. Defaults to belowEditor. */
 	fleetViewPlacement?: FleetViewPlacement;
-	/** Refresh interval in milliseconds for the persistent FleetView bar and its running spinner. Defaults to 150 (min 50). */
+	/** Refresh interval in milliseconds for the persistent FleetView bar and its running spinner. Defaults to 500 (min 50). */
 	fleetViewRefreshMs?: number;
 	/** Local keybindings for the full Fleet inspector. */
 	fleetKeybindings?: FleetKeybindingsConfig;
