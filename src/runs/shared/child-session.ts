@@ -18,6 +18,7 @@ import { supervisorChannelDir } from "./child-tool-plan.ts";
 import { installChildFastMode } from "./child-fast-mode.ts";
 import { pinChildCacheRetention } from "../../shared/child-cache-retention.ts";
 import { assertChildThinkingApplied } from "../../shared/child-strict-thinking.ts";
+import { splitKnownThinkingSuffix, THINKING_LEVELS } from "../../shared/model-info.ts";
 import { parseAcceptanceReport } from "./acceptance.ts";
 import { getAgentDir, PI_CODING_AGENT_PACKAGE_ROOT_ENV } from "../../shared/utils.ts";
 import { resolvePackageSubpath } from "../background/runner-aliases.ts";
@@ -382,6 +383,17 @@ function selectedBuiltinMcpExtension(pi: PiCodingAgentModule, selections: Readon
 	} };
 }
 
+/** The model whose `provider/id` is exactly `model`, with any thinking suffix, as Pi's resolver would report it. */
+function findExactModel(models: ReturnType<ModelRuntimeInstance["getModels"]>, model: string): ReturnType<PiCodingAgentModule["resolveCliModel"]> | undefined {
+	const byFullId = (fullId: string) => models.find((entry) => `${entry.provider}/${entry.id}` === fullId);
+	const whole = byFullId(model);
+	if (whole) return { model: whole, warning: undefined, error: undefined };
+	const { baseModel, thinkingSuffix } = splitKnownThinkingSuffix(model);
+	const thinkingLevel = THINKING_LEVELS.find((level) => `:${level}` === thinkingSuffix);
+	const base = thinkingLevel ? byFullId(baseModel) : undefined;
+	return base ? { model: base, thinkingLevel, warning: undefined, error: undefined } : undefined;
+}
+
 /** Verify the declaration and callable exposure after Pi finishes the selected connection attempts. */
 function missingBuiltinMcpTools(session: { getAllTools(): Array<{ name: string }>; getActiveToolNames(): string[] }, names: readonly string[]): string[] {
 	const active = new Set(session.getActiveToolNames());
@@ -646,9 +658,13 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				// header Pi writes with the first assistant message. Forked and resumed files keep theirs.
 				const header = newSessionFile && launch.parentSessionFile ? sessionManager.getHeader() : null;
 				if (header) header.parentSession = launch.parentSessionFile;
-				const resolvedModel = launch.model
+				// `launch.model` is the exact `provider/id` the parent chose (its own model when inherited), so an exact
+				// match keeps it. Pi's text resolver folds provider case, so a `models.json` provider `DeepSeek` next
+				// to the built-in `deepseek` would otherwise resolve to another provider's model or fail as ambiguous.
+				const exactModel = launch.model ? findExactModel(modelRuntime.getModels(), launch.model) : undefined;
+				const resolvedModel = exactModel ?? (launch.model
 					? pi.resolveCliModel({ cliModel: launch.model, modelRuntime })
-					: undefined;
+					: undefined);
 				if (resolvedModel?.error) throw new Error(resolvedModel.error);
 				const { session } = await pi.createAgentSession({
 					cwd: launch.cwd,
