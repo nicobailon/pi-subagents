@@ -14,6 +14,7 @@ import {
 	formatFleetElapsed,
 	formatFleetTokens,
 	resolveFleetViewPlacement,
+	resolveFleetViewRefreshMs,
 } from "../../src/tui/fleet-status.ts";
 import { setMainThinkingLevelSource } from "../../src/tui/running-tone.ts";
 
@@ -321,6 +322,18 @@ describe("below-editor subagent FleetView", () => {
 		assert.equal(resolveFleetViewPlacement("belowEditor"), "belowEditor");
 		assert.equal(resolveFleetViewPlacement("aboveEditor"), "aboveEditor");
 		assert.equal(resolveFleetViewPlacement("side"), "belowEditor");
+	});
+
+	it("resolves configured FleetView refresh interval with a 150ms default and 50ms floor", () => {
+		assert.equal(resolveFleetViewRefreshMs(undefined), 150);
+		assert.equal(resolveFleetViewRefreshMs(250), 250);
+		assert.equal(resolveFleetViewRefreshMs(149.6), 150);
+		assert.equal(resolveFleetViewRefreshMs(10), 50);
+		assert.equal(resolveFleetViewRefreshMs(0), 150);
+		assert.equal(resolveFleetViewRefreshMs(-100), 150);
+		assert.equal(resolveFleetViewRefreshMs(Number.NaN), 150);
+		assert.equal(resolveFleetViewRefreshMs(Number.POSITIVE_INFINITY), 150);
+		assert.equal(resolveFleetViewRefreshMs("200"), 150);
 	});
 
 	it("renders main plus active children below the editor and bounds every line", () => {

@@ -19,7 +19,8 @@ export const FLEET_STATUS_WIDGET_KEY = "subagent-fleet-status";
 
 // Six rows fit the accepted collapsed hierarchy: one owner, four visible descendants, and overflow.
 const MAX_AGENT_ROWS = 6;
-const REFRESH_MS = 500;
+const DEFAULT_REFRESH_MS = 150;
+const MIN_REFRESH_MS = 50;
 
 type Theme = ExtensionContext["ui"]["theme"];
 
@@ -106,6 +107,11 @@ export interface FleetStatusOptions {
 
 export function resolveFleetViewPlacement(value: unknown): FleetViewPlacement {
 	return value === "aboveEditor" ? "aboveEditor" : "belowEditor";
+}
+
+export function resolveFleetViewRefreshMs(value: unknown): number {
+	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return DEFAULT_REFRESH_MS;
+	return Math.max(MIN_REFRESH_MS, Math.round(value));
 }
 
 export function formatFleetElapsed(ms: number): string {
@@ -576,7 +582,7 @@ export class SubagentFleetStatus {
 	) {
 		this.state = state;
 		this.openInspector = openInspector;
-		this.refreshMs = options.refreshMs ?? REFRESH_MS;
+		this.refreshMs = resolveFleetViewRefreshMs(options.refreshMs);
 		this.maxAgentRows = options.maxAgentRows ?? MAX_AGENT_ROWS;
 		this.placement = options.placement ?? "belowEditor";
 		this.onWorkflowCoverageChange = options.onWorkflowCoverageChange;
@@ -727,7 +733,7 @@ export class SubagentFleetStatus {
 		}
 		if (renderKey === this.lastRenderKey) {
 			// Repaint anyway while anything is running so the wall-clock
-			// spinner animates between state changes (500ms tick).
+			// spinner animates between state changes on each refresh tick.
 			if (this.entries.some((entry) => entry.state === "running")) this.tui?.requestRender();
 			return;
 		}
