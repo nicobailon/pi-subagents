@@ -400,11 +400,11 @@ Controls a long command in a child's `bash`. Fields: `id`, `index`, `toolCallId`
 
 ### `subagent_configure`
 
-Change Fast on one running foreground or background child starting with its next model request, without stopping it, sending it a message, or interrupting a tool. Only the owning session can change direct local Pi children on verified OpenAI Responses and Codex Responses adapters. The `steerRun` authority policy applies. Supply the zero-based `index` for a multi-child run.
+Change Fast on one running foreground or background child starting with its next model request, without stopping it, sending it a message, or interrupting a tool. Only the owning session can change direct local Pi children on verified OpenAI Responses and Codex Responses adapters. The `steerRun` authority policy applies. For a multi-child run or a workflow, supply the zero-based `index` from run status. With a workflow ID, `index: 1` selects the second step, even if it is the only one currently running. A pending or finished step cannot be changed.
 
 ```js
 subagent_configure({ id: "<run-id>", fast: true })
-subagent_configure({ id: "<run-id>", index: 1, fast: false })
+subagent_configure({ id: "<workflow-id>", index: 1, fast: false })
 ```
 
 `true` forces the [configured tier](configuration.md#fastservicetier), which may cost more. `false` forces `service_tier: "default"` after other extensions. Acknowledgement confirms the setting, not provider acceptance. Changes apply only to the current attempt; retries and resumed runs use the launch settings.

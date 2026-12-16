@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import * as os from "node:os";
+import * as path from "node:path";
 import { describe, it } from "node:test";
+import { configureFast } from "../../src/runs/foreground/configure-action.ts";
 import { createSubagentExecutor, unknownSubagentActionMessage } from "../../src/runs/foreground/subagent-executor.ts";
 import type { SubagentState } from "../../src/shared/types.ts";
 
@@ -68,6 +71,33 @@ it("configures only the selected live child, respecting session ownership and st
 	run.sessionId = "other";
 	assert.match(await send({ index: 1, fast: true }), /not owned/);
 	assert.deepEqual(calls, [false]);
+});
+
+it("refuses a workflow step that points at a different live foreground child", async (t) => {
+	const state = createState();
+	state.currentSessionId = "session";
+	const asyncDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fast-workflow-"));
+	t.after(() => fs.rmSync(asyncDir, { recursive: true, force: true }));
+	const id = path.basename(asyncDir);
+	const target = { kind: "async" as const, id, location: { asyncDir, resolvedId: id, resultPath: null } };
+	fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
+		runId: id, sessionId: "session", mode: "workflow", state: "running",
+		steps: [{ runId: "child", workflowKey: "review", async: false, status: "running" }],
+	}));
+	const calls: boolean[] = [];
+	const child = {
+		runId: "child", parentWorkflowRunId: id, workflowKey: "review", sessionId: "session", mode: "single" as const, startedAt: 0, updatedAt: 0,
+		activeChildren: new Map([[0, { index: 0, agent: "worker", startedAt: 0, updatedAt: 0,
+			fastControl: { fast: true, setFast(enabled: boolean) { calls.push(enabled); } } }]]),
+	};
+	for (const mismatch of [{ workflowKey: "sibling" }, { parentWorkflowRunId: "other" }, { sessionId: "other" }]) {
+		state.foregroundControls.set(child.runId, { ...child, ...mismatch });
+		await assert.rejects(configureFast(state, target, 0, false), /requires a running local child/);
+	}
+	state.foregroundControls.set(child.runId, child);
+	await assert.rejects(configureFast(state, target, undefined, false), /index/);
+	await assert.rejects(configureFast(state, target, 0, false, undefined, "old-attempt"), /attempt has changed/);
+	assert.deepEqual(calls, []);
 });
 
 describe("subagent action recovery", () => {
