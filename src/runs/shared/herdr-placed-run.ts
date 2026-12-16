@@ -37,6 +37,14 @@ export async function boundedHerdrReconnect(identity: HerdrRunIdentity, lastEvid
 
 function safeRunId(value: string | undefined): string { const prefix = value?.replace(/[^A-Za-z0-9_-]/gu, "_").slice(0, 48) ?? "run"; return validateHerdrPiRunId(`${prefix}_${randomBytes(8).toString("hex")}`); }
 
+/** Pi's `--exclude-tools` matching: an entry with `*` is a wildcard pattern, any other entry an exact tool name. */
+function excludedToolMatcher(entries: readonly string[]): (name: string) => boolean {
+	const names = new Set(entries.filter((entry) => !entry.includes("*")));
+	// Names are validated to letters, digits, `_`, `-` and `*`, so only `*` needs translating.
+	const patterns = entries.filter((entry) => entry.includes("*")).map((entry) => new RegExp(`^${entry.replaceAll("*", ".*")}$`, "u"));
+	return (name) => names.has(name) || patterns.some((pattern) => pattern.test(name));
+}
+
 export function serializeHerdrPiLaunch(launch: ChildSessionLaunch): { args: string[]; resources: NonNullable<ChildSessionLaunch["remoteResources"]>; sessionFile?: string } {
 	// Every child is handed a local session file path. A pane on this machine saves its transcript
 	// there (`pi --session <file>`), so a resume or revival restores it in a new pane. A file that already
@@ -49,7 +57,9 @@ export function serializeHerdrPiLaunch(launch: ChildSessionLaunch): { args: stri
 	if (launch.processEnv && Object.values(launch.processEnv).some((value) => value !== undefined && value !== "__none__")) throw new Error("Pane-native remote Pi cannot transfer local bindings, MCP selections, or process environment.");
 	if (launch.runtime.fast) throw new Error("Pane-native remote Pi cannot forward fast mode; remove machine placement or set fast: false.");
 	if (launch.runtime.nestedRoute || launch.runtime.fanoutChild || launch.runtime.depth > 1) throw new Error("Nested delegation from a pane-native remote Pi is not supported.");
-	if (launch.excludeTools?.length || launch.runtime.permissions || launch.runtime.toolBudget || launch.runtime.requiredExtensions || launch.runtime.mcpDirectTools?.length || launch.runtime.structuredOutput) throw new Error("Pane-native remote Pi cannot yet represent exclusions, permission rules, tool budgets, MCP direct tools, required-extension contracts, or outputSchema; remove machine placement.");
+	if (launch.runtime.permissions || launch.runtime.toolBudget || launch.runtime.requiredExtensions || launch.runtime.mcpDirectTools?.length || launch.runtime.structuredOutput) throw new Error("Pane-native remote Pi cannot yet represent permission rules, tool budgets, MCP direct tools, required-extension contracts, or outputSchema; remove machine placement.");
+	// Exclusions go on the pane's argv as Pi's own `--exclude-tools`, so each name is bounded first.
+	if (launch.excludeTools && (launch.excludeTools.length > 64 || launch.excludeTools.some((name) => !/^[A-Za-z0-9_*-]{1,128}$/u.test(name)))) throw new Error("Pane-native remote Pi requires bounded tool exclusion names: letters, digits, _, - and * patterns.");
 	const resources = launch.remoteResources;
 	if (!resources || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(resources.agent) || resources.skills?.some((name) => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name)) || resources.toolCeiling?.some((name) => !/^[A-Za-z0-9_-]{1,64}$/u.test(name)) || (resources.reads !== undefined && resources.reads !== false && resources.reads.some((read) => typeof read !== "string" || Buffer.byteLength(read) > 4096))) throw new Error("Pane-native remote resources require bounded logical agent, skill, tool, and read names.");
 	if (resources.acceptancePrompt !== undefined && Buffer.byteLength(resources.acceptancePrompt) > HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES) throw new Error(`A placed Pi child's acceptance instructions exceed ${HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES} bytes; shorten the acceptance criteria or remove machine placement.`);
@@ -57,6 +67,7 @@ export function serializeHerdrPiLaunch(launch: ChildSessionLaunch): { args: stri
 	if (launch.noSkills) args.push("--no-skills", "--no-prompt-templates");
 	if (launch.noContextFiles) args.push("--no-context-files");
 	if (launch.model) args.push("--model", launch.model);
+	if (launch.excludeTools?.length) args.push("--exclude-tools", launch.excludeTools.join(","));
 	if (sessionFile) args.push("--session", sessionFile);
 	return { ...(sessionFile ? { sessionFile } : {}), args, resources: { agent: resources.agent, ...(resources.skills ? { skills: [...resources.skills] } : {}), ...(resources.toolCeiling ? { toolCeiling: [...resources.toolCeiling] } : {}), ...(resources.reads !== undefined ? { reads: resources.reads === false ? false : [...resources.reads] } : {}), ...(resources.acceptancePrompt ? { acceptancePrompt: resources.acceptancePrompt } : {}) } };
 }
@@ -173,6 +184,8 @@ async function startPlacedPiSession<C extends PlacementSockets>(launch: ChildSes
 		const configured = await Promise.race([bridge.configure(policy.resources), bridge.failure]);
 		if (configured.nativeSessionId !== manifest.nativeSessionId || configured.agent !== policy.resources.agent) throw new Error("Remote Pi resource resolution identity mismatch.");
 		if (!Array.isArray(configured.tools) || (policy.resources.toolCeiling && configured.tools.some((tool) => !policy.resources.toolCeiling!.includes(String(tool))))) throw new Error("Remote Pi active-tool ceiling acknowledgement mismatch.");
+		// A Pi that ignored `--exclude-tools` would still register the excluded tools; refuse the run rather than trust the flag.
+		if (launch.excludeTools?.length) { const excluded = excludedToolMatcher(launch.excludeTools), activated = configured.tools.map(String).filter(excluded); if (activated.length) throw new Error(`Remote Pi activated excluded tools: ${activated.join(", ")}.`); }
 		// The remote Pi never receives the runtime contract, so required tools are checked here, against what it activated.
 		const missingRequired = (launch.runtime.requiredTools ?? []).filter((tool) => !(configured.tools as unknown[]).includes(tool));
 		if (missingRequired.length) throw new Error(`Remote Pi agent '${policy.resources.agent}' did not activate required tools: ${missingRequired.join(", ")}.`);

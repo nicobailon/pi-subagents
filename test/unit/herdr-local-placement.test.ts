@@ -147,6 +147,28 @@ describe("Herdr placement on this machine (machine 'local' in Herdr)", { skip: p
 		} finally { restoreStrict(); handlers.get("session_shutdown")?.(); restorePane(); }
 	});
 
+	it("passes a placed child's tool exclusions to its Pi as --exclude-tools, and refuses a Pi that still activates an excluded tool", async () => {
+		const cwd = process.cwd(), machine: HerdrLocalMachineReference = { provider: "herdr", id: "local", socket, cwd };
+		// This pane's Pi ignores the flag: it activates whatever the bridge asks for, `edit` included.
+		let active = ["read", "edit"];
+		const handlers = new Map<string, Function>(), pi = { registerTool() {}, registerCommand() {}, on(name: string, handler: Function) { handlers.set(name, handler); }, getActiveTools: () => active, setActiveTools(names: string[]) { active = [...names]; }, getAllTools: () => active.map((name) => ({ name })) };
+		let restorePane = () => {};
+		onAgentStart = (created) => {
+			const env = created.env as Record<string, string>;
+			restorePane = withEnv({ [HERDR_PI_MODE_ENV]: env[HERDR_PI_MODE_ENV]!, [HERDR_PI_RUN_ENV]: env[HERDR_PI_RUN_ENV]!, [HERDR_PI_RUNTIME_DIR_ENV]: env[HERDR_PI_RUNTIME_DIR_ENV]! });
+			registerHerdrPiBridge(pi as never);
+			handlers.get("session_start")?.({}, { sessionManager: { getSessionId: () => "native", getSessionFile: () => "/local/session" }, model: { provider: "p", id: "m" }, isIdle: () => true, hasPendingMessages: () => false });
+		};
+		const launch: ChildSessionLaunch = { cwd, machine, remoteResources: { agent: "worker" }, storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: true, hooks: [], noSkills: true, noContextFiles: true, excludeTools: ["edit", "ask_*"], runtime: { ...runtime, runId: "run_herdrexclude01" } };
+		try {
+			await assert.rejects(createHerdrPiSession(launch), /Remote Pi activated excluded tools: edit\./u);
+			const started = JSON.stringify(requests.find((request) => request.method === "agent.start")?.params);
+			assert.match(started, /"--exclude-tools","edit,ask_\*"/u);
+			assert.deepEqual(requests.filter((request) => request.method === "pane.close").map((request) => request.params.pane_id), ["p1"]);
+		} finally { handlers.get("session_shutdown")?.(); restorePane(); }
+		await assert.rejects(createHerdrPiSession({ ...launch, excludeTools: ["edit; rm -rf /"] }), /bounded tool exclusion names/u);
+	});
+
 	it("resolves 'local' to this pane's Herdr server, Herdr over Rex, and refuses outside both before anything starts", () => {
 		const herdrPane = { PATH: process.env.PATH ?? "/usr/bin:/bin", HERDR_BIN: path.join(dir, "herdr"), FAKE_HERDR_DIR: dir, HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", HERDR_SOCKET_PATH: socket };
 		assert.deepEqual(resolveMachinePlacement({ machine: "local", cwd: dir, stepCwd: "repo", env: herdrPane, settings: {} }), { machine: { provider: "herdr", id: "local", socket, cwd: path.join(dir, "repo") } });
