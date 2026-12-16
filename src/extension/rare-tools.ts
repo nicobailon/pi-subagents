@@ -155,7 +155,7 @@ const CHILD_COMMAND: Family = {
 
 const CONFIGURE: Family = {
 	name: "subagent_configure",
-	description: "Set Fast for a running local Responses child starting with its next request. Fast may cost more. Use a zero-based index for multi-child runs.",
+	description: "Set Fast for a running local Responses child starting with its next request. Fast may cost more. Supply a zero-based index for workflows and multi-child runs.",
 	actions: { configure: "configure" },
 	properties: { id: Type.String({ minLength: 1 }), index: Type.Optional(Type.Integer({ minimum: 0 })), fast: Type.Boolean() },
 };

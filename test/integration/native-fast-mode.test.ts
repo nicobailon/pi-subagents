@@ -4,6 +4,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { it } from "node:test";
+import { coreFronts } from "../../src/extension/core-tools.ts";
+import { rareFronts } from "../../src/extension/rare-tools.ts";
+import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
+import { resolveDisabledFeatureSurface } from "../../src/shared/disabled-features.ts";
+import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
 import { executeAsyncSingle } from "../../src/runs/background/async-execution.ts";
 import { runSync } from "../../src/runs/foreground/execution.ts";
 import { configureFast } from "../../src/runs/foreground/configure-action.ts";
@@ -11,7 +16,7 @@ import { requestAsyncConfigure } from "../../src/runs/background/control-channel
 import { buildInProcessChildLaunch } from "../../src/runs/shared/child-launch.ts";
 import { createDefaultChildSessionFactory } from "../../src/runs/shared/child-session.ts";
 import { DEFAULT_ARTIFACT_CONFIG, type FastServiceTier, type LiveFastControl, type SubagentState } from "../../src/shared/types.ts";
-import { makeAgent } from "../support/helpers.ts";
+import { createEventBus, makeAgent, makeMinimalCtx } from "../support/helpers.ts";
 
 function readJson(file: string) {
 	try { return JSON.parse(fs.readFileSync(file, "utf8")); }
@@ -86,9 +91,9 @@ it("forwards Fast tiers via the native adapters on foreground and detached launc
 				assert.equal(records[0].body.service_tier, "ultrafast");
 			} finally { await child.dispose(); }
 		});
+		writeJson(configDir, "config.json", { fastServiceTier: "ultrafast" });
+		fs.writeFileSync(path.join(cwd, "test.txt"), "fixture");
 		for (const detached of [false, true]) await t.test(`switches between tool turns in a live ${detached ? "detached" : "foreground"} child`, async () => {
-			writeJson(configDir, "config.json", { fastServiceTier: "ultrafast" });
-			fs.writeFileSync(path.join(cwd, "test.txt"), "fixture");
 			const tag = `WIRE_LIVE_${detached ? "BG" : "FG"}`;
 			const id = tag.toLowerCase();
 			const extension = path.join(cwd, "ambient-tier.ts");
@@ -143,6 +148,62 @@ it("forwards Fast tiers via the native adapters on foreground and detached launc
 			assert.equal(new Set(records.map(r => r.pid)).size, 1);
 			assert.equal(records[0].pid !== process.pid, detached);
 			assert.deepEqual(records[0].body.tools, records[2].body.tools);
+		});
+		const workflows = [["tasks", true], ["tasks", false], ["chain", true], ["chain", false]] as const;
+		for (const [kind, detached] of workflows) await t.test(`configures only index 1 through public ${kind} with ${detached ? "detached" : "foreground"} children`, async () => {
+			const chain = kind === "chain";
+			const config = { disabledFeatures: chain ? ["workflow-scripts"] : [] };
+			const disabled = resolveDisabledFeatureSurface(config);
+			const ctx = makeMinimalCtx(cwd);
+			Object.assign(ctx.modelRegistry, {
+				getAvailable: () => [{ provider: "openai-codex", id: "gpt-6-sol" }], getRegisteredProviderIds: () => [],
+			});
+			const agent = makeAgent("worker", { model: "openai-codex/gpt-6-sol", tools: ["read"] });
+			const executor = createSubagentExecutor({
+				pi: { events: createEventBus(), getSessionName: () => undefined, sendMessage() {} },
+				state: { baseCwd: cwd, currentSessionId: ctx.sessionManager.getSessionId(), asyncJobs: new Map(), foregroundControls: new Map() },
+				config, asyncByDefault: detached, tempArtifactsDir: cwd, getSubagentSessionRoot: () => path.join(cwd, "sessions"),
+				expandTilde: value => value, discoverAgents: () => ({ agents: [agent] }),
+			});
+			const fronts = [...coreFronts({ disabled }), ...rareFronts(disabled)];
+			const call = (name: string, params: Record<string, unknown>) => executor.executePublic(name,
+				flattenSubagentToolOptions(fronts.find(front => front.name === name)!.call(params), disabled),
+				new AbortController().signal, undefined, ctx);
+			const suffix = detached ? "BG" : "FG";
+			const tags = chain ? [`WIRE_FIRST_${suffix}`, `WIRE_LIVE_CHAIN_${suffix}`] : [`WIRE_LIVE_SIBLING_${suffix}`, `WIRE_LIVE_SELECTED_${suffix}`];
+			const children = tags.map(task => ({ agent: agent.name, task }));
+			const launch = await call("subagent", {
+				async: true, output: false, ...(!chain ? { tasks: children } : {}),
+				options: { fast: true, acceptance: false, ...(chain ? { chain: children } : {}) },
+			});
+			const { asyncId: id, asyncDir } = launch.details;
+			assert.ok(id && asyncDir && !launch.isError, JSON.stringify(launch.content));
+			const status = () => readJson(path.join(asyncDir, "status.json"));
+			const deadline = Date.now() + 30_000;
+			try {
+				// The runner coalesces status writes; wait for its attempt ID, not just the first HTTP request.
+				const ready = () => {
+					const step = status()?.steps?.[1];
+					return step?.runId && (!step.async || readJson(path.join(path.dirname(asyncDir), step.runId, "status.json"))?.steps[0].fastControlId);
+				};
+				while (!ready() || !tags.every(tag => requests(tag).length)) {
+					if (Date.now() > deadline || status()?.state === "failed") assert.fail(status()?.error ?? `Missing ${tags} requests`);
+					await delay(25);
+				}
+				assert.equal((await call("subagent_configure", { id, fast: false })).isError, true);
+				assert.equal((await call("subagent_configure", { id, index: chain ? 0 : 2, fast: false })).isError, true);
+				const change = await call("subagent_configure", { id, index: 1, fast: false });
+				assert.ok(!change.isError, JSON.stringify(change.content));
+				assert.match(change.content[0].text, /\[1\]: Fast off/);
+			} finally {
+				for (const tag of tags) for (const turn of [0, 1]) fs.writeFileSync(`${audit}.${tag}.${turn}`, "");
+				while (status()?.state === "running" && Date.now() < deadline) await delay(25);
+			}
+			assert.equal(status()?.state, "complete", status()?.error);
+			const tiers = (tag: string) => requests(tag).map(record => record.body.service_tier);
+			assert.deepEqual(tiers(tags[0]), chain ? ["ultrafast"] : ["ultrafast", "ultrafast", "ultrafast"]);
+			assert.deepEqual(tiers(tags[1]), ["ultrafast", "default", "default"]);
+			assert.equal(requests(tags[1])[0].pid !== process.pid, detached);
 		});
 		const cases: Array<{ name: string; model: string; route?: string; configured?: FastServiceTier; fast?: boolean; expected?: FastServiceTier | "default"; invalidConfig?: boolean; diagnostic?: RegExp; alsoDetached?: boolean }> = [
 			{ name: "DEFAULT", model: "openai/gpt-6-sol", route: "responses", fast: true, expected: "priority", alsoDetached: true },
