@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { isSubagentToolName } from "../../shared/subagent-tool-names.ts";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { agentRunDescription, discoverAgents, discoverAgentsAll, findBlockingAgentDiagnostic, formatAvailableAgentLines, formatUnknownAgentError, resolveAgentName, suggestAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
@@ -336,6 +337,7 @@ export interface SubagentParamsLike {
 	type?: string;
 	agent?: string;
 	task?: string;
+	tools?: string[];
 	capabilities?: boolean;
 	search?: string;
 	extensionBindings?: ExtensionBindings;
@@ -8022,6 +8024,25 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			unknownAgentDiagnosticContext,
 		);
 		if (validationError) return validationError;
+
+		if (effectiveParams.tools !== undefined) {
+			// Without an explicit profile list a ceiling can *supply* tools. Only narrow a known list.
+			const agent = discoveredAgents.find((candidate) => candidate.name === effectiveParams.agent);
+			if (!hasSingle || !agent?.tools || agent.machine || effectiveParams.machine || agent.launcher || (agent.runner && agent.runner.type !== "pi")) {
+				return buildRequestedModeError(effectiveParams, "options.tools requires one local Pi agent with an explicit tools list and no launcher.");
+			}
+			for (const tool of effectiveParams.tools) {
+				if (!agent.tools.includes(tool) || agent.excludeTools?.includes(tool) || isSubagentToolName(tool)) {
+					return buildRequestedModeError(effectiveParams, `options.tools: '${tool}' is not a selectable tool of '${agent.name}'.`);
+				}
+			}
+			effectiveParams = {
+				...effectiveParams,
+				capabilityCeiling: intersectSubagentCapabilityCeilings(effectiveParams.capabilityCeiling, {
+					version: 1, allowedTools: effectiveParams.tools, denyExtensions: false, sources: ["options.tools"],
+				}),
+			};
+		}
 
 		const foregroundMode: "single" | "parallel" | "chain" = hasChain ? "chain" : hasTasks ? "parallel" : "single";
 		const requestedSpawns = countRequestedSubagentSpawns(effectiveParams, deps.config);

@@ -34,7 +34,7 @@ Every session declares these, plus `contact_supervisor`, except one that starts 
 Starts children: one with `agent` and `task`, or several in parallel with `tasks`. Without `async`, the run goes to the background and its completion wakes the session. With `async: false`, the call waits and returns the result.
 
 ```ts
-subagent({ agent: "scout", task: "Map the login flow in src/auth and list its entry points" })
+subagent({ agent: "scout", label: "Login mapper", task: "Trace login in src/auth. Return entry points with line numbers.", options: { tools: ["read", "grep"] } })
 subagent({ agent: "worker", task: "Fix the retry bug in src/login.ts and run npm test", worktree: true, label: "Fix login retry" })
 subagent({ tasks: [{ agent: "reviewer", task: "Review correctness" }, { agent: "reviewer", task: "Review the tests" }] })
 subagent({ agent: "oracle", task: "Challenge this plan", context: "fork", async: false })
@@ -88,6 +88,7 @@ These go in `subagent`'s `options`. A key turned off by [`disabledFeatures`](con
 | `sessionDir` | string | derived | Session log directory. |
 | `share` | boolean | `false` | Upload the session to a GitHub Gist; see [Session sharing](#session-sharing). |
 | `skill` | string/array/false | agent default | Skills for the child; `false` turns them off. |
+| `tools` | nonempty string array | agent list | Narrow one local Pi child's explicit tool list for this run. Use `label` to name the role and `task` for its instructions; no profile is created or changed. Select only declared, non-excluded tool names, not paths or delegation tools. Session restrictions still apply. Omit a tool (including `contact_supervisor`) to withhold it. Internal structured output is separate. Not for launchers, placed children, batches or workflows. |
 | `toolBudget` | object | none | Tool-call budget `{ soft?, hard, block? }`. At `soft` the child is told to finish; after `hard` the tools in `block` (default `read`, `grep`, `find`, `ls`; `"*"` for all) are refused. See [Budget guidance for writers](#budget-guidance-for-writers). |
 | `toolTimeoutMs` | number | five minutes for known-fast tools | Hard deadline for one tool call. Call value, then agent, then config, then `PI_SUBAGENT_TOOL_TIMEOUT_MS`. `contact_supervisor`, `intercom` and the subagent tools are exempt. |
 | `usageBudget` | object | none | Reported-usage budget `{ tokens?: { soft?, hard }, costUsd?: { soft?, hard } }`. Hard limits stop later child launches; running children are not stopped. |

@@ -268,10 +268,13 @@ export const SubagentFlatParams = Type.Object(SubagentParamProperties);
 const { runId: _runId, maxRuntimeMs: _maxRuntimeMs, isolation: _isolation, ...ModelProperties } = SubagentParamProperties;
 const { agent, task, workflow, args, async, model, cwd, worktree, output, action, id, message, ...SubagentOptionProperties } = ModelProperties;
 
-export const SUBAGENT_OPTION_KEYS: readonly string[] = Object.keys(SubagentOptionProperties);
+/** Values the model passes in `options`. The tool selector is only for single typed launches. */
+export const SubagentOptionParams = Type.Object({
+	...SubagentOptionProperties,
+	tools: Type.Optional(Type.Array(Type.String({ pattern: "^[a-zA-Z0-9_-]+$", maxLength: 128 }), { minItems: 1, maxItems: 256 })),
+}, { additionalProperties: false });
 
-/** Values the model passes in `options`, checked with the same property schemas as flat callers. */
-export const SubagentOptionParams = Type.Object(SubagentOptionProperties, { additionalProperties: false });
+export const SUBAGENT_OPTION_KEYS: readonly string[] = Object.keys(SubagentOptionParams.properties);
 
 const launchLabel = Type.String({ minLength: 1, maxLength: 80 });
 const ModelTopLevelProperties = {

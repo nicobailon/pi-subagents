@@ -171,7 +171,14 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 		call: ({ tasks, agent, task, options: rawOptions, output, ...rest }) => {
 			// A tool_call hook can still change the validated input.
 			if (tasks !== undefined) rejectMixedBatch(agent, task);
-			const { chain, ...launchOptions } = checkOptions("subagent", rawOptions, [...LAUNCH_OPTION_KEYS, ...TASKS_OPTION_KEYS, ...(scripts ? [] : ["chain"])]) ?? {};
+			const { chain, ...launchOptions } = checkOptions("subagent", rawOptions, [...LAUNCH_OPTION_KEYS, "tools", ...TASKS_OPTION_KEYS, ...(scripts ? [] : ["chain"])]) ?? {};
+			if (launchOptions.tools !== undefined) {
+				if (tasks !== undefined || chain !== undefined) throw new Error("subagent: options.tools requires a single agent; use separate calls for different tool lists.");
+				// Check before option conversion can turn a scalar (even null) into a list of names.
+				if (!Array.isArray(launchOptions.tools) || launchOptions.tools.some((tool) => typeof tool !== "string")) {
+					throw new Error("subagent: options.tools must be an array of tool names.");
+				}
+			}
 			// Pi's validation leaves "false" a string here, since output also takes a path.
 			const flat = { ...rest, output: output === "false" ? false : output, ...(chain !== undefined ? { chain } : {}), ...(Object.keys(launchOptions).length ? { options: launchOptions } : {}) };
 			if (tasks === undefined) return defined({ agent, task, ...flat });

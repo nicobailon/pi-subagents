@@ -1301,6 +1301,40 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		}
 	});
 
+	it("narrows simultaneous launches independently without changing a named agent", { skip: !isAsyncAvailable() || !createSubagentExecutor }, async () => {
+		const agent = makeAgent("mapper", { tools: ["read", "grep", "write", "bash"], excludeTools: ["bash"] });
+		const executor = makeAsyncExecutor([agent, makeAgent("worker"), makeAgent("delegate", { tools: ["subagent"] })]);
+		const ctx = makeMinimalCtx(tempDir);
+		const launch = (name: string, tools?: string[]) => executor.executePublic(
+			`map-${name}-${tools?.join("-")}`,
+			{ agent: name, label: "worker", task: "Trace login", async: true, acceptance: false, tools },
+			new AbortController().signal, undefined, ctx,
+		);
+		for (const [name, tool] of [["mapper", "edit"], ["mapper", "bash"], ["worker", "read"], ["delegate", "subagent"]] as const) {
+			const refused = await launch(name, [tool]);
+			assert.equal(refused.isError, true);
+			assert.match(refused.content[0]?.text ?? "", /options.tools/);
+		}
+		assert.equal(mockPi.callCount(), 0);
+		const handle = registerSubagentCapabilityCeiling({ sessionId: ctx.sessionManager.getSessionId(), source: "host", ceiling: { allowedTools: ["read", "grep"] } });
+		try {
+			const run = async (tools?: string[]) => {
+				mockPi.onCall({ output: "mapped" });
+				const result = await launch("mapper", tools);
+				const id = result.details?.asyncId;
+				assert.ok(id, result.content[0]?.text);
+				const payload = JSON.parse(fs.readFileSync(await waitForAsyncResultFile(id), "utf8")) as AsyncResultPayload;
+				assert.equal(payload.success, true, payload.error);
+				return payload.capabilityAudit?.effectiveTools;
+			};
+			assert.deepEqual(await Promise.all([run(["read", "write"]), run(["grep"])]), [["read"], ["grep"]]);
+			assert.deepEqual(await run(), ["read", "grep"]);
+			assert.deepEqual(agent.tools, ["read", "grep", "write", "bash"]);
+		} finally {
+			handle.dispose();
+		}
+	});
+
 	it("persists async capability ceiling audit to status, results, events, and metadata", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
 		mockPi.onCall({ output: "restricted async done" });
 		const sessionId = `session-capability-${Date.now().toString(36)}`;

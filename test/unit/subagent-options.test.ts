@@ -16,7 +16,7 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 
 // One valid value per management/control field the model passes inside options.
 const OPTION_SAMPLES: Record<string, unknown> = {
-	extensionBindings: { "pkg/1": {} }, capabilities: true, search: "review", name: "nightly", dir: "/tmp/run", handoffPath: "handoff.json",
+	tools: ["read"], extensionBindings: { "pkg/1": {} }, capabilities: true, search: "review", name: "nightly", dir: "/tmp/run", handoffPath: "handoff.json",
 	repo: "/repo", planId: "plan-1", laneId: "lane-1", merge: {}, supersession: {}, index: 0, childId: "child-1", drain: true,
 	toolCallId: "call-1", view: "transcript", lines: 5, topic: "workflows", all: true, nonBlocking: false, stopOnAttention: false,
 	replyTo: "request-1", to: "run-1", mode: "follow_up", steeringRecovery: false,
@@ -33,6 +33,16 @@ const OPTION_SAMPLES: Record<string, unknown> = {
 };
 
 describe("subagent tool options", () => {
+	it("accepts tool names on single launches only, not profile or authority fields", () => {
+		const launch = coreFronts().find((front) => front.name === "subagent")!;
+		const single = { agent: "scout", task: "trace login", label: "worker" };
+		const call = (options: Record<string, unknown>) => flattenSubagentToolOptions(launch.call({ ...single, options }));
+		assert.deepEqual(call({ tools: ["read"] }), { ...single, tools: ["read"] });
+		for (const tools of [null, "read", [1], [], ["./unsafe.ts"], ["*"], ["+bash"]]) assert.throws(() => call({ tools }), /tools/);
+		for (const field of ["extensions", "runner", "capabilityCeiling", "systemPrompt"]) assert.throws(() => call({ [field]: {} }), /unknown options key/);
+		assert.throws(() => launch.call({ tasks: [single], options: { tools: ["read"] } }), /single agent/);
+	});
+
 	it("lowers every options field to the flat params the executor reads", () => {
 		assert.deepEqual(Object.keys(OPTION_SAMPLES).sort(), [...SUBAGENT_OPTION_KEYS].sort());
 		assert.deepEqual(flattenSubagentToolOptions({ action: "status", options: OPTION_SAMPLES }), { action: "status", ...OPTION_SAMPLES });
