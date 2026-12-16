@@ -3343,7 +3343,8 @@ export async function runSubagent(
 				lastActivityAt,
 				turnCount: statusStepConfigs[index]?.runner?.type === "external-cli" ? 1 : step.turnCount,
 				currentTool: step.currentTool,
-				thinking: step.thinking,
+				// Attention scales by the launch level, as in foreground runs; `thinking` follows each reply.
+				thinking: step.launchThinking !== undefined ? step.launchThinking ?? undefined : step.thinking,
 				now,
 			}));
 			if (idleState === "needs_attention") {
