@@ -14,10 +14,12 @@ const launch = { capture: { finalDrainHeld: () => false }, session: {
 	runtime: { fanoutChild: false, fast: false, depth: 1 },
 } } as InProcessChildLaunch;
 
-const missingCall = (id: string, tool = "subagent") => [
-	{ role: "assistant", content: [{ type: "toolCall", id, name: tool, arguments: {} }], stopReason: "toolUse" },
-	{ role: "toolResult", toolCallId: id, toolName: tool, content: [{ type: "text", text: `Tool ${tool} not found` }], isError: true },
+/** One assistant turn whose calls all name `tool`, followed by Pi's results, which arrive after every call ran. */
+const missingTurn = (ids: string[], tool = "subagent") => [
+	{ role: "assistant", content: ids.map((id) => ({ type: "toolCall", id, name: tool, arguments: {} })), stopReason: "toolUse" },
+	...ids.map((id) => ({ role: "toolResult", toolCallId: id, toolName: tool, content: [{ type: "text", text: `Tool ${tool} not found` }], isError: true })),
 ];
+const missingCall = (id: string, tool = "subagent") => missingTurn([id], tool);
 const workingCall = (id: string) => [
 	{ role: "assistant", content: [{ type: "toolCall", id, name: "read", arguments: { path: "README.md" } }], stopReason: "toolUse" },
 	{ role: "toolResult", toolCallId: id, toolName: "read", content: [{ type: "text", text: "# README" }], isError: false },
@@ -28,7 +30,7 @@ for (const mode of ["foreground", "background"] as const) {
 		? runSync(process.cwd(), makeAgentConfigs(["worker"]), "worker", task, { childSessionFactory: factory })
 		: runChildSession({ factory, launch, prompt: task, appendChildEvent() {}, writeOutputLine() {} });
 
-	it(`${mode}: stops after three unavailable tool results in a row instead of retrying until the timeout`, { timeout: 5_000 }, async () => {
+	it(`${mode}: stops after three turns in a row of unavailable tool calls instead of retrying until the timeout`, { timeout: 5_000 }, async () => {
 		let listener: Parameters<ChildSession["subscribe"]>[0] = () => {};
 		const messages: ChildSession["messages"] = [];
 		let iterations = 0;
@@ -58,19 +60,20 @@ for (const mode of ["foreground", "background"] as const) {
 		assert.equal(result.exitCode, 1);
 		assert.equal(iterations, 3, "the unavailable calls must not become a retry loop");
 		assert.equal(aborts, 1, "the runner must abort the child session");
-		assert.match(result.error ?? result.finalOutput ?? "", /unavailable tools 3 times in a row \('subagent'\)/);
+		assert.match(result.error ?? result.finalOutput ?? "", /only unavailable tools for 3 turns in a row \('subagent'\)/);
 	});
 
-	it(`${mode}: keeps a child that recovers after unavailable tool calls`, { timeout: 5_000 }, async () => {
+	for (const [name, misses] of [
+		["two missed turns, a working call, then two more", [...missingCall("miss-1"), ...missingCall("miss-2", "Bash"), ...workingCall("read-1"), ...missingCall("miss-3"), ...missingCall("miss-4")]],
+		["one turn of three parallel misses", [...missingTurn(["miss-1", "miss-2", "miss-3"], "read_file"), ...workingCall("read-1")]],
+	] as const) it(`${mode}: keeps a child that recovers after ${name}`, { timeout: 5_000 }, async () => {
 		let listener: Parameters<ChildSession["subscribe"]>[0] = () => {};
 		const messages: ChildSession["messages"] = [];
 		let aborts = 0;
 		const session: ChildSession = {
 			subscribe(handler) { listener = handler; return () => {}; },
 			async prompt() {
-				// Two misses, a working call that resets the count, two more misses, then the answer.
-				const turns = [...missingCall("miss-1"), ...missingCall("miss-2", "Bash"), ...workingCall("read-1"), ...missingCall("miss-3"), ...missingCall("miss-4"), fauxAssistantMessage("Recovered with the tools I have")];
-				for (const message of turns) {
+				for (const message of [...misses, fauxAssistantMessage("Recovered with the tools I have")]) {
 					messages.push(message);
 					listener({ type: "message_end", message });
 				}
@@ -153,7 +156,7 @@ it("background: does not report a steer that Pi drains after the unavailable-too
 	const result = await run;
 
 	assert.equal(result.exitCode, 1);
-	assert.match(result.error ?? "", /unavailable tools 3 times in a row/);
+	assert.match(result.error ?? "", /only unavailable tools for 3 turns in a row/);
 	assert.deepEqual(outcomes, [{
 		state: "failed",
 		failureKind: "unconsumed",

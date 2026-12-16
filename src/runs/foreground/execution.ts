@@ -1151,6 +1151,7 @@ async function runSingleAttempt(
 
 			if (evt.type === "message_end" && evt.message) {
 				result.messages!.push(evt.message);
+				const unavailableToolError = unavailableToolStop(evt.message);
 				if (childWatchdog) {
 					const next = applyChildWatchdogMessage(childWatchdogState, evt.message);
 					if (next) updateChildWatchdogState(next);
@@ -1211,7 +1212,6 @@ async function runSingleAttempt(
 				// toolResult message after tool_execution_end; it emits no separate result event.
 				if (evt.message.role === "toolResult") {
 					const resultText = extractTextFromContent(evt.message.content);
-					const unavailableToolError = unavailableToolStop(evt.message);
 					if (unavailableToolError) {
 						result.error = unavailableToolError;
 						result.finalOutput = result.error;
