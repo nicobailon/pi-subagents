@@ -72,7 +72,7 @@ These go in `subagent`'s `options`. A key turned off by [`disabledFeatures`](con
 | `checkpointBeforeDeadlineMs` | number | config | Background single-agent runs only. This many milliseconds before the deadline, the child is asked to checkpoint and stop: finish the current tool call, report changed files, build/test state, remaining work and commit/PR state. Best effort; the deadline still applies. |
 | `control` | object | config `control` | When a child is marked stuck (`needs_attention`) or long-running; marks never stop a run. Overrides config one field at a time. Fields and defaults: [`control`](configuration.md#control). |
 | `extensionBindings` | object | - | Child-only plain JSON keyed by namespaces like `package.name/1`: at most 16 namespaces, depth 16, 256 properties, 16 KiB. Native Pi launches only. The child's extensions read it from `PI_SUBAGENT_EXTENSION_BINDINGS`. |
-| `fast` | boolean | `false` | Request the faster OpenAI service tier (see [`fastServiceTier`](configuration.md#fastservicetier)); may cost more. |
+| `fast` | boolean | unset | `true` requests [`fastServiceTier`](configuration.md#fastservicetier) and may cost more. `false` forces normal speed on supported adapters. |
 | `gate` | string \| object | - | One host-run verification command, shorthand for verified acceptance. The object form `{ command, output?: "json", schema?, timeoutMs? }` is a [typed gate](#typed-gates). Excludes `acceptance` except `false`. |
 | `globalConcurrencyLimit` | integer ≥ 1 | config | Only with `tasks`, while workflow scripts are on: how many of the children run at once. |
 | `includeProgress` | boolean | `false` | Include full progress in the result. |
@@ -324,6 +324,7 @@ They belong to the namespace `subagents`. Only the parent session gets them, and
 | [`subagent_spawn_budget`](#subagent_spawn_budget) | one action: grant more spawns | `spawn-budget-grants` |
 | [`subagent_child_command`](#subagent_child_command) | `status`, `yield`, `cancel` | always registered |
 | [`subagent_dismiss`](#subagent_dismiss) | one action: dismiss | always registered |
+| [`subagent_configure`](#subagent_configure) | set Fast on a running child | always registered |
 
 ### `subagent_schedule`
 
@@ -396,6 +397,17 @@ Raises this session's spawn budget. Field: `additional`. Only the root interacti
 ### `subagent_child_command`
 
 Controls a long command in a child's `bash`. Fields: `id`, `index`, `toolCallId`. See [Command controls](#command-controls).
+
+### `subagent_configure`
+
+Change Fast on one running foreground or background child starting with its next model request, without stopping it, sending it a message, or interrupting a tool. Only the owning session can change direct local Pi children on verified OpenAI Responses and Codex Responses adapters. The `steerRun` authority policy applies. Supply the zero-based `index` for a multi-child run.
+
+```js
+subagent_configure({ id: "<run-id>", fast: true })
+subagent_configure({ id: "<run-id>", index: 1, fast: false })
+```
+
+`true` forces the [configured tier](configuration.md#fastservicetier), which may cost more. `false` forces `service_tier: "default"` after other extensions. Acknowledgement confirms the setting, not provider acceptance. Changes apply only to the current attempt; retries and resumed runs use the launch settings.
 
 ### `subagent_dismiss`
 

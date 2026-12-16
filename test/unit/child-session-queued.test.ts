@@ -309,10 +309,11 @@ describe("default factory virtual model selection", () => {
 			subscribe: () => () => {},
 			messages: [],
 			sessionId: "virtual",
+			agent: {},
 		};
 		const factory = createDefaultChildSessionFactory({
 			loadPiCodingAgent: async () => ({
-				ModelRuntime: { create: async () => ({}) },
+				ModelRuntime: { create: async () => ({ getRegisteredProviderConfig: () => undefined, getRegisteredNativeProvider: () => undefined }) },
 				SettingsManager: { create: () => ({}) },
 				DefaultResourceLoader: class { async reload() {} },
 				SessionManager: { inMemory: () => ({}) },
@@ -333,6 +334,8 @@ describe("default factory virtual model selection", () => {
 		assert.equal(child.virtualModelId, undefined);
 		session.model = { provider: "router", id: "auto", api: "pi-virtual" };
 		assert.equal(child.virtualModelId, "router/auto");
+		assert.throws(() => child.fastControl!.setFast(true), /pi-virtual/);
+		assert.equal(child.fastControl!.fast, false);
 		assert.equal(child.modelId, "router/auto");
 	});
 });

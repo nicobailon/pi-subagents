@@ -16,6 +16,7 @@ import {
 	MAX_STEER_QUEUE_SIZE,
 	queueRevivalBrief,
 	readRevivalBriefs,
+	requestAsyncConfigure,
 	requestAsyncInterrupt,
 	requestAsyncSteer,
 	requestAsyncStop,
@@ -38,6 +39,33 @@ function cleanup(asyncDir: string): void {
 }
 
 describe("control channel: request file", () => {
+	it("serializes Fast settings per attempt, recovers after rejection and cleans up replies", async () => {
+		const dir = tmpAsyncDir("pi-fast-control-");
+		const inbox = steerRequestsDir(dir);
+		const applied: boolean[] = [];
+		const dispose = watchAsyncControlInbox(dir, {
+			onConfigure(request) {
+				assert.equal(request.targetIndex, 1);
+				assert.equal(request.ownerId, "attempt");
+				applied.push(request.fast);
+				if (applied.length === 1) throw new Error("rejected");
+			},
+		});
+		try {
+			const set = (fast: boolean, signal?: AbortSignal) => requestAsyncConfigure(dir, "attempt", 1, fast, signal);
+			const changes = [assert.rejects(set(false), /rejected/), set(true), assert.rejects(set(true, AbortSignal.abort()), /abort/i), set(false)];
+			await Promise.resolve();
+			assert.equal(fs.readdirSync(inbox).length, 1, "only the head of the queue is published");
+			requestAsyncSteer(dir, { message: "guidance" });
+			assert.deepEqual(consumeSteerRequests(dir).map(r => r.message), ["guidance"]);
+			requestAsyncSteer(dir, { message: "later" });
+			await Promise.all(changes);
+			assert.deepEqual(applied, [false, true, false]);
+			assert.deepEqual(consumeSteerRequests(dir).map(r => r.message), ["later"], "configure leaves messages untouched");
+			assert.deepEqual(fs.readdirSync(inbox), []);
+		} finally { dispose(); cleanup(dir); }
+	});
+
 	it("writes a parseable interrupt request, creating the inbox dir", () => {
 		const asyncDir = tmpAsyncDir("pi-control-write-");
 		try {
@@ -807,7 +835,7 @@ describe("control inbox diagnostics and active-owner cost", () => {
 		const start = performance.now();
 		try {
 			for (let index = 0; index < owners; index++) disposers.push(watchAsyncControlInbox(path.join(asyncDir, String(index)), {
-				onSteer() {}, platform: mode === "portable" ? "darwin" : "linux",
+				onSteer() {}, onConfigure() {}, platform: mode === "portable" ? "darwin" : "linux",
 				fs: { ...fs, readdirSync: ((...args: Parameters<typeof fs.readdirSync>) => {
 					const before = performance.now();
 					try { return fs.readdirSync(...args); } finally { scans++; scanMs += performance.now() - before; }
@@ -831,7 +859,7 @@ describe("control inbox diagnostics and active-owner cost", () => {
 			assert.ok(scans >= owners && scans <= owners * 6, `bounded scans: ${scans}`);
 			assert.equal(handles.size, owners);
 			assert.equal(watchers.size, mode === "portable" ? 0 : owners);
-			assert.equal(watchedDirs.length, mode === "portable" ? 0 : owners, "only one directory watched per steer owner");
+			assert.equal(watchedDirs.length, mode === "portable" ? 0 : owners, "steering and Fast share one directory per owner");
 			assert.ok(watchedDirs.every((dir) => dir.endsWith("steer-requests")));
 			for (const dispose of disposers) { dispose(); dispose(); }
 			assert.equal(handles.size, 0, "all real polling intervals cleared");

@@ -1493,7 +1493,18 @@ async function runSingleAttempt(
 				if (abortedBySignal || interruptedByControl || result.timedOut) {
 					abortChild();
 				}
+				const control = created.fastControl;
+				const fastControl = control && {
+					get fast() { return control.fast; },
+					setFast(enabled: boolean) {
+						if (sessionSettled || lifecycleFinished || hostStopReason || abortedBySignal || interruptedByControl || result.timedOut) {
+							throw new Error("Child is no longer running.");
+						}
+						control.setFast(enabled);
+					},
+				};
 				options.onChildSession?.({
+					...(fastControl ? { fastControl } : {}),
 					steer: (text) => created.steer(text),
 					followUp: (text) => created.followUp(text),
 					stop: (reason) => {

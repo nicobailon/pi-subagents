@@ -315,7 +315,7 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 			: {}),
 		...(toolPlan.requiredChildTools.length > 0 ? { requiredTools: toolPlan.requiredChildTools } : {}),
 		...(toolPlan.effectiveMcpTools.length > 0 ? { mcpDirectTools: toolPlan.effectiveMcpTools } : {}),
-		fast: input.fast === true,
+		...(input.fast !== undefined ? { fast: input.fast } : {}),
 	};
 	const capturedHooks = createCapturedChildHooks(config);
 

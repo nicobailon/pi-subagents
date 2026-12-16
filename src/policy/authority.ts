@@ -38,6 +38,7 @@ const MANAGEMENT_ACTION_AUTHORITY: Readonly<Record<string, AuthorityAction>> = {
 	stop: "stopRun",
 	"command.cancel": "stopRun",
 	steer: "steerRun",
+	configure: "steerRun",
 	"command.yield": "steerRun",
 	"schedule.create": "scheduleCreate",
 	"inspector.open": "inspectorOpen",

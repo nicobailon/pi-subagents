@@ -121,6 +121,7 @@ const CALL_ROW_FIELDS: Record<string, (args: Record<string, unknown>) => Array<s
 	subagent_project: (args) => [text(args.cwd)],
 	subagent_spawn_budget: (args) => [typeof args.additional === "number" ? `+${args.additional}` : undefined],
 	subagent_child_command: (args) => [shortId(args.id)],
+	subagent_configure: (args) => [shortId(args.id), args.fast ? "Fast on" : "Fast off"],
 	subagent_dismiss: (args) => [shortIds(args.ids)],
 };
 

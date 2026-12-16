@@ -23,11 +23,11 @@ function createState(): SubagentState {
 	};
 }
 
-function createExecutor() {
+function createExecutor(state = createState(), authorityPolicy = {}, allowMutatingManagementActions = true) {
 	return createSubagentExecutor({
 		pi: { events: { emit() {}, on() { return () => {}; } }, getSessionName() { return "parent"; } } as any,
-		state: createState(),
-		config: { maxSubagentDepth: 2, control: {}, intercomBridge: {} } as any,
+		state, allowMutatingManagementActions,
+		config: { maxSubagentDepth: 2, control: {}, intercomBridge: {}, authorityPolicy } as any,
 		asyncByDefault: false,
 		tempArtifactsDir: os.tmpdir(),
 		getSubagentSessionRoot: () => os.tmpdir(),
@@ -44,6 +44,31 @@ function ctx() {
 		modelRegistry: { getAvailable() { return []; } },
 	} as any;
 }
+
+it("configures only the selected live child, respecting session ownership and steering policy", async () => {
+	const state = createState();
+	const calls: boolean[] = [];
+	const id = "1234abcd";
+	const run = {
+		runId: id, sessionId: "session", mode: "parallel" as const, startedAt: 0, updatedAt: 0,
+		activeChildren: new Map([[1, { index: 1, agent: "worker", startedAt: 0, updatedAt: 0,
+			fastControl: { fast: true, setFast(enabled: boolean) { calls.push(enabled); } } }]]),
+	};
+	state.foregroundControls.set(id, run);
+	const send = async (fields: object, policy = {}, allowed = true) => {
+		const result = await createExecutor(state, policy, allowed).execute("change", { action: "configure", id, ...fields }, new AbortController().signal, undefined, ctx());
+		return result.content[0].text;
+	};
+	assert.match(await send({ fast: false }), /index/);
+	assert.match(await send({ index: 1 }), /true or false/);
+	assert.match(await send({ index: 1, fast: false }, { steerRun: "forbid" }), /forbids/);
+	assert.match(await send({ index: 1, fast: true }, { steerRun: "confirm" }), /confirmation/);
+	assert.match(await send({ index: 1, fast: true }, {}, false), /child-safe/);
+	assert.match(await send({ index: 1, fast: false }), /Fast off/);
+	run.sessionId = "other";
+	assert.match(await send({ index: 1, fast: true }), /not owned/);
+	assert.deepEqual(calls, [false]);
+});
 
 describe("subagent action recovery", () => {
 	it("suggests a benign typo with safe next steps", () => {

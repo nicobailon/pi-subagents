@@ -88,9 +88,11 @@ For a persistent role override:
 
 ## Fast mode
 
-Set `fast: true` on a run, in agent frontmatter, or in `subagents.agentOverrides.<name>.fast` to request an OpenAI service tier (Priority by default; see `fastServiceTier`). Fast is off by default and can use a higher quota tier or cost more.
+Set `fast: true` on a run, in agent frontmatter, or in `subagents.agentOverrides.<name>.fast` to request an OpenAI service tier (Priority by default; see `fastServiceTier`). By default pi-subagents leaves the tier unset. Fast can use a higher quota tier or cost more.
 
-Fast applies to local native child turns using Pi's `openai-responses` or `openai-codex-responses` adapter. This includes `openai/*` with Sign in with ChatGPT or an API key, and legacy `openai-codex/*` where available. An explicit `service_tier` already on the request takes precedence.
+Fast applies to local native child turns using Pi's `openai-responses` or `openai-codex-responses` adapter. This includes `openai/*` with Sign in with ChatGPT or an API key, and legacy `openai-codex/*` where available. A launch with `fast: true` preserves an existing `service_tier`. An explicit `fast: false` overrides it with `"default"`. Leave `fast` unset to let other extensions decide.
+
+Use [`subagent_configure`](tool-reference.md#subagent_configure) to override the tier for the rest of a running child's current attempt, starting at its next model request.
 
 Fast rejects other APIs, unresolved or virtual model selections, provider-registered custom streams, and non-local or non-native runners. When the parent's model registry already shows the model uses another API, the launch fails before it starts; the remaining checks run when the child session opens. A launch with `denyExtensions` refuses Fast, and Pi's own compaction and summary requests don't get the tier. Forwarding a tier does not guarantee the provider will serve it.
 

@@ -1834,6 +1834,8 @@ describe("agent frontmatter fast mode", () => {
 
 		const serialized = serializeAgent(agent);
 		assert.match(serialized, /fast: true/);
+		assert.match(serializeAgent({ ...agent, fast: false }), /^fast: false$/m);
+		assert.doesNotMatch(serializeAgent({ ...agent, fast: undefined }), /^fast:/m);
 
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-agent-fast-mode-"));
 		tempDirs.push(dir);

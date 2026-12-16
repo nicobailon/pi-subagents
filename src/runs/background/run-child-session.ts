@@ -9,7 +9,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { ChildTranscriptWriter } from "../../shared/child-transcript.ts";
 import { SUBAGENT_STOPPED_MESSAGE, SUBAGENT_TIMED_OUT_MESSAGE, assistantMessageError, extractTextFromContent, extractToolArgsPreview, getFinalOutput, hasEmptyTerminalAssistantResponse } from "../../shared/utils.ts";
 import { qualifyModelWithProvider } from "../../shared/model-info.ts";
-import type { EffectsProjection, RuntimeAcknowledgedChildExtensions, SteeringFailureKind, SubagentOutputState, ToolBudgetState, Usage } from "../../shared/types.ts";
+import type { EffectsProjection, LiveFastControl, RuntimeAcknowledgedChildExtensions, SteeringFailureKind, SubagentOutputState, ToolBudgetState, Usage } from "../../shared/types.ts";
 import {
 	acceptChildWatchdogEvent,
 	applyChildWatchdogMessage,
@@ -90,6 +90,7 @@ export interface RunChildSessionInput {
 	registerTimeout?: (interrupt: (() => void) | undefined) => void;
 	registerStop?: (stop: (() => void) | undefined) => void;
 	registerSteer?: (steer: StepSteerHandler | undefined) => void;
+	registerFast?: (control: LiveFastControl | undefined) => void;
 	/** Consumption (or unconsumed settlement) after the child accepted a steer or follow-up. */
 	onSteerOutcome?: (request: SteerRequest, delivery: SteerDelivery) => void;
 	/** Receives the sink the child's watchdog hook reports status through; the launch's `watchdogStatus` must forward to it. */
@@ -581,6 +582,7 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 			input.registerTimeout?.(undefined);
 			input.registerStop?.(undefined);
 			input.registerSteer?.(undefined);
+			if (session?.fastControl) input.registerFast?.(undefined);
 			input.registerWatchdogStatus?.(undefined);
 			unsubscribe?.();
 			let commandError: string | undefined;
@@ -722,6 +724,7 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 				};
 				unsubscribe = created.subscribe(processEvent);
 				input.registerWatchdogStatus?.((event) => processEvent(event as unknown as ChildSessionEvent));
+				if (created.fastControl) input.registerFast?.(created.fastControl);
 				input.registerSteer?.(async (request) => {
 					const text = formatSteerMessage(request);
 					const followUp = request.mode === "follow_up";

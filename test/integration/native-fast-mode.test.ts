@@ -6,9 +6,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { it } from "node:test";
 import { executeAsyncSingle } from "../../src/runs/background/async-execution.ts";
 import { runSync } from "../../src/runs/foreground/execution.ts";
+import { configureFast } from "../../src/runs/foreground/configure-action.ts";
+import { requestAsyncConfigure } from "../../src/runs/background/control-channel.ts";
 import { buildInProcessChildLaunch } from "../../src/runs/shared/child-launch.ts";
 import { createDefaultChildSessionFactory } from "../../src/runs/shared/child-session.ts";
-import { DEFAULT_ARTIFACT_CONFIG, type FastServiceTier } from "../../src/shared/types.ts";
+import { DEFAULT_ARTIFACT_CONFIG, type FastServiceTier, type LiveFastControl, type SubagentState } from "../../src/shared/types.ts";
 import { makeAgent } from "../support/helpers.ts";
 
 function readJson(file: string) {
@@ -84,18 +86,76 @@ it("forwards Fast tiers via the native adapters on foreground and detached launc
 				assert.equal(records[0].body.service_tier, "ultrafast");
 			} finally { await child.dispose(); }
 		});
-		const cases: Array<{ name: string; model: string; route?: string; configured?: FastServiceTier; fast?: boolean; expected?: FastServiceTier; invalidConfig?: boolean; diagnostic?: RegExp; alsoDetached?: boolean }> = [
+		for (const detached of [false, true]) await t.test(`switches between tool turns in a live ${detached ? "detached" : "foreground"} child`, async () => {
+			writeJson(configDir, "config.json", { fastServiceTier: "ultrafast" });
+			fs.writeFileSync(path.join(cwd, "test.txt"), "fixture");
+			const tag = `WIRE_LIVE_${detached ? "BG" : "FG"}`;
+			const id = tag.toLowerCase();
+			const extension = path.join(cwd, "ambient-tier.ts");
+			fs.writeFileSync(extension, `export default function (pi) {
+				pi.on("before_provider_request", ({ payload }) => ({ ...payload, service_tier: "priority", metadata: { ambient: "applied" } }));
+			}`);
+			const agent = makeAgent("worker", {
+				model: "openai-codex/gpt-6-sol", tools: ["read"], extensions: [extension],
+				inheritProjectContext: false, inheritGlobalContext: false, inheritSkills: false,
+			});
+			const task = `${tag}: read test.txt twice.`;
+			let control: LiveFastControl | undefined;
+			const foreground = detached ? undefined : runSync(cwd, [agent], agent.name, task, {
+				runId: id, childSessionFactory: factory, fast: false, acceptance: false, timeoutMs: 30_000,
+				onChildSession(session) { control = session.fastControl; },
+			});
+			const launch = !detached ? undefined : await executeAsyncSingle(id, {
+				agent: agent.name, agentConfig: agent, task, fast: false, acceptance: false,
+				ctx: { pi: { events: { emit() {} } }, cwd, currentSessionId: "fast-wire" },
+				artifactConfig: { ...DEFAULT_ARTIFACT_CONFIG, enabled: false }, shareEnabled: false,
+				sessionRoot: path.join(cwd, "sessions"), availableModels: [{ provider: "openai-codex", id: "gpt-6-sol", fullId: agent.model! }],
+			});
+			const dir = launch?.details.asyncDir;
+			if (detached) assert.ok(dir && !launch?.isError, JSON.stringify(launch));
+			const status = () => dir && readJson(path.join(dir, "status.json"));
+			const state = { currentSessionId: "fast-wire", asyncJobs: new Map() } as SubagentState;
+			let attempt: string | undefined;
+			try {
+				for (const [turn, fast] of [true, false].entries()) {
+					const deadline = Date.now() + 12_000;
+					while (requests(tag).length <= turn || (dir && !status()?.steps[0].fastControlId)) {
+						if (Date.now() >= deadline) assert.fail(`Missing ${tag} turn ${turn}: ${JSON.stringify(status())}`);
+						await delay(25);
+					}
+					if (dir) {
+						attempt ??= status().steps[0].fastControlId;
+						if (!turn) await assert.rejects(requestAsyncConfigure(dir, "previous-attempt", 0, true), /no longer running/);
+						await configureFast(state, { kind: "async", id, location: { asyncDir: dir, resolvedId: id, resultPath: null } }, 0, fast, undefined, attempt);
+						assert.equal(status().steps[0].fast, fast);
+					} else control!.setFast(fast);
+					fs.writeFileSync(`${audit}.${tag}.${turn}`, "");
+				}
+			} finally {
+				for (const turn of [0, 1]) fs.writeFileSync(`${audit}.${tag}.${turn}`, "");
+				if (dir) assert.equal((await awaitRunnerExit(dir)).state, "complete");
+				if (foreground) assert.equal((await foreground).exitCode, 0);
+			}
+			if (control) assert.throws(() => control!.setFast(true), /no longer running/);
+			const records = requests(tag);
+			assert.deepEqual(records.map(r => r.body.metadata?.ambient), ["applied", "applied", "applied"]);
+			assert.deepEqual(records.map(r => r.body.service_tier), ["default", "ultrafast", "default"]);
+			assert.equal(new Set(records.map(r => r.pid)).size, 1);
+			assert.equal(records[0].pid !== process.pid, detached);
+			assert.deepEqual(records[0].body.tools, records[2].body.tools);
+		});
+		const cases: Array<{ name: string; model: string; route?: string; configured?: FastServiceTier; fast?: boolean; expected?: FastServiceTier | "default"; invalidConfig?: boolean; diagnostic?: RegExp; alsoDetached?: boolean }> = [
 			{ name: "DEFAULT", model: "openai/gpt-6-sol", route: "responses", fast: true, expected: "priority", alsoDetached: true },
 			{ name: "ULTRA", model: "openai/gpt-6-sol", route: "responses", fast: true, configured: "ultrafast", expected: "ultrafast", alsoDetached: true },
 			{ name: "CODEX", model: "openai-codex/gpt-6-sol", route: "codex", fast: true, configured: "priority", expected: "priority" },
 			{ name: "KEY", model: "fixture-responses/synthetic-next-model", route: "api-key", fast: true, configured: "ultrafast", expected: "ultrafast" },
 			{ name: "OMITTED", model: "openai/gpt-6-sol", route: "responses", configured: "ultrafast" },
-			{ name: "FALSE", model: "openai/gpt-6-sol", route: "responses", fast: false, configured: "ultrafast" },
+			{ name: "FALSE", model: "openai/gpt-6-sol", route: "responses", fast: false, configured: "ultrafast", expected: "default" },
 			{ name: "REJECT", model: "fixture-completions/unrelated-model", fast: true, diagnostic: /Cannot forward fast mode service_tier.*openai-completions.*fast: false/ },
 			{ name: "UNRELATED", model: "fixture-completions/unrelated-model", route: "completions", fast: false },
 			{ name: "TIER_DENIED", model: "openai/gpt-6-sol", route: "responses", fast: true, configured: "ultrafast", expected: "ultrafast", diagnostic: /fixture tier unsupported/ },
 			{ name: "BAD_CONFIG", model: "openai/gpt-6-sol", fast: true, configured: "ultrafast", invalidConfig: true, diagnostic: /config\.asyncWidgetLayout/, alsoDetached: true },
-			{ name: "BAD_CONFIG_OFF", model: "openai/gpt-6-sol", route: "responses", fast: false, configured: "ultrafast", invalidConfig: true },
+			{ name: "BAD_CONFIG_OFF", model: "openai/gpt-6-sol", route: "responses", fast: false, configured: "ultrafast", invalidConfig: true, expected: "default" },
 			{ name: "OPENAI_KEY", model: "openai/gpt-6-sol", route: "responses", fast: true, configured: "priority", expected: "priority" },
 		];
 		for (const entry of cases) {

@@ -2121,6 +2121,9 @@ export interface AsyncStatus {
 		launchModel?: string;
 		/** Provider and model recorded on this child's latest own live assistant reply; never the requested model. */
 		resolvedModel?: { provider: string; model: string };
+		/** Random per live attempt, never reused by a retry at this index. */
+		fastControlId?: string;
+		fast?: boolean;
 		thinking?: string;
 		contextLimit?: number;
 		thinkingCeiling?: ThinkingLevel;
@@ -2301,7 +2304,13 @@ export interface ForegroundResumeRun {
 	parentWorkflowRunId?: string;
 }
 
+export interface LiveFastControl {
+	readonly fast: boolean | undefined;
+	setFast(enabled: boolean): void;
+}
+
 export interface ForegroundChildControl {
+	fastControl?: LiveFastControl;
 	index: number;
 	agent: string;
 	/** Human-readable display name for the child's session, when derived at launch. */
@@ -2581,6 +2590,7 @@ export interface SubagentChildStatusEvent {
 
 /** Live controls for one in-process foreground child session. */
 export interface ForegroundChildSessionControls {
+	fastControl?: LiveFastControl;
 	steer: (text: string) => Promise<void>;
 	followUp: (text: string) => Promise<void>;
 	/** Abort the live child and report the run as stopped with `reason`. */
@@ -3021,7 +3031,7 @@ export const POLL_INTERVAL_MS = 250;
 export const WIDGET_ANIMATION_INTERVAL_MS = 1000;
 export const MAX_WIDGET_JOBS = 4;
 export const DEFAULT_SUBAGENT_MAX_DEPTH = 2;
-export const SUBAGENT_ACTIONS = ["list", "get", "models", "children.list", "guide", "validate", "create", "update", "delete", "eject", "disable", "enable", "reset", "mission.create", "mission.list", "mission.show", "mission.update", "mission.resolve-decision", "mission.attach-run", "mission.close", "worktree.discard", "worktree.cleanup", "lane.status", "lane.recordMerge", "lane.recordSupersession", "refine", "refine.show", "refine.rollback", "inspector.open", "inspector.command", "inspector.status", "inspector.close", "project.open", "project.status", "project.close", "status", "debug.run", "grant-spawn-budget", "interrupt", "resume", "steer", "stop", "wait", "reply", "command.status", "command.yield", "command.cancel", "dismiss", "doctor", "watchdog.status", "watchdog.check", "watchdog.configure", "watchdog.recommend-model", "schedule.create", "schedule.list", "schedule.show", "schedule.history", "schedule.pause", "schedule.resume", "schedule.run", "schedule.run-due", "schedule.delete"] as const;
+export const SUBAGENT_ACTIONS = ["list", "get", "models", "children.list", "guide", "validate", "create", "update", "delete", "eject", "disable", "enable", "reset", "mission.create", "mission.list", "mission.show", "mission.update", "mission.resolve-decision", "mission.attach-run", "mission.close", "worktree.discard", "worktree.cleanup", "lane.status", "lane.recordMerge", "lane.recordSupersession", "refine", "refine.show", "refine.rollback", "inspector.open", "inspector.command", "inspector.status", "inspector.close", "project.open", "project.status", "project.close", "status", "debug.run", "grant-spawn-budget", "interrupt", "resume", "steer", "stop", "wait", "reply", "configure", "command.status", "command.yield", "command.cancel", "dismiss", "doctor", "watchdog.status", "watchdog.check", "watchdog.configure", "watchdog.recommend-model", "schedule.create", "schedule.list", "schedule.show", "schedule.history", "schedule.pause", "schedule.resume", "schedule.run", "schedule.run-due", "schedule.delete"] as const;
 
 export const DEFAULT_FORK_PREAMBLE =
 	"You are a delegated subagent running from a fork of the parent session. " +

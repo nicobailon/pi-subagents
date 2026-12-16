@@ -153,6 +153,13 @@ const CHILD_COMMAND: Family = {
 	properties: fields(["id", "index", "toolCallId"], { id: optionalString("Run id.") }),
 };
 
+const CONFIGURE: Family = {
+	name: "subagent_configure",
+	description: "Set Fast for a running local Responses child starting with its next request. Fast may cost more. Use a zero-based index for multi-child runs.",
+	actions: { configure: "configure" },
+	properties: { id: Type.String({ minLength: 1 }), index: Type.Optional(Type.Integer({ minimum: 0 })), fast: Type.Boolean() },
+};
+
 const DISMISS: Family = {
 	name: "subagent_dismiss",
 	description: "Close the panes finished pane-placed children left open (their runs stay resumable), or clear a recovered workflow.",
@@ -161,7 +168,7 @@ const DISMISS: Family = {
 	call: ({ ids }, action) => ({ action, id: ids }),
 };
 
-const FAMILIES: readonly Family[] = [SCHEDULE, MISSION, LANE, WORKTREE, AGENT_EDIT, REFINE, WATCHDOG, INSPECTOR, PROJECT, SPAWN_BUDGET, CHILD_COMMAND, DISMISS];
+const FAMILIES: readonly Family[] = [SCHEDULE, MISSION, LANE, WORKTREE, AGENT_EDIT, REFINE, WATCHDOG, INSPECTOR, PROJECT, SPAWN_BUDGET, CHILD_COMMAND, DISMISS, CONFIGURE];
 
 function front(family: Family): Front {
 	const opValues = Object.keys(family.actions);

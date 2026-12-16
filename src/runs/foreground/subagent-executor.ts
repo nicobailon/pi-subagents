@@ -30,6 +30,7 @@ import { readReplyWorkflowScript } from "../../extension/reply-workflow-script.t
 import { disabledFeatureNotice, disabledFeatureSectionNotice, disabledFeatureUseError, resolveDisabledFeatureSurface, WORKFLOW_SCRIPTS_REPLACEMENT, type DisabledFeatureSurface } from "../../shared/disabled-features.ts";
 import { runSync } from "./execution.ts";
 import { commandAction } from "./command-action.ts";
+import { configureFast } from "./configure-action.ts";
 import { handleWatchdogToolAction, WATCHDOG_TOOL_ACTIONS } from "../../watchdog/tool-actions.ts";
 import type { MainWatchdogRuntime } from "../../watchdog/runtime.ts";
 import { applyWatchdogLaunchRules } from "../../watchdog/rules.ts";
@@ -241,7 +242,7 @@ import { editDistance, hasSingleAdjacentTransposition } from "../../shared/edit-
 import { waitCall } from "../../shared/wait-call.ts";
 import { FILL_IN, toolCall } from "../../shared/tool-call.ts";
 
-const MUTATING_MANAGEMENT_ACTIONS = new Set(["command.yield", "command.cancel", "create", "update", "delete", "eject", "disable", "enable", "reset", "grant-spawn-budget", "watchdog.configure", "mission.create", "mission.update", "mission.resolve-decision", "mission.attach-run", "mission.close", "inspector.open", "inspector.close", "project.open", "project.close", "worktree.discard", "worktree.cleanup", "lane.recordMerge", "lane.recordSupersession", "refine", "refine.rollback", "dismiss", "schedule.create", "schedule.pause", "schedule.resume", "schedule.run", "schedule.run-due", "schedule.delete"]);
+const MUTATING_MANAGEMENT_ACTIONS = new Set(["configure", "command.yield", "command.cancel", "create", "update", "delete", "eject", "disable", "enable", "reset", "grant-spawn-budget", "watchdog.configure", "mission.create", "mission.update", "mission.resolve-decision", "mission.attach-run", "mission.close", "inspector.open", "inspector.close", "project.open", "project.close", "worktree.discard", "worktree.cleanup", "lane.recordMerge", "lane.recordSupersession", "refine", "refine.rollback", "dismiss", "schedule.create", "schedule.pause", "schedule.resume", "schedule.run", "schedule.run-due", "schedule.delete"]);
 const DESTRUCTIVE_MANAGEMENT_ACTIONS = new Set(["command.cancel", "delete", "eject", "disable", "reset", "mission.close", "worktree.discard", "refine.rollback", "inspector.close", "project.close", "stop", "interrupt", "schedule.delete"]);
 
 function resolveSteerDeliveryMode(mode: SubagentParamsLike["mode"]): SteerDeliveryMode | undefined {
@@ -4604,6 +4605,8 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 			childRuntime: deps.childRuntime,
 			onChildSession: (controls) => {
 				childSessionControls = controls;
+				const child = foregroundControl?.activeChildren?.get(0);
+				if (child) child.fastControl = controls.fastControl;
 				if (pendingRuntimeStop) controls.stop(pendingRuntimeStop);
 			},
 			context: data.contextPolicy.contextForAgent(params.agent!),
@@ -7551,7 +7554,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					details: { mode: "management", results: [], spawnBudget, activeAsyncCapacity },
 				};
 			}
-			if (["command.status", "command.yield", "command.cancel"].includes(action)) {
+			if (["configure", "command.status", "command.yield", "command.cancel"].includes(action)) {
 				try {
 					if (deps.allowMutatingManagementActions === false && action !== "command.status") throw new Error(`Action '${action}' is not available from child-safe subagent fanout mode.`);
 					const targetRunId = paramsWithResolvedCwd.id ?? paramsWithResolvedCwd.runId;
@@ -7559,6 +7562,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					deps.state.currentSessionId = resolveCurrentSessionId(ctx.sessionManager);
 					const target = resolveSubagentRunId(targetRunId, { state: deps.state, nested: nestedResolutionScopeForExecutor(deps) });
 					if (!target) throw new Error(`No run found for '${targetRunId}'.`);
+					if (action === "configure") {
+						const text = await configureFast(deps.state, target, paramsWithResolvedCwd.index, paramsWithResolvedCwd.fast, signal);
+						return { content: [{ type: "text", text }], details: { mode: "management", results: [] } };
+					}
 					return await commandAction({ state: deps.state, target, operation: action.slice("command.".length) as "status" | "yield" | "cancel", index: paramsWithResolvedCwd.index, toolCallId: paramsWithResolvedCwd.toolCallId, signal });
 				} catch (error) {
 					return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true, details: { mode: "management", results: [] } };

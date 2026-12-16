@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -29,6 +30,7 @@ import {
 	type ArtifactPaths,
 	type AsyncParallelGroupStatus,
 	type AsyncStatus,
+	type LiveFastControl,
 	type ChainOutputMap,
 	type CostSummary,
 	type LaunchResolvedChildExtensions,
@@ -686,6 +688,7 @@ interface SingleStepContext {
 	registerStop?: (stop: (() => void) | undefined) => void;
 	/** Receives the live child's steer handler while its session runs. */
 	registerSteer?: (steer: StepSteerHandler | undefined) => void;
+	registerFast?: (control: LiveFastControl | undefined) => void;
 	/** Reports a live child's later steer consumption or unconsumed settlement. */
 	onSteerOutcome?: (request: SteerRequest, delivery: SteerDelivery) => void;
 	timeoutSignal?: AbortSignal;
@@ -1213,6 +1216,7 @@ export async function runSingleStepInner(
 			registerTimeout: ctx.registerTimeout,
 			registerStop: ctx.registerStop,
 			registerSteer: ctx.registerSteer,
+			registerFast: ctx.registerFast,
 			onSteerOutcome: ctx.onSteerOutcome,
 			registerWatchdogStatus: (sink) => { watchdogSink = sink; },
 			timeoutMessage: ctx.timeoutMessage,
@@ -2398,6 +2402,19 @@ export async function runSubagent(
 		activeChildStops.set(flatIndex, stop);
 		if (stopped || childStopRequests.has(flatIndex)) stop();
 	};
+	const fastControls = new Map<number, LiveFastControl>();
+	const registerStepFast = (index: number, control: LiveFastControl | undefined): void => {
+		const step = requiredStatusStep(statusPayload, index);
+		if (control) {
+			fastControls.set(index, control);
+			step.fastControlId = randomUUID();
+			setOptionalProperty(step, "fast", control.fast);
+		} else {
+			fastControls.delete(index);
+			delete step.fastControlId;
+		}
+		writeStatusPayload(false);
+	};
 	const registerStepSteer = (flatIndex: number, steer: StepSteerHandler | undefined): void => {
 		if (!steer) {
 			activeChildSteers.delete(flatIndex);
@@ -3047,6 +3064,7 @@ export async function runSubagent(
 	const updateStepModel = (flatIndex: number, model: string | undefined, thinking: string | undefined, contextLimit?: number, now = Date.now()): void => {
 		const step = statusPayload.steps[flatIndex];
 		if (!step) return;
+		if (!step.fastControlId) delete step.fast;
 		setOptionalProperty(step, "model", model);
 		setOptionalProperty(step, "launchModel", undefined);
 		setOptionalProperty(step, "thinking", thinking);
@@ -3569,6 +3587,18 @@ export async function runSubagent(
 		onInterrupt: interruptRunner,
 		onTimeout: timeoutRunner,
 		onStop: stopChildStep,
+		onConfigure: ({ targetIndex, ownerId, fast }) => {
+			const step = statusPayload.steps[targetIndex];
+			const control = fastControls.get(targetIndex);
+			if (!control || stopped || timedOut || interrupted || statusPayload.state !== "running"
+				|| step?.status !== "running" || step.stopRequested || step.fastControlId !== ownerId) {
+				throw new Error("This child attempt is no longer running.");
+			}
+			control.setFast(fast);
+			step.fast = fast;
+			statusPayload.lastUpdate = Date.now();
+			writeStatusPayload();
+		},
 		onSteer: (request) => {
 			const targetStep = request.targetIndex !== undefined ? statusPayload.steps[request.targetIndex] : undefined;
 			if (targetStep?.status === "pending") {
@@ -3932,6 +3962,7 @@ export async function runSubagent(
 					registerTimeout: (interrupt) => registerStepTimeout(fi, interrupt),
 					registerStop: (stop) => registerStepStop(fi, stop),
 					registerSteer: (steer) => registerStepSteer(fi, steer),
+					registerFast: (control) => registerStepFast(fi, control),
 					onSteerOutcome: (request, delivery) => applySteerDelivery(request.id, fi, delivery),
 					timeoutSignal: timeoutAbortController.signal,
 					stopSignal: stopAbortController.signal,
@@ -4307,6 +4338,7 @@ export async function runSubagent(
 							registerTimeout: (interrupt) => registerStepTimeout(fi, interrupt),
 							registerStop: (stop) => registerStepStop(fi, stop),
 							registerSteer: (steer) => registerStepSteer(fi, steer),
+							registerFast: (control) => registerStepFast(fi, control),
 							onSteerOutcome: (request, delivery) => applySteerDelivery(request.id, fi, delivery),
 							timeoutSignal: timeoutAbortController.signal,
 							stopSignal: stopAbortController.signal,
@@ -4658,6 +4690,7 @@ export async function runSubagent(
 				registerTimeout: (interrupt) => registerStepTimeout(flatIndex, interrupt),
 				registerStop: (stop) => registerStepStop(flatIndex, stop),
 				registerSteer: (steer) => registerStepSteer(flatIndex, steer),
+				registerFast: (control) => registerStepFast(flatIndex, control),
 				onSteerOutcome: (request, delivery) => applySteerDelivery(request.id, flatIndex, delivery),
 				timeoutSignal: timeoutAbortController.signal,
 				stopSignal: stopAbortController.signal,

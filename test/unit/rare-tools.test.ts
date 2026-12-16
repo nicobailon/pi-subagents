@@ -129,6 +129,7 @@ it("send the executor each rare tool op as its old action with the flat fields",
 		["subagent_schedule", { op: "create", name: "nightly", every: "6h", script: "return 1;" }, [{ action: "schedule.create", name: "nightly", every: "6h", workflowScript: "return 1;" }]],
 		["subagent_schedule", { op: "create", name: "nightly", every: "6h", file: "nightly.js" }, [{ action: "schedule.create", name: "nightly", every: "6h", workflow: "./nightly.js" }]],
 		["subagent_schedule", { op: "create", name: "nightly", every: "6h" }, [{ action: "schedule.create", name: "nightly", every: "6h", workflow: true }]],
+		["subagent_configure", { id: "r1", index: 0, fast: false }, [{ action: "configure", id: "r1", index: 0, fast: false }]],
 		["subagent_spawn_budget", { additional: 2 }, [{ action: "grant-spawn-budget", additional: 2 }]],
 		["subagent_dismiss", { ids: ["r1", "r2"] }, [{ action: "dismiss", id: "r1" }, { action: "dismiss", id: "r2" }]],
 	];
@@ -142,7 +143,7 @@ it("send the executor each rare tool op as its old action with the flat fields",
 it("leave out exactly the rare tools of each disabled feature", () => {
 	const names = (config: Parameters<typeof resolveDisabledFeatureSurface>[0]) => rareFronts(resolveDisabledFeatureSurface(config)).map((front) => front.name);
 	const all = names({});
-	assert.deepEqual(all, ["subagent_schedule", "subagent_mission", "subagent_lane", "subagent_worktree", "subagent_agent_edit", "subagent_refine", "subagent_watchdog", "subagent_inspector", "subagent_project", "subagent_spawn_budget", "subagent_child_command", "subagent_dismiss"]);
+	assert.deepEqual(all, ["subagent_schedule", "subagent_mission", "subagent_lane", "subagent_worktree", "subagent_agent_edit", "subagent_refine", "subagent_watchdog", "subagent_inspector", "subagent_project", "subagent_spawn_budget", "subagent_child_command", "subagent_dismiss", "subagent_configure"]);
 	const removed: Array<[SubagentFeature, string[]]> = [
 		["missions", ["subagent_mission"]],
 		["lane-management", ["subagent_lane", "subagent_worktree"]],
@@ -197,6 +198,17 @@ describe("rare tools", () => {
 		assert.equal(created?.isError, false, created?.text);
 		assert.deepEqual(created!.schedules?.map((schedule) => [(schedule.target as Record<string, unknown>).baseRef, schedule.timeoutMs]), [["refs/heads/main", 600000]]);
 		assert.match(listed!.text, /nightly/);
+	});
+
+	it("loads the Fast control on demand and routes it through the run resolver", async () => {
+		const { requests, results } = await runSession({
+			extensions: [createToolSearchExtension()],
+			steps: [["tool_search", { query: "Fast" }], ["subagent_configure", { id: "deadbeef", fast: false }]],
+		});
+		assert.ok(!declared(requests[0]!).includes("subagent_configure"));
+		assert.ok(declared(requests[1]!).includes("subagent_configure"));
+		assert.equal(results[1]?.isError, true);
+		assert.match(results[1]!.text, /No run found for 'deadbeef'/);
 	});
 
 	it("are declared from the start and work when Pi has no tool_search, so nothing has to load them", { timeout: 60_000 }, async () => {

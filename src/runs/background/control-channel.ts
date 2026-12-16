@@ -17,6 +17,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
 import { POLL_INTERVAL_MS } from "../../shared/types.ts";
 import { shouldUseNativeFsWatch } from "../../shared/watch-strategy.ts";
@@ -73,6 +74,70 @@ export interface SteerRequest {
 	targetIndex?: number;
 	targetIndexes?: number[];
 	source?: string;
+}
+
+interface ConfigureRequest {
+	ownerId: string;
+	targetIndex: number;
+	fast: boolean;
+	deadlineAt: number;
+}
+
+// Only one outstanding write per live attempt. UUIDs correlate replies, never order changes.
+const pendingChanges = new Map<string, Promise<void>>();
+export async function requestAsyncConfigure(dir: string, ownerId: string, targetIndex: number, fast: boolean, signal?: AbortSignal): Promise<void> {
+	assertChildIndex(targetIndex);
+	const previous = pendingChanges.get(ownerId);
+	const change = (async () => {
+		await previous?.catch(() => {});
+		signal?.throwIfAborted();
+		const deadlineAt = Date.now() + CONTROL_SAFETY_POLL_INTERVAL_MS + 1000;
+		// Share the live steering inbox, but never enter its .json message queue or revival history.
+		const file = path.join(steerRequestsDir(dir), `${randomUUID()}.configure`);
+		const reply = `${file}.reply`;
+		writeJsonToExistingDir(file, { ownerId, targetIndex, fast, deadlineAt } satisfies ConfigureRequest);
+		try {
+			while (!fs.existsSync(reply)) {
+				if (Date.now() >= deadlineAt) throw new Error("Fast change not confirmed; check the running child's status.");
+				await delay(40, undefined, { signal });
+			}
+			const result = JSON.parse(fs.readFileSync(reply, "utf8"));
+			if (result.fast !== fast) throw new Error(result.error ?? "Invalid Fast acknowledgement.");
+		} finally {
+			fs.rmSync(file, { force: true });
+			fs.rmSync(reply, { force: true });
+		}
+	})();
+	pendingChanges.set(ownerId, change);
+	try { await change; }
+	finally { if (pendingChanges.get(ownerId) === change) pendingChanges.delete(ownerId); }
+}
+
+function consumeConfigureRequests(dir: string, entries: string[], fsImpl: ControlChannelFs, apply: (request: ConfigureRequest) => void): void {
+	for (const name of entries) {
+		if (!/^[a-f0-9-]{36}\.configure$/.test(name)) continue;
+		const file = path.join(dir, name);
+		let text: string;
+		try {
+			text = fsImpl.readFileSync(file, "utf8");
+			fsImpl.rmSync(file);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+			throw error;
+		}
+		let result: { fast: boolean } | { error: string };
+		try {
+			const request: ConfigureRequest = JSON.parse(text);
+			assertChildIndex(request.targetIndex);
+			if (typeof request.ownerId !== "string" || typeof request.fast !== "boolean" || !Number.isSafeInteger(request.deadlineAt)) throw new Error("Malformed Fast request.");
+			if (Date.now() >= request.deadlineAt) throw new Error("Fast request expired before delivery.");
+			apply(request);
+			result = { fast: request.fast };
+		} catch (error) {
+			result = { error: error instanceof Error ? error.message : String(error) };
+		}
+		writeJsonToExistingDir(`${file}.reply`, result);
+	}
 }
 
 export interface CommandRequest {
@@ -324,17 +389,25 @@ function parseSteerRequest(raw: unknown): SteerRequest | undefined {
 	};
 }
 
-export function consumeSteerRequestsFromDir(dir: string, fsImpl: Pick<typeof fs, "existsSync" | "rmSync" | "readdirSync" | "readFileSync"> = fs, onError: (error: unknown) => void = () => {}): SteerRequest[] {
-	let entries: string[];
+type SteerInboxFs = Pick<ControlChannelFs, "existsSync" | "rmSync" | "readdirSync" | "readFileSync">;
+
+function readInboxEntries(dir: string, fsImpl: SteerInboxFs, onError: (error: unknown) => void): string[] {
 	try {
-		entries = fsImpl.readdirSync(dir).filter((name) => name.endsWith(".json")).sort();
+		return fsImpl.readdirSync(dir);
 	} catch (error) {
 		// Leave requests in place so the periodic poll can retry the scan.
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") onError(error);
 		return [];
 	}
+}
+
+export function consumeSteerRequestsFromDir(dir: string, fsImpl: SteerInboxFs = fs, onError: (error: unknown) => void = () => {}): SteerRequest[] {
+	return consumeSteerFiles(dir, readInboxEntries(dir, fsImpl, onError), fsImpl, onError);
+}
+
+function consumeSteerFiles(dir: string, entries: string[], fsImpl: SteerInboxFs, onError: (error: unknown) => void): SteerRequest[] {
 	const requests: SteerRequest[] = [];
-	for (const entry of entries) {
+	for (const entry of entries.filter((name) => name.endsWith(".json")).sort()) {
 		const requestPath = path.join(dir, entry);
 		let parsed: SteerRequest | undefined;
 		let text: string;
@@ -553,6 +626,7 @@ export function watchAsyncControlInbox(
 		onStop?: (request: StopRequest) => void;
 		onSteer?: (request: SteerRequest) => void;
 		onCommand?: (request: CommandRequest) => void;
+		onConfigure?: (request: ConfigureRequest) => void;
 		onError?: (error: unknown, phase: "install" | "scan" | "callback", request?: SteerRequest) => void;
 		pollIntervalMs?: number;
 		safetyPollIntervalMs?: number;
@@ -595,7 +669,7 @@ export function watchAsyncControlInbox(
 	const dirs = [
 		...(opts.onInterrupt || opts.onTimeout || opts.onStop ? [dir] : []),
 		...(opts.onStop ? [stopRequestsDir(asyncDir)] : []),
-		...(opts.onSteer ? [steerRequestsDir(asyncDir)] : []),
+		...(opts.onSteer || opts.onConfigure ? [steerRequestsDir(asyncDir)] : []),
 		...(opts.onCommand ? [commandRequestsDir(asyncDir)] : []),
 	];
 	if (dirs.length === 0) return () => {};
@@ -622,8 +696,13 @@ export function watchAsyncControlInbox(
 			if (opts.onInterrupt && consumeInterruptRequest(asyncDir, fsImpl)) {
 				try { opts.onInterrupt(); } catch (error) { report(error, "callback"); }
 			}
-			if (opts.onSteer) for (const request of consumeSteerRequestsFromDir(steerRequestsDir(asyncDir), fsImpl, reportScan)) {
-				try { opts.onSteer(request); } catch (error) { report(error, "callback", request); }
+			if (opts.onSteer || opts.onConfigure) {
+				const inbox = steerRequestsDir(asyncDir);
+				const entries = readInboxEntries(inbox, fsImpl, reportScan);
+				if (opts.onSteer) for (const request of consumeSteerFiles(inbox, entries, fsImpl, reportScan)) {
+					try { opts.onSteer(request); } catch (error) { report(error, "callback", request); }
+				}
+				if (opts.onConfigure) consumeConfigureRequests(inbox, entries, fsImpl, opts.onConfigure);
 			}
 		} catch (error) {
 			reportScan(error);

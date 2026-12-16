@@ -20,6 +20,7 @@ export type SubagentToolCallName =
 	| "subagent_project"
 	| "subagent_spawn_budget"
 	| "subagent_child_command"
+	| "subagent_configure"
 	| "subagent_dismiss";
 
 /** A field the model fills in itself, written as shorthand: `{message}`. */

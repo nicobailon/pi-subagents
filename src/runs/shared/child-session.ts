@@ -24,7 +24,7 @@ import { resolvePackageSubpath } from "../background/runner-aliases.ts";
 import { PI_CODING_AGENT_PACKAGE, resolveHostPiPackageRoot } from "./pi-spawn.ts";
 import type { ChildRuntimeConfig } from "./child-runtime-config.ts";
 import { createRequiredChildExtensionIdentity, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
-import type { PlacementMachineReference, HerdrRemoteGitStatus } from "../../shared/types.ts";
+import type { LiveFastControl, PlacementMachineReference, HerdrRemoteGitStatus } from "../../shared/types.ts";
 
 export interface ChildSessionEvent {
 	type: string;
@@ -127,6 +127,7 @@ export interface ChildSessionLaunch {
 }
 
 export interface ChildSession {
+	readonly fastControl?: LiveFastControl;
 	subscribe(listener: (event: ChildSessionEvent) => void): () => void;
 	/** Resolves when the run ends, including after abort. */
 	prompt(text: string): Promise<void>;
@@ -530,6 +531,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				? await pi.ModelRuntime.create()
 				: await sharedRuntime(pi);
 			const agentDir = getAgentDir();
+			let fastControl: LiveFastControl | undefined;
 			const commands = launch.runtime.runId && launch.runtime.agent && launch.runtime.childIndex !== undefined
 				&& launch.tools?.includes("bash") && launch.tools.includes(CHILD_COMMAND_TOOL)
 				&& !launch.excludeTools?.includes("bash") && !launch.excludeTools?.includes(CHILD_COMMAND_TOOL)
@@ -669,7 +671,9 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				let binding = true;
 				try {
 					assertChildThinkingApplied({ requested: resolvedModel?.thinkingLevel, session });
-					if (launch.runtime.fast) installChildFastMode(session, modelRuntime);
+					if (!launch.machine && !launch.runtime.capabilityCeiling?.denyExtensions) {
+						fastControl = installChildFastMode(session, modelRuntime, launch.runtime.fast);
+					}
 					await session.bindExtensions({
 						mode: "print",
 						onError: (error) => {
@@ -743,6 +747,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					listener(event as ChildSessionEvent);
 				}),
 				prompt: (text) => session.prompt(text),
+				...(fastControl ? { fastControl } : {}),
 				...(commands ? { finishCommands: () => commands.finish() } : {}),
 				steer: async (text) => { assertAcceptsGuidance(); await session.steer(text); },
 				followUp: async (text) => { assertAcceptsGuidance(); await session.followUp(text); },
