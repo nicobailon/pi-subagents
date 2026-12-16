@@ -70,6 +70,9 @@ describe("Herdr Core local placement", { skip: process.platform === "win32" }, (
 		const previousPiBinary = process.env.PI_SUBAGENT_PI_BINARY;
 		process.env.PI_SUBAGENT_PI_BINARY = "/opt/pi/bin/pi";
 		t.after(() => { if (previousPiBinary === undefined) delete process.env.PI_SUBAGENT_PI_BINARY; else process.env.PI_SUBAGENT_PI_BINARY = previousPiBinary; });
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		delete process.env.PI_CODING_AGENT_DIR;
+		t.after(() => { if (previousAgentDir !== undefined) process.env.PI_CODING_AGENT_DIR = previousAgentDir; });
 		const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
 		const core = connection(calls);
 		let owned: unknown;
