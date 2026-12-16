@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import packageJson from "../../package.json" with { type: "json" };
 import { writeAtomicJson } from "../shared/atomic-json.ts";
+import { isStaleExtensionContextError } from "../shared/extension-context.ts";
 import { getAgentDir } from "../shared/utils.ts";
 
 // major.minor.patch as one comparable number; undefined for anything else.
@@ -16,7 +17,12 @@ export async function showUpgradeNotice(
 	changelogPath = fileURLToPath(new URL("../../CHANGELOG.md", import.meta.url)),
 	version = packageJson.version,
 ): Promise<void> {
-	if (!ctx.hasUI) return;
+	try {
+		if (!ctx.hasUI) return;
+	} catch (error) {
+		if (isStaleExtensionContextError(error)) return;
+		throw error;
+	}
 	const statePath = path.join(stateDir, "last-seen-version.json");
 	const lastSeen = await fs.promises.readFile(statePath, "utf-8").then((raw) => JSON.parse(raw).version).catch(() => undefined);
 	const previous = versionNumber(lastSeen);
@@ -36,10 +42,14 @@ export async function showUpgradeNotice(
 		const highlights = section.split(/^### /m).find((part) => part.startsWith("Highlights")) ?? "";
 		return (highlights.match(/^- .*/gm) ?? []).map((bullet) => bullet.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim());
 	});
-	ctx.ui.notify([
-		`pi-subagents updated from ${lastSeen} to ${version}`,
-		...bullets.slice(0, 5),
-		...(bullets.length > 5 ? [`...and ${bullets.length - 5} more`] : []),
-		"Changelog: https://github.com/nicobailon/pi-subagents/blob/main/CHANGELOG.md",
-	].join("\n"), "info");
+	try {
+		ctx.ui.notify([
+			`pi-subagents updated from ${lastSeen} to ${version}`,
+			...bullets.slice(0, 5),
+			...(bullets.length > 5 ? [`...and ${bullets.length - 5} more`] : []),
+			"Changelog: https://github.com/nicobailon/pi-subagents/blob/main/CHANGELOG.md",
+		].join("\n"), "info");
+	} catch (error) {
+		if (!isStaleExtensionContextError(error)) throw error;
+	}
 }
