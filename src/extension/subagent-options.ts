@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { TSchema } from "typebox";
 import { checkInlineAgent } from "../agents/inline-agent.ts";
+import { LaunchToolNames } from "../runs/shared/launch-tools.ts";
 import { Compile } from "typebox/compile";
 import { Value } from "typebox/value";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
@@ -43,22 +44,28 @@ function checkTopLevelFields(params: Record<string, unknown>, disabled: Disabled
  * flat API's schemas and moves the keys of `options` to the top level.
  */
 export function flattenSubagentToolOptions(params: Record<string, unknown>, disabled?: DisabledFeatureSurface): SubagentParamsLike {
-	if (typeof params.agent === "object") {
-		const inlineAgent = params.agent;
-		checkInlineAgent(inlineAgent);
-		const request = flattenSubagentToolOptions({ ...params, agent: inlineAgent.name }, disabled);
-		if (request.tasks || request.chain || request.action || request.workflow || request.tools !== undefined) {
-			throw new Error("subagent: pass one inline agent with its own tools, without options.tools, tasks or a workflow.");
-		}
-		return { ...request, inlineAgent };
-	}
 	const { options, ...topLevel } = params;
+	const inlineAgent = typeof topLevel.agent === "object" ? topLevel.agent : undefined;
+	if (inlineAgent !== undefined) {
+		checkInlineAgent(inlineAgent);
+		topLevel.agent = inlineAgent.name;
+	}
+	const request = mergeOptions(topLevel, options, disabled);
+	if (inlineAgent === undefined) return request;
+	if (request.tasks || request.chain || request.action || request.workflow || request.tools !== undefined) {
+		throw new Error("subagent: pass one inline agent with its own tools, without options.tools, tasks or a workflow.");
+	}
+	return { ...request, inlineAgent };
+}
+
+function mergeOptions(topLevel: Record<string, unknown>, options: unknown, disabled?: DisabledFeatureSurface): SubagentParamsLike {
 	checkTopLevelFields(topLevel, disabled);
 	if (options === undefined) return topLevel;
 	if (!options || typeof options !== "object" || Array.isArray(options)) throw new Error("subagent: options must be an object.");
 	const entries = Object.entries(options);
 	const disabledKey = entries.find(([key]) => disabled?.params.has(key))?.[0];
 	if (disabledKey) throw new Error(`subagent option 'options.${disabledKey}' is disabled by config ${disabled!.params.get(disabledKey)}.`);
+	if ("tools" in options && !Value.Check(LaunchToolNames, options.tools)) throw new Error("subagent: options.tools must be a nonempty array of tool names.");
 	// Some providers send nested scalars as strings.
 	const converted = Value.Convert(SubagentOptionParams, structuredClone(options));
 	if (!optionsValidator.Check(converted)) {

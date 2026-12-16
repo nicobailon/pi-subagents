@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { LaunchToolNames } from "../agents/inline-agent.ts";
+import { LaunchToolNames } from "../runs/shared/launch-tools.ts";
 import type { DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { RUNNER_LAUNCHER_NAME_PATTERN } from "../shared/types.ts";
 import { MAX_ARGS_BYTES, MAX_ARGS_DEPTH, MAX_ARGS_FIELDS, MAX_ARGS_ITEMS } from "../workflows/workflow-resources.ts";

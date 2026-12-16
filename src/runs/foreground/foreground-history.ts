@@ -81,18 +81,19 @@ function isAdmittedChildStatus(run: Partial<ForegroundResumeRun>, status: unknow
 	return isRestorableForegroundStatus(status) || (status === "running" && run.mode === "single" && isRecordedPid(run.owner));
 }
 
-function isRestorableResumeContract(value: unknown): boolean {
+export function isRestorableResumeContract(value: unknown): boolean {
 	if (value === undefined) return true;
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
 	const contract = value as NonNullable<ForegroundResumeChild["resumeContract"]>;
 	try {
-		if (Buffer.byteLength(JSON.stringify(value), "utf8") > MAX_RESUME_CONTRACT_BYTES) return false;
+		if (Buffer.byteLength(JSON.stringify(contract), "utf8") > MAX_RESUME_CONTRACT_BYTES) return false;
 		if (contract.inlineAgent !== undefined) checkInlineAgent(contract.inlineAgent);
 		validateModelResponseAliases(contract.modelResponseAliases);
 	} catch {
 		return false;
 	}
-	if (Object.keys(contract).some((key) => !["inlineAgent", "modelResponseAliases", "outputSchema", "agentContract", "acceptance", "output", "outputMode"].includes(key))) return false;
+	if (Object.keys(contract).some((key) => !["inlineAgent", "skills", "modelResponseAliases", "outputSchema", "agentContract", "acceptance", "output", "outputMode"].includes(key))) return false;
+	if (contract.skills !== undefined && (!contract.inlineAgent || !Array.isArray(contract.skills) || contract.skills.some((name) => typeof name !== "string" || !name.trim()))) return false;
 	if (contract.outputSchema !== undefined && contract.outputSchema !== false && (!contract.outputSchema || typeof contract.outputSchema !== "object" || Array.isArray(contract.outputSchema))) return false;
 	if (contract.agentContract !== undefined && (!contract.agentContract || typeof contract.agentContract !== "object" || Array.isArray(contract.agentContract) || contract.agentContract.version !== 1)) return false;
 	if (validateAcceptanceInput(contract.acceptance).length > 0) return false;

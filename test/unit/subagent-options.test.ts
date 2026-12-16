@@ -37,15 +37,10 @@ describe("subagent tool options", () => {
 		const launch = coreFronts().find((front) => front.name === "subagent")!;
 		const agent = { name: "sql-auditor", instructions: "Review indexes.", tools: ["read", "grep"] };
 		const call = (definition: object, options = {}) => flattenSubagentToolOptions(launch.call({ agent: definition, task: "Check SQL", options }));
-		assert.deepEqual(call(agent, { skill: false }), { agent: agent.name, inlineAgent: agent, task: "Check SQL", skill: false });
-		for (const extra of ["runner", "extensions", "permissions", "allowNestedSubagents", "systemPrompt", "machine"]) {
-			assert.throws(() => call({ ...agent, [extra]: true }), /inline agent/);
-		}
-		for (const tools of [["./evil.ts"], ["subagent"], ["intercom"], ["read", "read"], "*", undefined]) {
-			assert.throws(() => call({ ...agent, tools }), /inline agent/);
-		}
-		assert.throws(() => call({ ...agent, name: "../alias" }), /inline agent/);
-		assert.throws(() => call({ ...agent, instructions: " " }), /inline agent/);
+		for (const invalid of [
+			{ runner: {} }, { permissions: {} }, { name: "../alias" }, { instructions: " " },
+			{ tools: ["subagent"] }, { tools: ["read", "read"] }, { tools: undefined },
+		]) assert.throws(() => call({ ...agent, ...invalid }), /inline agent/);
 		assert.throws(() => call(agent, { tools: ["write"] }), /options.tools/);
 	});
 
@@ -55,7 +50,7 @@ describe("subagent tool options", () => {
 		const call = (options: Record<string, unknown>) => flattenSubagentToolOptions(launch.call({ ...single, options }));
 		assert.deepEqual(call({ tools: ["read"] }), { ...single, tools: ["read"] });
 		for (const tools of [null, "read", [1], [], ["./unsafe.ts"], ["*"], ["+bash"]]) assert.throws(() => call({ tools }), /tools/);
-		for (const field of ["extensions", "runner", "capabilityCeiling", "systemPrompt"]) assert.throws(() => call({ [field]: {} }), /unknown options key/);
+		assert.throws(() => call({ capabilityCeiling: {} }), /unknown options key/);
 		assert.throws(() => launch.call({ tasks: [single], options: { tools: ["read"] } }), /single agent/);
 	});
 

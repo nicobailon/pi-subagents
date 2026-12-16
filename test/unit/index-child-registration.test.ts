@@ -89,6 +89,7 @@ describe("subagent extension child mode", () => {
 				row("subagent_workflow", { name: "review" }),
 				row("subagent_workflow", { script: "return 1;" }),
 				row("subagent", { agent: "probe", task: "Inspect" }),
+				row("subagent", { agent: { name: "audit", instructions: "Private role", tools: [] }, task: "Inspect" }),
 				row("subagent", { tasks: [{ agent: "a", task: "x" }, { agent: "b", task: "y" }], async: true }),
 				row("subagent_steer", { id: "a1b2c3d4e5f60718", message: "focus" }),
 				row("subagent_status", { id: "a1b2c3d4e5f60718", view: "transcript" }),
@@ -103,7 +104,7 @@ describe("subagent extension child mode", () => {
 				row("subagent_dismiss", { ids: ["a1b2c3d4e5"] }),
 			];
 			const expected = [
-				"subagent_workflow (reply block) [async]", "subagent_workflow ./ci/sweep.js", "subagent_workflow review", "subagent_workflow (script)", "subagent probe", "subagent parallel ×2 [async]",
+				"subagent_workflow (reply block) [async]", "subagent_workflow ./ci/sweep.js", "subagent_workflow review", "subagent_workflow (script)", "subagent probe", "subagent audit (inline)", "subagent parallel ×2 [async]",
 				"subagent_steer a1b2c3d4", "subagent_status a1b2c3d4 transcript", "subagent_status", "subagent_stop interrupt a1b2c3d4, f0e1d2c3", "subagent_wait all", "subagent_reply q-123456",
 				"subagent_agents reviewer", "subagent_schedule create nightly", "subagent_mission create Auth refresh", "subagent_spawn_budget +2", "subagent_dismiss a1b2c3d4",
 			];

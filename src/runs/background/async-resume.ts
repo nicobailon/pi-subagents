@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { checkInlineAgent, type InlineAgent } from "../../agents/inline-agent.ts";
 import { DIRS, RUNNER_LAUNCHER_NAME_PATTERN, type AcceptanceInput, type AsyncStatus, type SteeringRecoveryDescriptor, type SubagentRunMode } from "../../shared/types.ts";
 import type { AgentConfig } from "../../agents/agents.ts";
 import { normalizeExtensionBindings } from "../shared/extension-bindings.ts";
@@ -329,7 +330,7 @@ export function readAsyncRecoveryDescriptor(runsRoot: string, runId: string): St
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`Invalid async recovery descriptor '${descriptorPath}': expected an object.`);
 	const parsed = value as Record<string, unknown>;
 	const allowedFields = new Set([
-		"modelResponseAliases", "version", "launchContractDigest", "sourceRunId", "agentContract", "agent", "sessionFile", "cwd", "model", "modelProvider", "modelOverrideFromParent", "modelOrigin", "fast", "thinking", "thinkingCeiling", "tools", "allowNestedSubagents", "allowedAgents", "extensions",
+		"inlineAgent", "modelResponseAliases", "version", "launchContractDigest", "sourceRunId", "agentContract", "agent", "sessionFile", "cwd", "model", "modelProvider", "modelOverrideFromParent", "modelOrigin", "fast", "thinking", "thinkingCeiling", "tools", "allowNestedSubagents", "allowedAgents", "extensions",
 		"subagentOnlyExtensions", "mcpDirectTools", "excludeTools", "mutationTools", "systemPrompt", "systemPromptMode", "inheritProjectContext", "inheritGlobalContext", "inheritSkills", "skills",
 		"skillPath", "agentFilePath", "memory", "outputPath", "outputMode", "structuredOutputSchema", "acceptance", "sessionDir", "artifactConfig",
 		"artifactsDir", "maxOutput", "controlConfig", "context", "intercomBridge", "absoluteDeadlineAt", "initialTurnBudget", "initialToolBudget", "maxSubagentDepth", "share", "capabilityCeiling",
@@ -472,6 +473,7 @@ export function readAsyncRecoveryDescriptor(runsRoot: string, runId: string): St
 			&& ["rootRunId", "eventSink", "controlInbox", "capabilityToken"].every((field) => nonEmpty(scope.route![field])));
 		if (!valid) throw new Error(`Invalid async recovery descriptor '${descriptorPath}': nestedChildScopes is invalid.`);
 	}
+	if (parsed.inlineAgent !== undefined && parsed.inlineAgent !== true) throw new Error(`Invalid async recovery descriptor '${descriptorPath}': inlineAgent must be true.`);
 	return parsed as unknown as SteeringRecoveryDescriptor;
 }
 
@@ -701,6 +703,16 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 		...(thinkingCeiling ? { thinkingCeiling } : {}),
 		...(recoveryDescriptor ? { recoveryDescriptor } : {}),
 	};
+}
+
+export function recoveredInlineAgent(descriptor: SteeringRecoveryDescriptor | undefined): InlineAgent | undefined {
+	if (!descriptor?.inlineAgent) return undefined;
+	if (descriptor.systemPromptMode !== "append" || descriptor.allowNestedSubagents !== false || descriptor.launcher || !descriptor.capabilityCeiling?.allowedTools) {
+		throw new Error("Invalid inline agent recovery contract.");
+	}
+	const definition = { name: descriptor.agent, instructions: descriptor.systemPrompt, tools: descriptor.tools };
+	checkInlineAgent(definition);
+	return definition;
 }
 
 export function applySteeringRecoveryAgentConfig(agentConfig: AgentConfig, descriptor: SteeringRecoveryDescriptor): AgentConfig {

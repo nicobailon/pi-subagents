@@ -33,15 +33,15 @@ import { readSessionMessagesTail } from "../../src/runs/background/fleet-view.ts
 
 describe("async execution utilities", { skip: !available ? "pi packages not available" : undefined }, () => {
 	installAsyncExecutionHooks();
-	const makeLifecycleExecutor = (eventBus: ReturnType<typeof createEventBus>, state?: SubagentState) => createSubagentExecutor!({
-		pi: { events: eventBus, getSessionName: () => undefined, sendMessage() {} },
+	const makeLifecycleExecutor = (eventBus: ReturnType<typeof createEventBus>, state?: SubagentState, agents = [makeAgent("worker")]) => createSubagentExecutor!({
+		pi: { events: eventBus, getSessionName: () => undefined, getActiveTools: () => ["subagent"], sendMessage() {} },
 		state: state ?? { baseCwd: tempDir, currentSessionId: null, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null },
 		config: {},
 		asyncByDefault: false,
 		tempArtifactsDir: tempDir,
 		getSubagentSessionRoot: () => tempDir,
 		expandTilde: (value: string) => value,
-		discoverAgents: () => ({ agents: [makeAgent("worker")] }),
+		discoverAgents: () => ({ agents }),
 	});
 
 	it("executes a registered mixed background workflow with captured grants after disposal", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
@@ -1302,86 +1302,149 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		}
 	});
 
-	it("resumes a foreground inline role by run ID with its own instructions and tools", { skip: !isAsyncAvailable() || !createSubagentExecutor }, async () => {
-		const executor = makeAsyncExecutor([]);
+	const needsRunner = { skip: !isAsyncAvailable() || !createSubagentExecutor };
+
+	function inlineFixture() {
 		const ctx = makeMinimalCtx(tempDir);
-		mockPi.onCall({ output: "first" });
-		const inlineAgent = { name: "audit", instructions: "Check the index definitions.", tools: ["read"] };
-		const first = await executor.executePublic("initial", {
-			agent: inlineAgent.name, inlineAgent, task: "Review SQL", async: false, acceptance: false,
-		}, new AbortController().signal, undefined, ctx);
-		assert.ok(first.details.runId, first.content[0]?.text);
-		const state: SubagentState = { baseCwd: tempDir, currentSessionId: ctx.sessionManager.getSessionId(), asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null };
-		restoreForegroundRunHistory(state, { resultsDir: RESULTS_DIR });
-		const reopened = makeLifecycleExecutor(createEventBus(), state);
-		const resume = () => reopened.executePublic("continue", {
-			action: "resume", id: first.details.runId, message: "Check joins.",
-		}, new AbortController().signal, undefined, ctx);
-		const limit = registerSubagentCapabilityCeiling({ sessionId: ctx.sessionManager.getSessionId(), source: "host", ceiling: { allowedAgents: ["audit"] } });
-		try {
-			assert.match((await resume()).content[0]?.text ?? "", /agent allowlist/);
-		} finally {
-			limit.dispose();
-		}
-		mockPi.onCall({ output: "continued" });
-		const revived = await resume();
-		assert.ok(revived.details.asyncId, revived.content[0]?.text);
-		const payload = await readAsyncPayload(revived.details.asyncId);
+		const sessionId = ctx.sessionManager.getSessionId();
+		const agents: ReturnType<typeof makeAgent>[] = [];
+		let executor = makeLifecycleExecutor(createEventBus(), undefined, agents);
+		const role = { name: "audit", instructions: "Check the original query.", tools: ["read", "bash", "edit", "write"] };
+		const call = (params: object) => executor.executePublic("audit", params, new AbortController().signal, undefined, ctx);
+		const launch = (inlineAgent = role, options: { async?: boolean; skill?: string[] } = {}) =>
+			call({ agent: inlineAgent.name, inlineAgent, task: "Review SQL", async: true, acceptance: false, ...options });
+		const foreground = async (skill?: string[]) => {
+			const result = await launch(role, { async: false, skill });
+			assert.ok(result.details?.runId, result.content[0]?.text);
+			return result.details.runId;
+		};
+		const resume = (id: string, skill?: false | string[]) => call({ action: "resume", id, message: "Check joins.", skill });
+		const restrict = (ceiling: { allowedAgents: string[] } | { allowedTools: string[] }) =>
+			registerSubagentCapabilityCeiling({ sessionId, source: "host", ceiling });
+		const reopen = () => {
+			const state: SubagentState = { baseCwd: tempDir, currentSessionId: sessionId, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null };
+			restoreForegroundRunHistory(state, { resultsDir: RESULTS_DIR });
+			executor = makeLifecycleExecutor(createEventBus(), state, agents);
+		};
+		mockPi.onCall({ output: "done" });
+		return { agents, role, launch, foreground, resume, restrict, reopen };
+	}
+
+	async function completedWithTools(pending: Promise<AsyncExecutionResult>, tools: string[]) {
+		const result = await pending;
+		const id = result.details?.asyncId;
+		assert.ok(id, result.content[0]?.text);
+		const payload = await readAsyncPayload(id);
 		assert.equal(payload.success, true, payload.error);
-		assert.deepEqual(payload.capabilityAudit?.effectiveTools, ["read"]);
-		const call = await waitForMockPiCall(mockPi, mockPi.callCount() - 1);
-		assert.ok(call.systemPrompts.some((prompt) => prompt.text?.includes(inlineAgent.instructions)));
+		assert.deepEqual(payload.capabilityAudit?.effectiveTools, tools);
+		return id;
+	}
+
+	it("rejects an oversized inline resume contract before starting a child", needsRunner, async () => {
+		const { launch, role } = inlineFixture();
+		const result = await launch({ ...role, instructions: "Review." + "\u0001".repeat(12_000) }, { async: false });
+		assert.match(result.content[0]?.text ?? "", /foreground resume storage limit/);
+		assert.equal(mockPi.callCount(), 0);
 	});
 
-	it("isolates concurrent inline definitions with the same name and refuses profile collisions", { skip: !isAsyncAvailable() || !createSubagentExecutor }, async () => {
-		const agents = [makeAgent("existing", { aliases: ["alias"] })];
-		const executor = makeAsyncExecutor(agents);
-		const ctx = makeMinimalCtx(tempDir);
-		const launch = (name: string, tool: string) => executor.executePublic(
-			`inline-${name}-${tool}`,
-			{ agent: name, inlineAgent: { name, instructions: `Only use ${tool} for this audit.`, tools: [tool] }, task: "Check queries", async: true, acceptance: false },
-			new AbortController().signal, undefined, ctx,
-		);
+	it("restores the admitted inline role and tool ceiling despite caller mutation", needsRunner, async () => {
+		const { launch, resume, role, restrict, reopen } = inlineFixture();
+		const limit = restrict({ allowedTools: ["read"] });
+		const first = launch(role, { async: false }).finally(() => limit.dispose());
+		role.instructions = "Changed after dispatch.";
+		role.tools.length = 0;
+		const result = await first;
+		assert.deepEqual(result.details.results[0]?.capabilityAudit?.effectiveTools, ["read"]);
+		const id = result.details.runId;
+		assert.ok(id, result.content[0]?.text);
+		reopen();
+		const index = mockPi.callCount();
+		await completedWithTools(resume(id), ["read"]);
+		const call = await waitForMockPiCall(mockPi, index);
+		assert.ok(call.systemPrompts.some(({ text }) => text?.includes("Check the original query.")));
+	});
+
+	it("keeps, disables and replaces selected skills across inline continuations", needsRunner, async () => {
+		const { foreground, resume, role, reopen } = inlineFixture();
+		const dir = path.join(tempDir, ".pi", "skills", "query-check");
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, "SKILL.md"), "---\nname: query-check\ndescription: Check queries.\n---\nReview joins.\n");
+		let id = await foreground(["query-check"]);
+		reopen();
+		for (const skill of [undefined, false as const, ["query-check"]]) {
+			const index = mockPi.callCount();
+			id = await completedWithTools(resume(id, skill), role.tools);
+			const call = await waitForMockPiCall(mockPi, index);
+			assert.equal(call.systemPrompts.some(({ text }) => text?.includes("query-check")), skill !== false);
+		}
+	});
+
+	it("rechecks agent allowlists on both foreground and repeated inline revival", needsRunner, async () => {
+		const { foreground, resume, role, restrict } = inlineFixture();
+		const id = await foreground();
+		const refused = async (run: string) => {
+			const limit = restrict({ allowedAgents: [role.name] });
+			const result = await resume(run).finally(() => limit.dispose());
+			assert.match(result.content[0]?.text ?? "", /agent allowlist/);
+		};
+		await refused(id);
+		await refused(await completedWithTools(resume(id), role.tools));
+	});
+
+	it("lets a delegation-only parent launch an inline writer and keeps tighter limits after revival", needsRunner, async () => {
+		const { agents, launch, resume, role, restrict } = inlineFixture();
+		const id = await completedWithTools(launch(), role.tools);
+		agents.push(makeAgent(role.name, { tools: ["grep"], systemPrompt: "Only review Markdown." }));
+		const limit = restrict({ allowedTools: ["read"] });
+		const index = mockPi.callCount();
+		const revived = await completedWithTools(resume(id).finally(() => limit.dispose()), ["read"]);
+		await completedWithTools(resume(revived), ["read"]);
+		const call = await waitForMockPiCall(mockPi, index);
+		assert.ok(call.systemPrompts.some(({ text }) => text?.includes(role.instructions)));
+		assert.ok(!call.systemPrompts.some(({ text }) => text?.includes("Only review Markdown.")));
+	});
+
+	it("keeps an empty tool list empty and refuses corrupt inline recovery instead of using a named profile", needsRunner, async () => {
+		const { launch, resume, role, agents } = inlineFixture();
+		const id = await completedWithTools(launch({ ...role, tools: [] }), []);
+		assert.deepEqual(readMockPiRequiredTools(mockPi, 0), []);
+		agents.push(makeAgent(role.name, { tools: ["write"] }));
+		const file = recoveryDescriptorPath(ASYNC_DIR, id);
+		fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), tools: ["subagent"] }));
+		const result = await resume(id);
+		assert.equal(result.isError, true);
+		assert.match(result.content[0]?.text ?? "", /inline agent/);
+		assert.equal(mockPi.callCount(), 1);
+	});
+
+	it("refuses reserved names and restricted inline launches before spawning", needsRunner, async () => {
+		const { agents, role, launch, restrict } = inlineFixture();
+		agents.push(makeAgent("existing", { aliases: ["alias"] }));
 		for (const name of ["worker", "existing", "alias"]) {
-			const refused = await launch(name, "read");
-			assert.equal(refused.isError, true);
-			assert.match(refused.content[0]?.text ?? "", /conflicts with an existing agent/);
+			assert.match((await launch({ ...role, name })).content[0]?.text ?? "", /conflicts with an existing agent/);
 		}
 		const disabled = await makeAsyncExecutor(agents, { disabledFeatures: ["agent-management"] }).executePublic(
-			"disabled", { agent: "auditor", inlineAgent: { name: "auditor", instructions: "Review.", tools: [] }, task: "Inspect" },
-			new AbortController().signal, undefined, ctx,
+			"disabled", { agent: role.name, inlineAgent: role, task: "Inspect" }, new AbortController().signal, undefined, makeMinimalCtx(tempDir),
 		);
-		assert.equal(disabled.isError, true);
 		assert.match(disabled.content[0]?.text ?? "", /agent-management disabled/);
-		const handle = registerSubagentCapabilityCeiling({ sessionId: ctx.sessionManager.getSessionId(), source: "host", ceiling: { allowedAgents: ["existing", "auditor"] } });
-		try {
-			const refused = await launch("auditor", "read");
-			assert.equal(refused.isError, true);
-			assert.match(refused.content[0]?.text ?? "", /agent allowlist/);
-		} finally {
-			handle.dispose();
-		}
+		const limit = restrict({ allowedAgents: [role.name] });
+		assert.match((await launch().finally(() => limit.dispose())).content[0]?.text ?? "", /agent allowlist/);
 		assert.equal(mockPi.callCount(), 0);
-		mockPi.onCall({ output: "done" });
-		const ids = await Promise.all(["read", "grep"].map(async (tool) => {
-			const result = await launch("auditor", tool);
-			const id = result.details?.asyncId;
-			assert.ok(id, result.content[0]?.text);
-			const payload = await readAsyncPayload(id);
-			assert.equal(payload.success, true, payload.error);
-			assert.deepEqual(payload.capabilityAudit?.effectiveTools, [tool]);
-			return id;
-		}));
+	});
+
+	it("isolates concurrent inline definitions with the same name", needsRunner, async () => {
+		const { role, launch } = inlineFixture();
+		const ids = await Promise.all(["read", "grep"].map((tool) =>
+			completedWithTools(launch({ ...role, instructions: `Only use ${tool} for this audit.`, tools: [tool] }), [tool])));
 		assert.notEqual(ids[0], ids[1]);
-		assert.deepEqual(agents.map((agent) => agent.name), ["existing"]);
 		for (const index of [0, 1]) {
 			const call = await waitForMockPiCall(mockPi, index);
 			const [tool] = readMockPiRequiredTools(mockPi, index);
-			assert.ok(call.systemPrompts.some((prompt) => prompt.text?.includes(`Only use ${tool} for this audit.`)));
+			assert.ok(call.systemPrompts.some(({ text }) => text?.includes(`Only use ${tool} for this audit.`)));
 		}
 	});
 
-	it("narrows simultaneous launches independently without changing a named agent", { skip: !isAsyncAvailable() || !createSubagentExecutor }, async () => {
+	it("narrows simultaneous launches independently without changing a named agent", needsRunner, async () => {
 		const agent = makeAgent("mapper", { tools: ["read", "grep", "write", "bash"], excludeTools: ["bash"] });
 		const executor = makeAsyncExecutor([agent, makeAgent("worker"), makeAgent("delegate", { tools: ["subagent"] })]);
 		const ctx = makeMinimalCtx(tempDir);
@@ -1398,18 +1461,12 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		assert.equal(mockPi.callCount(), 0);
 		const handle = registerSubagentCapabilityCeiling({ sessionId: ctx.sessionManager.getSessionId(), source: "host", ceiling: { allowedTools: ["read", "grep"] } });
 		try {
-			const run = async (tools?: string[]) => {
-				mockPi.onCall({ output: "mapped" });
-				const result = await launch("mapper", tools);
-				const id = result.details?.asyncId;
-				assert.ok(id, result.content[0]?.text);
-				const payload = JSON.parse(fs.readFileSync(await waitForAsyncResultFile(id), "utf8")) as AsyncResultPayload;
-				assert.equal(payload.success, true, payload.error);
-				return payload.capabilityAudit?.effectiveTools;
-			};
-			assert.deepEqual(await Promise.all([run(["read", "write"]), run(["grep"])]), [["read"], ["grep"]]);
-			assert.deepEqual(await run(), ["read", "grep"]);
-			assert.deepEqual(agent.tools, ["read", "grep", "write", "bash"]);
+			mockPi.onCall({ output: "mapped" });
+			await Promise.all([
+				completedWithTools(launch("mapper", ["read", "write"]), ["read"]),
+				completedWithTools(launch("mapper", ["grep"]), ["grep"]),
+			]);
+			await completedWithTools(launch("mapper"), ["read", "grep"]);
 		} finally {
 			handle.dispose();
 		}

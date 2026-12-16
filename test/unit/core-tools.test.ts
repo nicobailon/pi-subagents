@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall, toToolDeclaration, type Message } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, toToolDeclaration, type Message } from "@earendil-works/pi-ai";
 import { createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Value } from "typebox/value";
 import registerSubagentExtension from "../../src/extension/index.ts";
@@ -374,20 +374,23 @@ describe("the parent session's subagent tools", () => {
 	it("runs a one-off role through Pi validation without making it a named profile", { timeout: 60_000 }, async () => {
 		mockPi.reset();
 		mockPi.onCall({ output: "done" });
+		const declarations: string[] = [];
 		const agent = { name: "sql-auditor", instructions: "Review database indexes.", tools: ["read"] };
 		const session = await startParent([
 			["subagent", { agent, task: "Check queries", context: "fork", async: false }],
 			["subagent", { agent: agent.name, task: "Repeat", async: false }],
-			["subagent", { agent: { ...agent, tools: ["bash"] }, task: "Check queries", async: false }],
+			["subagent", { agent: { ...agent, tools: ["bash", "edit", "write"] }, task: "Update queries", async: false }],
 			"done",
-		], { persisted: true });
+		], { persisted: true, onRequest: (messages) => declarations.push(JSON.stringify(getCurrentTools(messages))) });
 		await session.prompt("go");
-		const [inline, missing, forbidden] = results(session);
+		assert.ok(declarations.length >= 4 && declarations[0]!.includes('"subagent"'));
+		assert.equal(new Set(declarations).size, 1);
+		const [inline, missing, writer] = results(session);
 		assert.equal(inline!.isError, false, inline!.text);
 		assert.match(inline!.text, /Fork: the child got a copy/);
 		assert.match(missing!.text, /Unknown agent: sql-auditor/);
-		assert.match(forbidden!.text, /not active in the parent/);
-		assert.equal(mockPi.callCount(), 1);
+		assert.equal(writer!.isError, false, writer!.text);
+		assert.equal(mockPi.callCount(), 2);
 		assert.equal(fs.existsSync(path.join(agentDir, "agents", "sql-auditor.md")), false);
 	});
 

@@ -285,6 +285,7 @@ interface AsyncSingleParams {
 	agentConfig: AgentConfig;
 	/** Agent contract before per-run bridge injection, used only for recovery persistence. */
 	recoveryAgentConfig?: AgentConfig;
+	inlineAgent?: true;
 	requiredExtensions?: RequiredChildExtensionSnapshot;
 	ctx: AsyncExecutionContext;
 	cwd?: string;
@@ -2182,6 +2183,7 @@ export function executeAsyncSingle(
 	const recoveryAgentConfig = params.recoveryAgentConfig ?? agentConfig;
 	const requiredLauncher = params.requireLauncher ?? params.carriedRequiredLauncher;
 	const recoveryDescriptor: SteeringRecoveryDescriptor = {
+		...(params.inlineAgent ? { inlineAgent: true } : {}),
 		...(ctx.modelResponseAliases ? { modelResponseAliases: ctx.modelResponseAliases } : {}),
 		version: 1,
 		...(lane ? { lane } : {}),

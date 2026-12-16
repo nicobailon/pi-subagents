@@ -59,10 +59,17 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: { 
 
 #### One-off agents
 
-For one local Pi child, pass `agent: { name, instructions, tools }` instead of a profile name. Pi appends the role instructions to its prompt. Put the assignment in `task`, and use the usual `model` (including a thinking suffix), `context`, `async` and `options.skill`. The name belongs to that run, not the agent catalog. Concurrent runs can use the same name; address them by run ID. Run artifacts still record the launch. `subagent_resume` uses the saved role and tool restrictions, not a new profile with that name.
+For one local Pi child, pass `agent: { name, instructions, tools }` instead of a profile name. Pi appends the role instructions to its prompt. Put the assignment in `task`, and use the usual `model` (including a thinking suffix), `context`, `async` and `options.skill`. The name belongs to that run, not the agent catalog. Concurrent runs can use the same name; address them by run ID. The call row marks the role as `(inline)`. Run artifacts still record the launch.
 
-- Choose a new name (1–64 letters, digits, hyphens or underscores, starting with an ASCII letter). Existing agents and aliases are reserved. Instructions must be nonblank and at most 16,384 characters.
-- List the builtins the child can use: `read`, `grep`, `find`, `ls`, and, only when active in the parent, `bash`, `edit`, `write`. Use `[]` for none. Host restrictions still apply. A tool list is not an OS sandbox.
+```ts
+subagent({ agent: { name: "design-critic", instructions: "Challenge assumptions using only the supplied evidence.", tools: [] }, task: "Review this plan: …" })
+subagent({ agent: { name: "schema-editor", instructions: "Preserve backward compatibility.", tools: ["read", "edit"] }, task: "Add an optional title to src/schema.ts.", worktree: true })
+```
+
+`subagent_resume` uses the saved role, selected skill names and tool restrictions, not a new profile with that name. Each revival applies the current delegation policy without widening the run's saved restrictions. Omit `options.skill` to keep the selected skills, pass new names to replace them, or pass `false` to disable them.
+
+- Choose a new name (1–64 letters, digits, hyphens or underscores, starting with an ASCII letter). Existing agents and aliases are reserved. Instructions must be nonblank and at most 16,384 characters. For foreground runs, the entire saved resume contract (including the role and output schema) must fit in 64 KiB of serialized JSON.
+- List the builtins the child can use: `read`, `grep`, `find`, `ls`, `bash`, `edit`, `write`. Use `[]` for none. The parent need not have these tools active. To restrict delegated tools, set a [capability ceiling](extension-api.md#capability-ceilings); disabling a tool in the parent alone does not restrict children. A tool list is not an OS sandbox.
 - No runner, extension, permission, or nested delegation fields. Use separate calls, not `tasks` or workflows. Omit `options.tools`, `agentScope`, `machine`, `extensionBindings` and `requireLauncher`. Not available under an agent allowlist, in child-safe fanout or with `agent-management` disabled.
 
 #### Launch options

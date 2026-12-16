@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverAgentSnapshot, findBlockingAgentDiagnostic, formatUnknownAgentError, resolveAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryAllResult, type AgentScope, type AgentSource } from "../agents/agents.ts";
-import { launchToolCeiling } from "../agents/inline-agent.ts";
+import { namedToolCeiling } from "../runs/shared/launch-tools.ts";
 import { projectScopeRequiresTrustMessage, resolveExecutionAgentScope } from "../agents/agent-scope.ts";
 import { normalizeSkillInput, resolveSkillsWithFallback } from "../agents/skills.ts";
 import { inheritsParentModel, resolveEffectiveSubagentModel, resolveModelOrigin, resolveModelSelection, type AvailableModelInfo, type KnownProviders, type ParentModel } from "../runs/shared/model-resolution.ts";
@@ -369,14 +369,9 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 		diagnostics.push({ code: "host_required", severity: "host-required", message: "The intercomBridge instruction file names the supervisor session; supply orchestratorTarget to bind the exact child prompt." });
 	}
 	const agent = applyIntercomBridgeToAgent(definitionAgent, bridge);
-	let effectiveCapabilityCeiling = intersectSubagentCapabilityCeilings(input.capabilityCeiling, input.inheritedCapabilityCeiling);
-	if (input.tools !== undefined) {
-		try {
-			effectiveCapabilityCeiling = intersectSubagentCapabilityCeilings(effectiveCapabilityCeiling, launchToolCeiling(definitionAgent, input.tools));
-		} catch (error) {
-			return { ok: false, code: "unsupported_mode", message: error instanceof Error ? error.message : String(error), diagnostics };
-		}
-	}
+	const selection = input.tools === undefined ? undefined : namedToolCeiling(definitionAgent, input.tools);
+	if (selection && "error" in selection) return { ok: false, code: "unsupported_mode", message: selection.error, diagnostics };
+	const effectiveCapabilityCeiling = intersectSubagentCapabilityCeilings(input.capabilityCeiling, input.inheritedCapabilityCeiling, selection);
 	const restrictionMessage = capabilityCeilingAgentRestrictionMessage(agent.name, effectiveCapabilityCeiling);
 	if (restrictionMessage) return { ok: false, code: "restricted_agent", message: restrictionMessage, diagnostics };
 	const runId = input.runId ?? "preflight";

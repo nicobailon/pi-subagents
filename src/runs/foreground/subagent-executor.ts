@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { launchToolCeiling, resolveInlineAgent, type InlineAgent } from "../../agents/inline-agent.ts";
+import { checkInlineAgent, resolveInlineAgent, type InlineAgent } from "../../agents/inline-agent.ts";
+import { namedToolCeiling, toolCeiling } from "../shared/launch-tools.ts";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { agentRunDescription, discoverAgents, discoverAgentsAll, findBlockingAgentDiagnostic, formatAvailableAgentLines, formatUnknownAgentError, resolveAgentName, suggestAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
@@ -19,7 +20,7 @@ import {
 	updateForegroundChild,
 } from "./foreground-control.ts";
 import { getLivePromptAudit, rewritePromptWithGuidance, updateLiveEffectivePrompt } from "./prompt-audit.ts";
-import { discardRunningForegroundRun, persistForegroundRun, MAX_REMEMBERED_FOREGROUND_RUNS } from "./foreground-history.ts";
+import { discardRunningForegroundRun, isRestorableResumeContract, persistForegroundRun, MAX_REMEMBERED_FOREGROUND_RUNS } from "./foreground-history.ts";
 import { projectScopeRequiresTrustMessage, resolveExecutionAgentScope } from "../../agents/agent-scope.ts";
 import { handleManagementAction } from "../../agents/agent-management.ts";
 import { handleRefinementAction } from "../../agents/agent-refinements.ts";
@@ -93,7 +94,7 @@ import {
 	resolveSubagentResultStatus,
 	stripDetailsOutputsForIntercomReceipt,
 } from "../../intercom/result-intercom.ts";
-import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, buildRevivedAsyncTask, readAsyncRecoveryDescriptor, resolveAsyncResumeTarget, resolveAsyncRunLocation, resolveResumeCwd } from "../background/async-resume.ts";
+import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, buildRevivedAsyncTask, readAsyncRecoveryDescriptor, recoveredInlineAgent, resolveAsyncResumeTarget, resolveAsyncRunLocation, resolveResumeCwd } from "../background/async-resume.ts";
 import { closeSteerInbox, consumeSteerRequests, deliverInterruptRequest, readRevivalBriefs, requestAsyncSteer, watchAsyncControlInbox, type SteerDeliveryMode, type SteerRequest } from "../background/control-channel.ts";
 import { createSteeringStatus, recordSteeringRequest, steeringStatus, updateSteeringTarget, waitForSteeringAction } from "../background/steering.ts";
 import { canQueueRetainedAsyncFollowUp, steerAsyncRun } from "./async-steering-action.ts";
@@ -511,6 +512,7 @@ type ThinkingOverrideForTask = () => AgentConfig["thinking"] | undefined;
 
 interface ExecutionContextData {
 	params: SubagentParamsLike;
+	inlineResumeContract?: ForegroundResumeChild["resumeContract"];
 	effectiveCwd: string;
 	requestedCwd?: string;
 	ctx: ExtensionContext;
@@ -853,19 +855,20 @@ function foregroundChildActivityFromProgress(progress: SingleResult["progress"] 
 	};
 }
 
-type RememberedForegroundRunInput = { modelResponseAliases?: Record<string, string[]>; runId: string; mode: "single" | "parallel" | "chain"; cwd: string; sessionId: string | null; params: SubagentParamsLike; effectiveOutput?: string | boolean; effectiveOutputMode: OutputMode; extensionBindings?: ExtensionBindings; requiredExtensions?: SteeringRecoveryDescriptor["requiredExtensions"] };
+type RememberedForegroundRunInput = { resumeContract: NonNullable<ForegroundResumeChild["resumeContract"]>; runId: string; mode: "single"; cwd: string; sessionId: string | null; extensionBindings?: ExtensionBindings; requiredExtensions?: SteeringRecoveryDescriptor["requiredExtensions"] };
+
+function foregroundResumeContract(params: SubagentParamsLike, aliases: ExtensionConfig["modelResponseAliases"], output: string | boolean | undefined, outputMode: OutputMode) {
+	return omitUndefinedProperties({
+		inlineAgent: params.inlineAgent,
+		skills: params.inlineAgent ? normalizeSkillInput(params.skill) || undefined : undefined,
+		modelResponseAliases: aliases && structuredClone(aliases),
+		outputSchema: params.outputSchema, agentContract: params.agentContract, acceptance: params.acceptance, output, outputMode,
+	});
+}
 
 /** One remembered child: the result's outcome plus the launch contract that resume needs. */
 function rememberedForegroundChild(input: RememberedForegroundRunInput, result: Partial<SingleResult> & Pick<SingleResult, "agent">, index: number, status: ForegroundResumeChild["status"], updatedAt: number): ForegroundResumeChild {
-	const resumeContract = omitUndefinedProperties({
-		inlineAgent: input.params.inlineAgent,
-		modelResponseAliases: input.modelResponseAliases,
-		outputSchema: input.params.outputSchema,
-		agentContract: input.params.agentContract,
-		acceptance: input.params.acceptance,
-		output: input.effectiveOutput,
-		outputMode: input.effectiveOutputMode,
-	});
+	const resumeContract = input.resumeContract;
 	return {
 		agent: result.agent,
 		index,
@@ -890,7 +893,9 @@ function rememberedForegroundChild(input: RememberedForegroundRunInput, result: 
 		...(result.transcriptError ? { transcriptError: result.transcriptError } : {}),
 		...(result.detachedReason ? { detachedReason: result.detachedReason } : {}),
 		...(result.acceptance ? { acceptance: result.acceptance } : {}),
-		...(Object.keys(resumeContract).length ? { resumeContract } : {}),
+		resumeContract: resumeContract.inlineAgent && status !== "running"
+			? omitUndefinedProperties({ ...resumeContract, skills: result.skills })
+			: resumeContract,
 		...(result.launchContractDigest ? { launchContractDigest: result.launchContractDigest } : {}),
 		...(input.extensionBindings ? { extensionBindings: input.extensionBindings } : {}),
 		...(input.requiredExtensions?.length ? { requiredExtensions: input.requiredExtensions } : {}),
@@ -2060,20 +2065,12 @@ export function revivedChildLabel(target: { agent?: string; sessionName?: string
 	return label || undefined;
 }
 
-function inlineLaunchAgent(
-	definition: InlineAgent, params: SubagentParamsLike, deps: ExecutorDeps, ctx: ExtensionContext,
-	discovered: ReturnType<ExecutorDeps["discoverAgents"]>, cwd: string, provider?: string,
-): AgentConfig {
+function inlineDenial(deps: ExecutorDeps, ceiling: ResolvedSubagentCapabilityCeiling | undefined): string | undefined {
 	if (deps.config.disabledFeatures?.includes("agent-management") || deps.allowMutatingManagementActions === false) {
-		throw new Error("Inline agents are unavailable with agent-management disabled or in child-safe fanout.");
+		return "Inline agents are unavailable with agent-management disabled or in child-safe fanout.";
 	}
-	if (params.agent !== definition?.name || params.agentScope !== undefined || params.machine !== undefined
-		|| params.requireLauncher || params.extensionBindings || params.tools !== undefined) {
-		throw new Error("Inline agents require a local launch without agentScope, machine, requireLauncher, extensionBindings or options.tools.");
-	}
-	return resolveInlineAgent(definition, discovered, {
-		cwd, scope: discovered.scope ?? "both", preferredModelProvider: provider, projectTrusted: sessionProjectTrust(ctx),
-	}, deps.pi.getActiveTools?.() ?? []);
+	if (ceiling?.allowedAgents !== undefined) return "Inline agents are unavailable under an agent allowlist. Use a permitted named agent.";
+	return undefined;
 }
 
 async function resumeAsyncRun(input: {
@@ -2175,16 +2172,21 @@ async function resumeAsyncRun(input: {
 		: discoveredAgents;
 	const foregroundContract = target.source === "foreground" ? target.resumeContract : undefined;
 	let retainedAgent: AgentConfig | undefined;
-	if (foregroundContract?.inlineAgent !== undefined) {
-		try {
-			const current = resolveCurrentSubagentCapabilityCeiling(input.ctx.sessionManager.getSessionId() ?? undefined);
-			if (current?.allowedAgents !== undefined || input.deps.childRuntime?.capabilityCeiling?.allowedAgents !== undefined) {
-				throw new Error("Inline agents are unavailable under an agent allowlist. Use a permitted named agent.");
-			}
-			retainedAgent = inlineLaunchAgent(foregroundContract.inlineAgent, { ...input.params, agent: target.agent }, input.deps, input.ctx, discovered, effectiveCwd, input.parentModel?.provider);
-		} catch (error) {
-			return buildRequestedModeError(input.params, error instanceof Error ? error.message : String(error));
+	let inlineAgent: InlineAgent | undefined;
+	const resumeDenial = () => inlineAgent && inlineDenial(input.deps, intersectSubagentCapabilityCeilings(
+		resolveCurrentSubagentCapabilityCeiling(input.ctx.sessionManager.getSessionId() ?? undefined), input.deps.childRuntime?.capabilityCeiling,
+	));
+	try {
+		inlineAgent = foregroundContract?.inlineAgent ?? recoveredInlineAgent(recoveryDescriptor);
+		if (inlineAgent) {
+			const denial = resumeDenial();
+			if (denial) return buildRequestedModeError(input.params, denial);
+			retainedAgent = resolveInlineAgent(inlineAgent, discovered, {
+				cwd: effectiveCwd, scope: discovered.scope ?? scope, preferredModelProvider: input.parentModel?.provider, projectTrusted: sessionProjectTrust(input.ctx),
+			}, "resume", { ...input.params, agent: target.agent });
 		}
+	} catch (error) {
+		return buildRequestedModeError(input.params, error instanceof Error ? error.message : String(error));
 	}
 	const discoveredAgentConfig = discoveredAgents.find((agent) => agent.name === target.agent);
 	const baseAgentConfig: AgentConfig | undefined = retainedAgent ?? discoveredAgentConfig ?? (recoveryDescriptor ? {
@@ -2396,6 +2398,7 @@ async function resumeAsyncRun(input: {
 	// Without a recovery descriptor nothing records how the run was wrapped, so the agent file's launcher applies.
 	const recoveryAgentConfig = recoveryDescriptor ? applySteeringRecoveryAgentConfig(baseAgentConfig, recoveryDescriptor) : baseAgentConfig;
 	const agentConfig = intercomBridge.active ? applyIntercomBridgeToAgent(recoveryAgentConfig, intercomBridge) : recoveryAgentConfig;
+	const skillOverride = normalizeSkillInput(input.params.skill);
 	const outputSchema = Object.hasOwn(input.params, "outputSchema")
 		? input.params.outputSchema
 		: Object.hasOwn(foregroundContract ?? {}, "outputSchema")
@@ -2438,6 +2441,8 @@ async function resumeAsyncRun(input: {
 		return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': ${error instanceof Error ? error.message : String(error)}` }], isError: true, details: { mode: "management", results: [] } };
 	}
 	if (paneClose.failures.length) return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': its pane is still open and could not be closed (${paneClose.failures.join("; ")}). Close the pane, then resume again.` }], isError: true, details: { mode: "management", results: [] } };
+	const denial = resumeDenial();
+	if (denial) return buildRequestedModeError(input.params, denial);
 	const runId = randomUUID();
 	const inheritedResumeRoute = inheritedNestedRoute(input.deps);
 	const topLevelResume = depth === 0 && !inheritedResumeRoute && !input.params.workflowParentRunId;
@@ -2507,6 +2512,7 @@ async function resumeAsyncRun(input: {
 		: undefined;
 	const result = await executeAsyncSingle(runId, compactOptional<Parameters<typeof executeAsyncSingle>[1]>({
 		agent: target.agent,
+		inlineAgent: inlineAgent ? true : undefined,
 		// A resume may name a machine; a pane on this machine restores the child's transcript (serializeHerdrPiLaunch).
 		machine: input.params.machine,
 		// Keep the child's name: its session, status row and pane title, instead of an excerpt of the revival prompt.
@@ -2581,7 +2587,7 @@ async function resumeAsyncRun(input: {
 		outputClaimPath: input.params.workflowOutputClaimPath,
 		...(agentContract ? { agentContract } : {}),
 		...(outputSchema ? { structuredOutputSchema: outputSchema } : {}),
-		...(recoveryDescriptor?.skills ? { skills: [...recoveryDescriptor.skills] } : {}),
+		skills: skillOverride === false ? [] : skillOverride ?? recoveryDescriptor?.skills ?? foregroundContract?.skills,
 		...(acceptance !== undefined ? { acceptance } : {}),
 		...(resumeTimeout.timeoutMs !== undefined ? { timeoutMs: resumeTimeout.timeoutMs } : {}),
 		...(input.absoluteDeadlineAt !== undefined ? { absoluteDeadlineAt: input.absoluteDeadlineAt } : {}),
@@ -3871,6 +3877,7 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 			task: shouldForkAgent(contextPolicy, params.agent!) ? wrapForkTask(params.task ?? "") : (params.task ?? ""),
 			goal: params.task ?? "",
 			agentConfig: a,
+			inlineAgent: params.inlineAgent ? true : undefined,
 			recoveryAgentConfig: data.recoveryAgents.find((agent) => agent.name === params.agent),
 			requiredExtensions: data.requiredExtensions,
 			ctx: asyncCtx,
@@ -4424,7 +4431,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 	const modelOverrideFromParent = modelOrigin === "inherited";
 	const launchRuleError = applyWatchdogLaunchRules({ cwd: effectiveCwd, agent: agentConfig.name, model: modelOverride ?? (parentModel && `${parentModel.provider}/${parentModel.id}`), warn: (violation) => deps.watchdog?.displayRuleWarning(violation) });
 	if (launchRuleError) return toExecutionErrorResult(params, new Error(launchRuleError), data.contextPolicy.contextSummary);
-	let skillOverride: string[] | false | undefined = normalizeSkillInput(params.skill);
+	const skillOverride = data.inlineResumeContract?.skills ?? normalizeSkillInput(params.skill);
 	let readsOverride: string[] | false | undefined = params.reads;
 	const rawOutput = params.output !== undefined ? params.output : agentConfig.output;
 	let effectiveOutput = normalizeSingleOutputOverride(rawOutput, agentConfig.output);
@@ -4516,12 +4523,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 	task = readsInstruction + task;
 	task = injectSingleOutputInstruction(task, outputPath, agentConfig, foregroundMachine);
 
-	let effectiveSkills: string[] | undefined;
-	if (skillOverride === false) {
-		effectiveSkills = [];
-	} else {
-		effectiveSkills = skillOverride;
-	}
+	const effectiveSkills = skillOverride === false ? [] : skillOverride;
 	const interruptController = new AbortController();
 	let detachForeground: ((reason?: string) => boolean) | undefined;
 	let childSessionControls: ForegroundChildSessionControls | undefined;
@@ -4579,7 +4581,8 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 		syncHerdrForegroundChild();
 	}
 
-	const modelResponseAliases = deps.config.modelResponseAliases === undefined ? undefined : structuredClone(deps.config.modelResponseAliases);
+	const resumeContract = data.inlineResumeContract ?? foregroundResumeContract(params, deps.config.modelResponseAliases, effectiveOutput, effectiveOutputMode);
+	const history: RememberedForegroundRunInput = { resumeContract, runId, mode: "single", cwd: singleCwd, sessionId: data.parentSessionId, extensionBindings: params.extensionBindings, requiredExtensions };
 	const forwardSingleUpdate = onUpdate
 		? (update: AgentToolResult<Details>) => {
 			if (foregroundControl) updateForegroundChild(foregroundControl, 0, update.details?.progress?.[0]);
@@ -4611,7 +4614,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 	try {
 		const childSessionFile = sessionFileForTask(params.agent!, 0, modelOverride, modelOverrideFromParent, modelOrigin);
 		rememberRunningForegroundRun({
-			modelResponseAliases, runId, mode: "single", cwd: singleCwd, sessionId: data.parentSessionId, params, effectiveOutput, effectiveOutputMode, extensionBindings: params.extensionBindings, requiredExtensions,
+			...history,
 			child: omitUndefinedProperties({
 				agent: params.agent!,
 				context: shouldForkAgent(contextPolicy, params.agent!) ? "fork" as const : "fresh" as const,
@@ -4678,7 +4681,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 			extensionBindings: params.extensionBindings,
 			availableModels,
 			knownProviders,
-			modelResponseAliases,
+			modelResponseAliases: resumeContract.modelResponseAliases,
 			preferredModelProvider: currentProvider,
 			modelScope: modelScopes,
 			skills: effectiveSkills,
@@ -4751,7 +4754,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 				// The detach receipt predates the session file that resume needs.
 				const sessionFile = childSessionFile && fs.existsSync(childSessionFile) ? childSessionFile : undefined;
 				const stopped = { ...launched, detached: undefined, stopped: true, exitCode: 1, error: RUNTIME_REPLACED_STOP_ERROR, finalOutput: RUNTIME_REPLACED_STOP_ERROR, sessionFile };
-				rememberForegroundRun(deps.state, { modelResponseAliases, runId, mode: "single", cwd: singleCwd, sessionId: data.parentSessionId, results: [stopped], params, effectiveOutput, effectiveOutputMode, extensionBindings: params.extensionBindings, requiredExtensions });
+				rememberForegroundRun(deps.state, { ...history, results: [stopped] });
 				// A child detached during creation has no controls yet; stop it as soon as they arrive.
 				if (childSessionControls) childSessionControls.stop(RUNTIME_REPLACED_STOP_ERROR);
 				else pendingRuntimeStop = RUNTIME_REPLACED_STOP_ERROR;
@@ -4820,7 +4823,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 		usageBudget: usageBudgetState(data.usageBudget, totalCost),
 		...(worktreeHandoff?.reference ? { parallelHandoff: worktreeHandoff.reference } : {}),
 	}));
-	rememberForegroundRun(deps.state, { modelResponseAliases, runId, mode: "single", cwd: singleCwd, sessionId: data.parentSessionId, results: details.results, params, effectiveOutput, effectiveOutputMode, extensionBindings: params.extensionBindings, requiredExtensions });
+	rememberForegroundRun(deps.state, { ...history, results: details.results });
 
 	const suppressRoutineResultIntercom = shouldSuppressRoutineResultIntercom({ suppressRoutineResultIntercom: params.suppressRoutineResultIntercom, results: [r] });
 	if (!r.detached && !r.interrupted && !suppressRoutineResultIntercom) {
@@ -5794,6 +5797,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			return "error" in normalizedArgs ? { ...validation, ok: false, errors: [...validation.errors, { message: normalizedArgs.error }] } : validation;
 		};
 		try {
+			if (requestParams.inlineAgent !== undefined) {
+				checkInlineAgent(requestParams.inlineAgent);
+				requestParams = { ...requestParams, inlineAgent: structuredClone(requestParams.inlineAgent) };
+			}
 			if (requestParams.preflight !== undefined && requestParams.workflowScript === undefined) {
 				throw new Error("preflight requires a workflow script (script, file, or the reply's ```js workflow block).");
 			}
@@ -7997,9 +8004,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		let discoveredAgents = discovered.agents;
 		if (effectiveParams.inlineAgent !== undefined) {
 			try {
-				const agent = inlineLaunchAgent(effectiveParams.inlineAgent, effectiveParams, deps, ctx, discovered, effectiveCwd, requestParentModel?.provider);
+				const agent = resolveInlineAgent(effectiveParams.inlineAgent, discovered, {
+					cwd: effectiveCwd, scope: discovered.scope ?? scope, preferredModelProvider: requestParentModel?.provider, projectTrusted: sessionProjectTrust(ctx),
+				}, "launch", effectiveParams);
 				discoveredAgents = [...discovered.agents, agent];
-				effectiveParams = { ...effectiveParams, tools: agent.tools };
 			} catch (error) {
 				return buildRequestedModeError(effectiveParams, error instanceof Error ? error.message : String(error));
 			}
@@ -8064,14 +8072,12 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		);
 		if (validationError) return validationError;
 
-		if (effectiveParams.tools !== undefined) {
-			const agent = hasSingle && !effectiveParams.machine ? discoveredAgents.find((candidate) => candidate.name === effectiveParams.agent) : undefined;
-			try {
-				const ceiling = launchToolCeiling(agent, effectiveParams.tools, effectiveParams.inlineAgent !== undefined);
-				effectiveParams = { ...effectiveParams, capabilityCeiling: intersectSubagentCapabilityCeilings(effectiveParams.capabilityCeiling, ceiling) };
-			} catch (error) {
-				return buildRequestedModeError(effectiveParams, error instanceof Error ? error.message : String(error));
-			}
+		if (effectiveParams.inlineAgent || effectiveParams.tools !== undefined) {
+			const selection = effectiveParams.inlineAgent
+				? toolCeiling(effectiveParams.inlineAgent.tools, "agent.tools")
+				: namedToolCeiling(hasSingle && !effectiveParams.machine ? discoveredAgents.find((a) => a.name === effectiveParams.agent) : undefined, effectiveParams.tools);
+			if ("error" in selection) return buildRequestedModeError(effectiveParams, selection.error);
+			effectiveParams = { ...effectiveParams, capabilityCeiling: intersectSubagentCapabilityCeilings(effectiveParams.capabilityCeiling, selection) };
 		}
 
 		const foregroundMode: "single" | "parallel" | "chain" = hasChain ? "chain" : hasTasks ? "parallel" : "single";
@@ -8092,10 +8098,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			intersectSubagentCapabilityCeilings(effectiveParams.capabilityCeiling, resolveCurrentSubagentCapabilityCeiling(requestPiSessionId)),
 			deps.childRuntime?.capabilityCeiling,
 		);
-		const inlineDenied = () => effectiveParams.inlineAgent !== undefined && launchCapabilityCeiling()?.allowedAgents !== undefined;
-		const inlineDeniedResult = () => buildRequestedModeError(effectiveParams, "Inline agents are unavailable under an agent allowlist. Use a permitted named agent.");
-		if (inlineDenied()) return inlineDeniedResult();
+		const launchDenial = () => effectiveParams.inlineAgent && inlineDenial(deps, launchCapabilityCeiling());
 		const assertLaunchableAgentsAllowedBeforeFork = (): void => {
+			const denial = launchDenial();
+			if (denial) throw new Error(denial);
 			if (!contextPolicy.usesFork) return;
 			const ceiling = launchCapabilityCeiling();
 			const launchable = hasSingle
@@ -8149,6 +8155,12 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		const requestedAsync = externalAsyncRequired ? true : effectiveParams.async ?? deps.asyncByDefault;
 		const backgroundRequestedWhileClarifying = (hasChain || hasTasks) && requestedAsync && effectiveParams.clarify === true;
 		const effectiveAsync = requestedAsync && effectiveParams.clarify !== true;
+		const inlineResumeContract = !effectiveAsync && effectiveParams.inlineAgent
+			? foregroundResumeContract(effectiveParams, deps.config.modelResponseAliases, normalizeSingleOutputOverride(effectiveParams.output, undefined), effectiveParams.outputMode ?? "inline")
+			: undefined;
+		if (inlineResumeContract && !isRestorableResumeContract(inlineResumeContract)) {
+			return buildRequestedModeError(effectiveParams, "Inline agent exceeds the foreground resume storage limit. Shorten the instructions or launch options.");
+		}
 		if (externalAgent && (!effectiveAsync || effectiveParams.foregroundOnly === true)) {
 			return buildRequestedModeError(effectiveParams, `Agent '${externalAgent.name}' uses runner.type='${externalAgent.runner?.type}', which currently supports async/background execution only. Omit async or pass async:true; clarify and foregroundOnly are unsupported.`);
 		}
@@ -8347,9 +8359,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			}
 		};
 
-		if (inlineDenied()) {
+		const finalDenial = launchDenial();
+		if (finalDenial) {
 			activeAsyncCapacity?.rollback();
-			return inlineDeniedResult();
+			return buildRequestedModeError(effectiveParams, finalDenial);
 		}
 		const reservation = reserveSpawnBudget(
 			deps.state,
@@ -8363,7 +8376,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		}
 
 		const execData: ExecutionContextData = omitUndefinedProperties({
-			params: effectiveParams,
+			params: effectiveParams, inlineResumeContract,
 			effectiveCwd,
 			requestedCwd,
 			ctx,

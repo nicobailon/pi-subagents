@@ -24,7 +24,7 @@ const childLabel = Type.Optional(Type.String({ minLength: 1, maxLength: 80 }));
 const TASK = strict({ agent: Type.String(), task: Type.String(), cwd: str(), model: str("Omit: the top-level model, else the agent's, else this session's; a CLI agent without one uses its CLI's default"), label: childLabel });
 
 const LAUNCH = strict({
-	agent: Type.Optional(Type.Union([Type.String(), InlineAgent], { description: "Agent name or one-off local role" })),
+	agent: Type.Optional(Type.Union([Type.String(), InlineAgent], { description: "Agent name or one-off local specialist. No profile is saved." })),
 	task: str("The child starts cold: goal, paths, what to return"),
 	tasks: Type.Optional(Type.Array(TASK, { minItems: 1 })),
 	cwd: str(),
@@ -174,12 +174,7 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 			// A tool_call hook can still change the validated input.
 			if (tasks !== undefined) rejectMixedBatch(agent, task);
 			const { chain, ...launchOptions } = checkOptions("subagent", rawOptions, [...LAUNCH_OPTION_KEYS, "tools", ...TASKS_OPTION_KEYS, ...(scripts ? [] : ["chain"])]) ?? {};
-			if (launchOptions.tools !== undefined) {
-				if (tasks !== undefined || chain !== undefined) throw new Error("subagent: options.tools requires a single agent; use separate calls for different tool lists.");
-				if (!Array.isArray(launchOptions.tools) || launchOptions.tools.some((tool) => typeof tool !== "string")) {
-					throw new Error("subagent: options.tools must be an array of tool names.");
-				}
-			}
+			if (launchOptions.tools !== undefined && (tasks !== undefined || chain !== undefined)) throw new Error("subagent: options.tools requires a single agent; use separate calls for different tool lists.");
 			// Pi's validation leaves "false" a string here, since output also takes a path.
 			const flat = { ...rest, output: output === "false" ? false : output, ...(chain !== undefined ? { chain } : {}), ...(Object.keys(launchOptions).length ? { options: launchOptions } : {}) };
 			if (tasks === undefined) return defined({ agent, task, ...flat });

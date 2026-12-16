@@ -451,6 +451,8 @@ const restriction = registerSubagentCapabilityCeiling({
 
 Register with **`ctx.sessionManager.getSessionId()`**; a ceiling registered by session file path does not apply.
 
+The example restricts delegation to named profiles. To allow [one-off agents](tool-reference.md#one-off-agents) with read-only tools, omit `allowedAgents` and keep `allowedTools` and `denyExtensions`. The parent's active tool list alone does not restrict delegation. For example, a child requesting `read`, `edit` and `write` receives only `read` under that ceiling. For a background run, check `capabilityAudit.effectiveTools` in `status.json` for the actual list.
+
 Semantics:
 
 - Active registrations intersect their `allowedTools` and `allowedAgents` sets and OR `denyExtensions`.
