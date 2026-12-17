@@ -369,6 +369,47 @@ describe("async resume lookup", () => {
 		}
 	});
 
+	it("resolves a retained managed worktree cwd recorded as a Windows short-name alias of the repository", (context) => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-async-resume-short-cwd-"));
+		try {
+			const asyncRoot = path.join(root, "runs");
+			const asyncDir = path.join(asyncRoot, "run-short-cwd");
+			const repoRoot = path.join(root, "repository");
+			// Windows reports the 8.3 form of this path in os.tmpdir() and the long form from git; only native realpath maps one to the other.
+			const shortRepoRoot = path.join(root, "REPOSI~1");
+			const worktreeRoot = path.join(root, "managed-worktree");
+			const worktreeCwd = path.join(worktreeRoot, "pkg");
+			const sessionFile = path.join(root, "session.jsonl");
+			fs.mkdirSync(path.join(repoRoot, "pkg"), { recursive: true });
+			fs.mkdirSync(worktreeCwd, { recursive: true });
+			fs.writeFileSync(sessionFile, "", "utf-8");
+			const nativeRealpath = fs.realpathSync.native;
+			context.mock.method(fs.realpathSync, "native", (candidate: fs.PathLike) => {
+				const value = String(candidate);
+				return nativeRealpath(value.startsWith(shortRepoRoot) ? repoRoot + value.slice(shortRepoRoot.length) : value);
+			});
+			writeJson(path.join(asyncDir, "status.json"), {
+				runId: "run-short-cwd", mode: "single", state: "complete", startedAt: 100, endedAt: 200, lastUpdate: 200,
+				cwd: path.join(shortRepoRoot, "pkg"),
+				steps: [{ agent: "worker", status: "complete", sessionFile }],
+			});
+			writeJson(path.join(asyncDir, "handoff.json"), {
+				version: 1, runId: "run-short-cwd", mode: "single", source: "async", cwd: path.join(shortRepoRoot, "pkg"), createdAt: 100, updatedAt: 200,
+				groups: [{
+					stepIndex: 0, baseCommit: "deadbeef", repoRoot,
+					children: [{ index: 0, taskIndex: 0, agent: "worker", status: "completed", summary: "done", patch: { path: path.join(root, "patch"), branch: "branch", changed: false, diffStat: "", filesChanged: 0, insertions: 0, deletions: 0 } }],
+					cleanup: { state: "partial", pruned: true, tasks: [{ index: 0, path: worktreeRoot, branch: "branch", worktreeRemoved: false, branchRemoved: false, preserved: true }] },
+				}],
+			});
+
+			const target = resolveAsyncResumeTarget({ id: "run-short-cwd" }, { asyncDirRoot: asyncRoot, resultsDir: path.join(root, "results") });
+			assert.equal(target.cwd, worktreeCwd);
+			assert.equal(target.managedWorktree, true);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("resumes a normal child when a sibling has a managed worktree handoff", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-async-resume-mixed-cwd-"));
 		try {
