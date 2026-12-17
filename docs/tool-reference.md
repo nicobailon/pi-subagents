@@ -203,7 +203,7 @@ subagent_resume({ id: "<stopped-workflow-id>" })
 
 - Paused, completed and failed children can be resumed; stopped runs cannot. It does not interrupt a live run: use `subagent_steer`.
 - The run's child must have a saved session file. Nested runs can be resumed by nested id when their route or saved session is known.
-- A resume keeps its agent, model and tool contract, and keeps the agent's `timeoutMs`. Other settings the run was launched with, such as its skills, artifacts and sharing, carry over unless `options` sets them.
+- A resume keeps its agent, model and tool contract, and keeps the agent's `timeoutMs`. For a run launched in the background, its other settings, such as skills, artifacts and sharing, carry over unless `options` sets them. A run launched with `async: false` keeps only its output, output mode, `outputSchema`, `acceptance` and `agentContract`; without `options`, it gets the agent's current skills, artifacts on and no sharing.
 - A completed external-job run continues its provider conversation when the provider supports follow-ups; a running one is refused until it finishes.
 - A Pi child placed in a pane on this machine (`machine: "local"`) resumes in the background with its transcript. A pane it left open is closed first, so two Pis never write one session file. A child placed on another machine cannot be resumed.
 - Only one resume of a session runs at a time; a second attempt fails and names the run that holds it.

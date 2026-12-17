@@ -2436,6 +2436,18 @@ setInterval(() => {}, 1000);
 		assert.equal(mockPi.callCount(), 1);
 	});
 
+	it("refuses a resume with a context other than the one a run launched with async false started with", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const executor = makeAsyncExecutor([makeAgent("plain")]);
+		const ctx = forkCtx("foreground-context");
+		mockPi.onCall({ output: "first run" });
+		const first = await executor.execute("foreground-context-launch", { agent: "plain", task: "Do work", async: false, context: "fork", acceptance: false }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }>; details: { runId?: string } };
+		assert.equal(first.isError, undefined, first.content[0]?.text);
+		const refused = await executor.execute("foreground-context-resume", { action: "resume", id: first.details.runId!, message: "Continue", acceptance: false, context: "fresh" }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }> };
+		assert.equal(refused.isError, true);
+		assert.match(refused.content[0]?.text ?? "", /continues its own conversation, which started with context 'fork'/);
+		assert.equal(mockPi.callCount(), 1);
+	});
+
 	it("revives a launcher workflow child through its workflow run under the agent's launcher", { timeout: 30_000, skip: !isAsyncAvailable() || process.platform === "win32" ? "requires jiti and a POSIX wrapper" : undefined }, async () => {
 		const { argvLog, runnerLaunchers } = launcherExecutor();
 		const authority = { version: 1 as const, allowedAgents: ["sandboxed"], denyExtensions: false, sources: ["workflow-parent"] };

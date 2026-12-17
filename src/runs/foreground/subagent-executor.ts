@@ -1062,7 +1062,7 @@ function updateRememberedForegroundChild(state: SubagentState, input: { runId: s
 	});
 }
 
-function resolveForegroundResumeTarget(params: SubagentParamsLike, state: SubagentState, options: { exactOnly?: boolean } = {}): { runId: string; mode: SubagentRunMode; state: "complete"; agent: string; index: number; cwd: string; sessionFile: string; model?: string; thinking?: string; launchContractDigest?: string; resumeContract?: ForegroundResumeChild["resumeContract"]; savedOutputPath?: string; extensionBindings?: ExtensionBindings; capabilityCeiling?: ResolvedSubagentCapabilityCeiling } | undefined {
+function resolveForegroundResumeTarget(params: SubagentParamsLike, state: SubagentState, options: { exactOnly?: boolean } = {}): { runId: string; mode: SubagentRunMode; state: "complete"; agent: string; index: number; cwd: string; sessionFile: string; context?: ForegroundResumeChild["context"]; model?: string; thinking?: string; launchContractDigest?: string; resumeContract?: ForegroundResumeChild["resumeContract"]; savedOutputPath?: string; extensionBindings?: ExtensionBindings; capabilityCeiling?: ResolvedSubagentCapabilityCeiling } | undefined {
 	const requested = (params.id ?? params.runId)?.trim();
 	if (!requested || !state.foregroundRuns?.size || !state.currentSessionId) return undefined;
 	const direct = state.foregroundRuns.get(requested);
@@ -1090,6 +1090,7 @@ function resolveForegroundResumeTarget(params: SubagentParamsLike, state: Subage
 		index,
 		cwd: run.cwd,
 		sessionFile,
+		...(child.context ? { context: child.context } : {}),
 		...(child.model ? { model: child.model } : {}),
 		...(child.thinking ? { thinking: child.thinking } : {}),
 		...(child.launchContractDigest ? { launchContractDigest: child.launchContractDigest } : {}),
@@ -2152,10 +2153,12 @@ async function resumeAsyncRun(input: {
 	const modelScope = discovered.modelScope;
 	const sessionName = resolveIntercomSessionTarget(input.deps.childRuntime?.intercomSessionName ?? input.deps.pi.getSessionName(), input.ctx.sessionManager.getSessionId());
 	const recoveryDescriptor = "recoveryDescriptor" in target ? target.recoveryDescriptor : undefined;
-	const recoveryContext = recoveryDescriptor?.context ?? (input.params.context === "profile" ? undefined : input.params.context);
+	// A background run records its context in its recovery descriptor; a run launched with async: false, on its remembered child.
+	const recordedContext = recoveryDescriptor?.context ?? (target.source === "foreground" ? target.context : undefined);
+	const recoveryContext = recordedContext ?? (input.params.context === "profile" ? undefined : input.params.context);
 	// The child continues its own conversation, so how that conversation started cannot change on resume.
-	if (recoveryDescriptor?.context !== undefined && input.params.context !== undefined && input.params.context !== "profile" && input.params.context !== recoveryDescriptor.context) {
-		return { content: [{ type: "text", text: `Cannot resume with context '${input.params.context}': run '${target.runId}' continues its own conversation, which started with context '${recoveryDescriptor.context}'. Omit context.` }], isError: true, details: { mode: "management", results: [] } };
+	if (recordedContext !== undefined && input.params.context !== undefined && input.params.context !== "profile" && input.params.context !== recordedContext) {
+		return { content: [{ type: "text", text: `Cannot resume with context '${input.params.context}': run '${target.runId}' continues its own conversation, which started with context '${recordedContext}'. Omit context.` }], isError: true, details: { mode: "management", results: [] } };
 	}
 	const intercomBridge = resolveIntercomBridge({
 		config: input.deps.config.intercomBridge,
