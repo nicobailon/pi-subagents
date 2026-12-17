@@ -184,7 +184,10 @@ describe("Herdr Core remote machines", { skip: process.platform === "win32" }, (
 		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
-	it("launches the remote Pi that the machine's login shell finds, with on and caller and never parent", async () => {
+	it("launches the remote Pi that the machine's login shell finds without forwarding the local Pi agent directory", async (t) => {
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = "/home/operator/.pi/custom-profile";
+		t.after(() => { if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previousAgentDir; });
 		const root = tempDir("hc-launch-");
 		try {
 			const { access, pi } = loginShellAccess(root, true);

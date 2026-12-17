@@ -302,3 +302,24 @@ test("a Pi-owned entry reached through a directory junction still outranks a bro
 	assert.equal((await loadHostPiCodingAgent() as { owner?: string }).owner, "host");
 	assert.equal(getPiSpawnCommand([]).args[0], path.join(pi, "cli.mjs"));
 });
+
+test("a background launch loaded after an upgrade removed the install Pi started from names the missing path and says to restart Pi", async (t) => {
+	const { tmp } = fixture(t);
+	const started = path.join(tmp, "Cellar", "pi-coding-agent", "1.7.0", "libexec", "bin", "pi");
+	// The extension's own SDK copy would otherwise be selected; the reporter's install had none.
+	const fsModule = createRequire(import.meta.url)("node:fs") as typeof fs;
+	const extensionManifest = path.join(resolveInstalledPiPackageRoot()!, "package.json");
+	const realExists = fsModule.existsSync;
+	const hide = t.mock.method(fsModule, "existsSync", (file: fs.PathLike) => String(file) !== extensionManifest && realExists(file));
+	process.argv[1] = started;
+	try {
+		const { result, calls } = await captureBackground(t, tmp);
+		assert.equal(calls.length, 0);
+		const text = result.content[0]!.text;
+		assert.ok(text.includes(`but ${started}, which Pi started from, no longer exists`), text);
+		assert.match(text, /; restart Pi\.$/);
+	} finally {
+		hide.mock.restore();
+		syncBuiltinESMExports();
+	}
+});

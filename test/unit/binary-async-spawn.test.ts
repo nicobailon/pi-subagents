@@ -136,7 +136,9 @@ test("pi-rust launches the binary bootstrap with a virtual SDK and no npm host",
 		Object.assign(process.env, env);
 		fs.rmSync(root, { recursive: true, force: true });
 	});
-	process.argv[1] = path.join(root, "missing-host.mjs");
+	// A host entry outside any Pi package: a missing one would get the restart-Pi message instead.
+	process.argv[1] = path.join(root, "host.mjs");
+	fs.writeFileSync(process.argv[1], "");
 	delete process.env.PI_SUBAGENT_PI_BINARY;
 	delete process.env.PI_SUBAGENTS_PI_CODING_AGENT_PACKAGE_ROOT;
 	assert.equal(resolveHostPiPackageRoot(), undefined);
