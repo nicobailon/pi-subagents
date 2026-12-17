@@ -112,11 +112,13 @@ export const herdrCoreHost = {
 			if (!connection.access) throw new Error(`Herdr Core machine '${core.on}' has no SSH access to look up Pi.`);
 			pi = { command: await resolveRemotePi(connection.access, { id: core.on }), args: request.args };
 		} else pi = getPiSpawnCommand(request.args);
+		// Local terminals start in the Core server's environment, not the parent Pi's profile.
+		const agentDir = remote ? undefined : process.env.PI_CODING_AGENT_DIR;
 		// A remote core cannot resolve a local terminal as `parent`; `caller` alone parents the child to this Pi's terminal.
 		const terminal = await connection.client.call<HcTerminal>("terminal.run", {
 			argv: [pi.command, ...pi.args],
 			cwd: core.cwd,
-			env: request.environment ?? {},
+			env: { ...request.environment, ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}) },
 			name: request.name,
 			...(remote ? { on: core.on } : { parent: core.parentTerminal }),
 			caller: core.parentTerminal,

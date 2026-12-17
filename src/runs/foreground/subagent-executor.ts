@@ -6780,6 +6780,12 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 										step.turnCount = progress.turnCount;
 										step.toolCount = progress.toolCount;
 										step.model = progress.model;
+										// Progress shows each reply's thinking level; resume reads the launch level from `launchThinking`, as for runner steps.
+										const launched = update.details.results?.[0];
+										if (launched) {
+											if (progress.thinking !== launched.thinking) step.launchThinking = launched.thinking ?? null;
+											else delete step.launchThinking;
+										}
 										step.thinking = progress.thinking;
 										if (progress.sessionName) step.sessionName = progress.sessionName;
 										step.error = progress.error;

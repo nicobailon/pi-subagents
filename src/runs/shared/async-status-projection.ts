@@ -71,6 +71,8 @@ export interface AsyncStatusSnapshotNode {
 	agent?: string;
 	model?: string;
 	thinking?: ThinkingLevel;
+	/** Step nodes that stand for a workflow child with its own async run: that run's id, as `runs[].id` showed it. */
+	runId?: string;
 	hostStep?: AsyncStatusSnapshotHostStep;
 	children?: AsyncStatusSnapshotNode[];
 }
@@ -427,7 +429,7 @@ function projectMaterializedStep(step: AsyncJobStep, index: number, child: Async
 	const laneActivity = activityFor(step, ctx);
 	const selfActivity = selfStep ? activityFor(selfStep, ctx) : undefined;
 	const activity = laneActivity || selfActivity || live.activity ? { ...laneActivity, ...selfActivity, ...live.activity } : undefined;
-	const node: AsyncStatusSnapshotNode = { ...live, id, kind: "step", label };
+	const node: AsyncStatusSnapshotNode = { ...live, id, kind: "step", label, runId: live.id };
 	const progressText = publicOptionalText(selfStep?.progressText ?? step.progressText, ctx.caps.maxStringLength);
 	const progressUpdatedAt = publicTime(selfStep?.progressUpdatedAt ?? step.progressUpdatedAt);
 	if (progressText) node.progressText = progressText;
