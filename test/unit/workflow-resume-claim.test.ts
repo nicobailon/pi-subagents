@@ -82,6 +82,26 @@ describe("workflow resume claim", () => {
 		});
 	});
 
+	for (const action of ["inspect", "claim"] as const) {
+		it(`keeps a resume that starts while checking the claimant's liveness (${action})`, () => {
+			withRun((asyncDir, files) => {
+				writeClaim(asyncDir, 1, foreignClaim);
+				const runDir = path.join(path.dirname(asyncDir), foreignClaim.newRunId);
+				fs.mkdirSync(runDir);
+				const liveness = () => {
+					// The claimant publishes its first status and exits between the two observations.
+					fs.writeFileSync(path.join(runDir, "status.json"), "{}");
+					return "dead" as const;
+				};
+				const result = action === "inspect"
+					? workflowResumeClaimState(asyncDir, { liveness })
+					: claimWorkflowResume(asyncDir, { newRunId: "second-run", trigger: "manual", liveness });
+				assert.deepEqual(result, { kind: "resumed", newRunId: "first-run" });
+				assert.deepEqual(files(), ["resumed-by.1.json"]);
+			});
+		});
+	}
+
 	it("supersedes this process's claim that no runtime holds, and a corrupt claim", () => {
 		withRun((asyncDir) => {
 			// Written as claimWorkflowResume writes this process's claim: with its boot id and, on Linux, its pid namespace.

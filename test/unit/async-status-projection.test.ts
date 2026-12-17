@@ -326,6 +326,20 @@ describe("async status projection", () => {
 		assert.deepEqual(snapshot.omitted, { runs: 0, children: 0, byteLimitExceeded: false });
 	});
 
+	it("keeps a folded workflow child's own run id on its lane after the child finishes", () => {
+		const running = projectAsyncStatusSnapshot([materializedWorkflow, materializedRunningChild], { generatedAt: 5_000 });
+		const runningLane = running.runs[0]?.children?.[1];
+		assert.deepEqual({ id: runningLane?.id, runId: runningLane?.runId, state: runningLane?.state }, { id: "rev-r", runId: "child-r", state: "running" });
+
+		const finished = projectAsyncStatusSnapshot([
+			job({ ...materializedWorkflow, status: "failed" }),
+			job({ ...materializedRunningChild, status: "complete", steps: [{ agent: "reviewer", status: "complete" }] }),
+		], { generatedAt: 6_000 });
+		assert.deepEqual(finished.runs.map((run) => run.id), ["wf-1"]);
+		const lane = finished.runs[0]?.children?.[1];
+		assert.deepEqual({ id: lane?.id, runId: lane?.runId, state: lane?.state }, { id: "rev-r", runId: "child-r", state: "complete" });
+	});
+
 	it("keeps children matching no lane under their parent and orphaned children at the root", () => {
 		const snapshot = projectAsyncStatusSnapshot([materializedWorkflow, materializedRunningChild, unmatchedChild, orphanedChild], { generatedAt: 5_000 });
 
