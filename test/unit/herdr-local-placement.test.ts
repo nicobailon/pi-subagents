@@ -13,6 +13,7 @@ import { HERDR_PI_MODE_ENV, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV } from ".
 import { createHerdrPiSession, HerdrPiSession } from "../../src/runs/shared/herdr-placed-run.ts";
 import { withHerdrPaneAllocationLock } from "../../src/runs/shared/placement-host.ts";
 import type { HerdrLocalMachineReference } from "../../src/shared/types.ts";
+import { getAgentDir } from "../../src/shared/utils.ts";
 
 // A fake `herdr`: records its argv and Herdr selectors, reports the server at $HERDR_SOCKET_PATH (or $FAKE_HERDR_REPORT) with
 // the session HERDR_SESSION names (as herdr 0.9.5 does), and knows one pane, w1:p1.
@@ -145,6 +146,52 @@ describe("Herdr placement on this machine (machine 'local' in Herdr)", { skip: p
 			await assert.rejects(createHerdrPiSession(launch), /Remote Pi model 'p\/m:high' ran at thinking level 'medium'/u);
 			assert.deepEqual(requests.filter((request) => request.method === "pane.close").map((request) => request.params.pane_id), ["p1"]);
 		} finally { restoreStrict(); handlers.get("session_shutdown")?.(); restorePane(); }
+	});
+
+	it("passes a placed child's tool exclusions to its Pi as --exclude-tools, and refuses a Pi that still activates an excluded tool", async () => {
+		const cwd = process.cwd(), machine: HerdrLocalMachineReference = { provider: "herdr", id: "local", socket, cwd };
+		// This pane's Pi ignores the flag: it activates whatever the bridge asks for, `edit` included.
+		let active = ["read", "edit"];
+		const handlers = new Map<string, Function>(), pi = { registerTool() {}, registerCommand() {}, on(name: string, handler: Function) { handlers.set(name, handler); }, getActiveTools: () => active, setActiveTools(names: string[]) { active = [...names]; }, getAllTools: () => active.map((name) => ({ name })) };
+		let restorePane = () => {};
+		onAgentStart = (created) => {
+			const env = created.env as Record<string, string>;
+			restorePane = withEnv({ [HERDR_PI_MODE_ENV]: env[HERDR_PI_MODE_ENV]!, [HERDR_PI_RUN_ENV]: env[HERDR_PI_RUN_ENV]!, [HERDR_PI_RUNTIME_DIR_ENV]: env[HERDR_PI_RUNTIME_DIR_ENV]! });
+			registerHerdrPiBridge(pi as never);
+			handlers.get("session_start")?.({}, { sessionManager: { getSessionId: () => "native", getSessionFile: () => "/local/session" }, model: { provider: "p", id: "m" }, isIdle: () => true, hasPendingMessages: () => false });
+		};
+		const launch: ChildSessionLaunch = { cwd, machine, remoteResources: { agent: "worker" }, storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: true, hooks: [], noSkills: true, noContextFiles: true, excludeTools: ["ed*", "ask_*"], runtime: { ...runtime, runId: "run_herdrexclude01" } };
+		try {
+			await assert.rejects(createHerdrPiSession(launch), /Remote Pi activated excluded tools: edit\./u);
+			const started = JSON.stringify(requests.find((request) => request.method === "agent.start")?.params);
+			assert.match(started, /"--exclude-tools","ed\*,ask_\*"/u);
+			assert.deepEqual(requests.filter((request) => request.method === "pane.close").map((request) => request.params.pane_id), ["p1"]);
+		} finally { handlers.get("session_shutdown")?.(); restorePane(); }
+		await assert.rejects(createHerdrPiSession({ ...launch, excludeTools: ["edit; rm -rf /"] }), /bounded tool exclusion names/u);
+	});
+
+	it("places a read-only agent that excludes tools and lists none, when its Pi honors --exclude-tools", async () => {
+		const cwd = process.cwd(), machine: HerdrLocalMachineReference = { provider: "herdr", id: "local", socket, cwd };
+		const agentFile = path.join(getAgentDir(), "agents", "reader-3518.md");
+		fs.mkdirSync(path.dirname(agentFile), { recursive: true });
+		fs.writeFileSync(agentFile, "---\nname: reader-3518\ndescription: Reads only\nexcludeTools: edit, ask_user\n---\nRead only.\n");
+		// Pi never registered the excluded tools, so its defaults are what is left.
+		let active = ["read", "grep"];
+		const handlers = new Map<string, Function>(), pi = { registerTool() {}, registerCommand() {}, on(name: string, handler: Function) { handlers.set(name, handler); }, getActiveTools: () => active, setActiveTools(names: string[]) { active = [...names]; }, getAllTools: () => active.map((name) => ({ name })) };
+		let restorePane = () => {};
+		onAgentStart = (created) => {
+			const env = created.env as Record<string, string>;
+			restorePane = withEnv({ [HERDR_PI_MODE_ENV]: env[HERDR_PI_MODE_ENV]!, [HERDR_PI_RUN_ENV]: env[HERDR_PI_RUN_ENV]!, [HERDR_PI_RUNTIME_DIR_ENV]: env[HERDR_PI_RUNTIME_DIR_ENV]! });
+			registerHerdrPiBridge(pi as never);
+			handlers.get("session_start")?.({}, { sessionManager: { getSessionId: () => "native", getSessionFile: () => "/local/session" }, model: { provider: "p", id: "m" }, isIdle: () => true, hasPendingMessages: () => false });
+		};
+		const launch: ChildSessionLaunch = { cwd, machine, remoteResources: { agent: "reader-3518" }, storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: true, hooks: [], noSkills: true, noContextFiles: true, excludeTools: ["edit", "ask_*"], runtime: { ...runtime, runId: "run_herdrreader01" } };
+		let child: Awaited<ReturnType<typeof createHerdrPiSession>> | undefined;
+		try {
+			child = await createHerdrPiSession(launch);
+			assert.ok(child instanceof HerdrPiSession);
+			assert.deepEqual(child.requestedTools, ["read", "grep"]);
+		} finally { await child?.dispose(); handlers.get("session_shutdown")?.(); restorePane(); fs.rmSync(agentFile, { force: true }); }
 	});
 
 	it("resolves 'local' to this pane's Herdr server, Herdr over Rex, and refuses outside both before anything starts", () => {

@@ -4,12 +4,12 @@ import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { installRunnerHttpDispatcher } from "./runner-http-dispatcher.ts";
-import { writeAtomicJson } from "../../shared/atomic-json.ts";
+import { createAtomicJsonWriter, writeAtomicJson } from "../../shared/atomic-json.ts";
 import { extractReportedProgress } from "../../shared/reported-progress.ts";
 import { withResultRunLease, writeAsyncResultFile, writePendingAsyncResultFile } from "./result-files.ts";
 import { createFileCoalescer } from "../../shared/file-coalescer.ts";
 import { createCapacityResilientJsonWriter } from "../../shared/capacity-resilient-json.ts";
-import { isStorageCapacityError } from "../../shared/file-system-retry.ts";
+import { isRetryableFileSystemError, isStorageCapacityError } from "../../shared/file-system-retry.ts";
 import { updateActiveRunIndex } from "./active-run-index.ts";
 import { createChildTranscriptWriter, type ChildTranscriptWriter } from "../../shared/child-transcript.ts";
 import { closeSteerInbox, closeStopInbox, consumeInterruptRequest, consumeSteerRequests, consumeStopRequestPayloads, deliverInterruptRequest, deliverStopRequest, deliverTimeoutRequest, watchAsyncControlInbox, type SteerRequest, type StopRequest } from "./control-channel.ts";
@@ -1878,6 +1878,9 @@ async function runSingleStepWithTimeout(
 	}
 }
 
+const STATUS_LOCK_DRAIN_WINDOW_MS = 60_000;
+const writeAtomicJsonWithoutLockWaits = createAtomicJsonWriter({ retryRenameErrors: false });
+
 export async function runSubagent(
 	config: SubagentRunConfig,
 	childSessions: ChildSessionFactory,
@@ -2112,8 +2115,17 @@ export async function runSubagent(
 	// The paused and final results replace each other under one run id; the lease keeps a consumer
 	// of the older one from retiring the newer one. A lease timeout fails the publication.
 	const publishRunResult = (filePath: string, write: () => void): void => withResultRunLease(path.dirname(filePath), id, write);
+	let deferStatusLocks = false;
+	let statusLockDrainDeadline: number | undefined;
 	const runPersistence = createCapacityResilientJsonWriter({
 		keepAlive: true,
+		shouldDefer: (error, filePath) => isStorageCapacityError(error) || (
+			deferStatusLocks && filePath === statusPath && isRetryableFileSystemError(error)
+			&& (statusLockDrainDeadline === undefined || performance.now() < statusLockDrainDeadline)
+		),
+		retryWrite: (filePath, payload) => filePath === statusPath
+			? writeAtomicJsonWithoutLockWaits(filePath, payload)
+			: writeAtomicJson(filePath, payload),
 		onSuccess: (filePath, payload) => {
 			if (filePath === statusPath) queueActiveRunIndex(payload as AsyncStatus);
 			if (filePath === resultPath && finalResultPublication) {
@@ -2133,6 +2145,7 @@ export async function runSubagent(
 		console.error(`Failed to prepare async run storage '${asyncDir}' while storage is full:`, error);
 	}
 	runPersistence.write(statusPath, { ...statusPayload });
+	deferStatusLocks = true;
 
 	let pendingParallelUsageCost: CostSummary = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
 	const currentUsageTotals = (): CostSummary => {
@@ -5189,6 +5202,8 @@ export async function runSubagent(
 	}));
 	// Preserve normal-success disposal ordering, then drain remaining persistence retries.
 	await disposeChildSessions();
+	// Keep retrying locks while work is live, but don't hold a finished runner open indefinitely.
+	statusLockDrainDeadline = performance.now() + STATUS_LOCK_DRAIN_WINDOW_MS;
 	while (runPersistence.pendingCount() + indexPersistence.pendingCount() > 0) {
 		await new Promise((resolve) => setTimeout(resolve, 200));
 	}
