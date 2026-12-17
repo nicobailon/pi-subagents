@@ -199,11 +199,11 @@ subagent_resume({ id: "<stopped-workflow-id>" })
 | `id` | string, required | The run to continue. |
 | `message` | string | The follow-up. Without it, see stopped workflows below. |
 | `index` | integer ≥ 0 | One child of a multi-child run. |
-| `options` | object | For the new run: `model`, `timeoutMs`, `output`, `async`, `worktree`, `baseRef`, `acceptance`, `toolBudget`, `usageBudget`, `machine`, `context`, `skill`, `agentScope`, `artifacts`, `maxOutput`, `share`, `agentContract`, `fast`, `control`, `outputSchema`, `outputMode`, `lane`. Each works as the [launch option](#launch-options) or `subagent` field of the same name. |
+| `options` | object | For the new run: `timeoutMs`, `output`, `worktree`, `baseRef`, `acceptance`, `toolBudget`, `usageBudget`, `machine`, `skill`, `agentScope`, `artifacts`, `maxOutput`, `share`, `agentContract`, `fast`, `control`, `outputSchema`, `outputMode`, `lane`. Each works as the [launch option](#launch-options) or `subagent` field of the same name. `model` and `async: false` are refused, and `context` only when it differs from the run's own: a resume keeps the child's model and conversation and always runs in the background. |
 
 - Paused, completed and failed children can be resumed; stopped runs cannot. It does not interrupt a live run: use `subagent_steer`.
 - The run's child must have a saved session file. Nested runs can be resumed by nested id when their route or saved session is known.
-- A resume keeps its agent, model and tool contract unless `options` changes them, and keeps the agent's `timeoutMs`.
+- A resume keeps its agent, model and tool contract, and keeps the agent's `timeoutMs`. Other settings the run was launched with, such as its skills, artifacts and sharing, carry over unless `options` sets them.
 - A completed external-job run continues its provider conversation when the provider supports follow-ups; a running one is refused until it finishes.
 - A Pi child placed in a pane on this machine (`machine: "local"`) resumes in the background with its transcript. A pane it left open is closed first, so two Pis never write one session file. A child placed on another machine cannot be resumed.
 - Only one resume of a session runs at a time; a second attempt fails and names the run that holds it.

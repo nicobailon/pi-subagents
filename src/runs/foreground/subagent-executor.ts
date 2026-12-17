@@ -2090,6 +2090,15 @@ async function resumeAsyncRun(input: {
 			details: { mode: "management", results: [] },
 		};
 	}
+	if (input.params.async === false) {
+		return {
+			content: [{ type: "text", text: `subagent_resume always continues a run in the background and does not accept async: false. Omit async; ${toolCall("subagent_wait", { id: FILL_IN })} waits for it when this turn needs the result.` }],
+			isError: true,
+			details: { mode: "management", results: [] },
+		};
+	}
+	const resumeUsageBudget = validateUsageBudgetConfig(input.params.usageBudget);
+	if (resumeUsageBudget.error) return { content: [{ type: "text", text: `Cannot resume: ${resumeUsageBudget.error}` }], isError: true, details: { mode: "management", results: [] } };
 	const acceptancePolicyErrors = validateExecutionAcceptancePolicy(input.params);
 	if (acceptancePolicyErrors.length > 0) {
 		return { content: [{ type: "text", text: `Cannot resume: ${acceptancePolicyErrors.join(" ")}` }], isError: true, details: { mode: "management", results: [] } };
@@ -2144,6 +2153,10 @@ async function resumeAsyncRun(input: {
 	const sessionName = resolveIntercomSessionTarget(input.deps.childRuntime?.intercomSessionName ?? input.deps.pi.getSessionName(), input.ctx.sessionManager.getSessionId());
 	const recoveryDescriptor = "recoveryDescriptor" in target ? target.recoveryDescriptor : undefined;
 	const recoveryContext = recoveryDescriptor?.context ?? (input.params.context === "profile" ? undefined : input.params.context);
+	// The child continues its own conversation, so how that conversation started cannot change on resume.
+	if (recoveryDescriptor?.context !== undefined && input.params.context !== undefined && input.params.context !== "profile" && input.params.context !== recoveryDescriptor.context) {
+		return { content: [{ type: "text", text: `Cannot resume with context '${input.params.context}': run '${target.runId}' continues its own conversation, which started with context '${recoveryDescriptor.context}'. Omit context.` }], isError: true, details: { mode: "management", results: [] } };
+	}
 	const intercomBridge = resolveIntercomBridge({
 		config: input.deps.config.intercomBridge,
 		override: input.params.intercomBridge ?? recoveryDescriptor?.intercomBridge,
@@ -2431,7 +2444,10 @@ async function resumeAsyncRun(input: {
 		return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true, details: { mode: "single", results: [] } };
 	}
 	const agentContract = input.params.agentContract ?? foregroundContract?.agentContract ?? recoveryDescriptor?.agentContract;
-	const artifactConfig: ArtifactConfig = recoveryDescriptor?.artifactConfig ?? omitUndefinedProperties({ ...DEFAULT_ARTIFACT_CONFIG, enabled: input.params.artifacts !== false, dir: input.deps.config.artifactDir ?? DEFAULT_ARTIFACT_CONFIG.dir });
+	const savedArtifactConfig = recoveryDescriptor?.artifactConfig;
+	const artifactConfig: ArtifactConfig = savedArtifactConfig && input.params.artifacts === undefined
+		? savedArtifactConfig
+		: omitUndefinedProperties({ ...(savedArtifactConfig ?? { ...DEFAULT_ARTIFACT_CONFIG, dir: input.deps.config.artifactDir ?? DEFAULT_ARTIFACT_CONFIG.dir }), enabled: input.params.artifacts !== false });
 	const artifactsDir = recoveryDescriptor?.artifactsDir ?? getArtifactsDir(parentSessionFile, effectiveCwd, artifactConfig.dir);
 	const availableModels = input.ctx.modelRegistry.getAvailable().map(toModelInfo);
 	const parentModel = input.parentModel;
@@ -2474,6 +2490,7 @@ async function resumeAsyncRun(input: {
 		? (target.source === "foreground" ? target.savedOutputPath : undefined) ?? resolveSingleOutputPath(inheritedOutput, input.requestCwd, effectiveCwd, revivalOutputBaseDir)
 		: undefined;
 	const currentSessionId = input.deps.state.currentSessionId;
+	const resumeSkills = normalizeSkillInput(input.params.skill);
 	const launchRevival = () => executeAsyncSingle(runId, compactOptional<Parameters<typeof executeAsyncSingle>[1]>({
 		agent: target.agent,
 		// A resume may name a machine; a pane on this machine restores the child's transcript (serializeHerdrPiLaunch).
@@ -2509,7 +2526,7 @@ async function resumeAsyncRun(input: {
 		maxOutput: input.params.maxOutput ?? recoveryDescriptor?.maxOutput,
 		artifactsDir,
 		artifactConfig,
-		shareEnabled: recoveryDescriptor?.share ?? input.params.share === true,
+		shareEnabled: input.params.share ?? recoveryDescriptor?.share ?? false,
 		sessionRoot: input.deps.getSubagentSessionRoot(parentSessionFile ?? revivalSessionFile),
 		...(recoveryDescriptor?.sessionDir ? { sessionDir: recoveryDescriptor.sessionDir } : {}),
 		sessionFile: revivalSessionFile,
@@ -2550,11 +2567,12 @@ async function resumeAsyncRun(input: {
 		outputClaimPath: input.params.workflowOutputClaimPath,
 		...(agentContract ? { agentContract } : {}),
 		...(outputSchema ? { structuredOutputSchema: outputSchema } : {}),
-		...(recoveryDescriptor?.skills ? { skills: [...recoveryDescriptor.skills] } : {}),
+		...(resumeSkills !== undefined ? { skills: resumeSkills === false ? [] : resumeSkills } : recoveryDescriptor?.skills ? { skills: [...recoveryDescriptor.skills] } : {}),
 		...(acceptance !== undefined ? { acceptance } : {}),
 		...(resumeTimeout.timeoutMs !== undefined ? { timeoutMs: resumeTimeout.timeoutMs } : {}),
 		...(input.absoluteDeadlineAt !== undefined ? { absoluteDeadlineAt: input.absoluteDeadlineAt } : {}),
 		...(input.params.toolBudget !== undefined ? { toolBudget: input.params.toolBudget } : {}),
+		...(resumeUsageBudget.budget ? { usageBudget: resumeUsageBudget.budget } : {}),
 		nestedRoute,
 		revivedNestedScopes,
 		// Recovery descriptors, remembered foreground runs, and current workflow roots
