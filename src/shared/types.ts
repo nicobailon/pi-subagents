@@ -896,6 +896,7 @@ export interface SteeringRecoveryDescriptor {
 	absoluteDeadlineAt?: number;
 	initialToolBudget?: ResolvedToolBudget;
 	maxSubagentDepth: number;
+	usageBudget?: UsageBudgetConfig;
 	maxOutput?: MaxOutputConfig;
 	capabilityCeiling?: ResolvedSubagentCapabilityCeiling;
 	launchResolvedExtensions?: LaunchResolvedChildExtensions;

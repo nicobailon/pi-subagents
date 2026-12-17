@@ -651,6 +651,59 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 		}
 	});
 
+	it("an external-job follow-up applies the artifacts setting a resume asks for and refuses options its provider can't take, including a usage budget", async () => {
+		const sourceRunId = `resume-external-job-options-${Date.now()}`;
+		const sourceAsyncDir = path.join(ASYNC_DIR, sourceRunId);
+		const message = "Follow up with a budget";
+		const runId = externalJobFollowUpRunId(externalJobFollowUpRequestDigest({ provider: "surf-oracle", parentProviderJobId: "job-parent", promptDigest: externalJobPromptDigest(message), options: { tier: "pro" } }));
+		let followUps = 0;
+		registerExternalJobProvider({
+			name: "surf-oracle",
+			start: () => { throw new Error("start must not be called"); },
+			followUp: () => { followUps += 1; return { providerJobId: "job-child", state: "completed" }; },
+			status: (providerJobId) => ({ providerJobId, state: "completed" }),
+			reattach: (providerJobId) => ({ providerJobId, state: "completed" }),
+			result: (providerJobId) => ({ providerJobId, state: "completed", output: "follow-up answer" }),
+		});
+		try {
+			fs.mkdirSync(sourceAsyncDir, { recursive: true });
+			fs.writeFileSync(path.join(sourceAsyncDir, "status.json"), JSON.stringify({
+				runId: sourceRunId, sessionId: "session-123", mode: "single", state: "complete", startedAt: 100, lastUpdate: 200, cwd: tempDir,
+				steps: [{
+					agent: "gpt-pro", status: "complete",
+					runner: { type: "external-job", provider: "surf-oracle", options: { tier: "pro" }, capabilities: { stop: false, steer: false, resume: false, structuredOutput: false, toolEvents: false } },
+					externalJob: { provider: "surf-oracle", providerJobId: "job-parent", promptDigest: externalJobPromptDigest("original prompt"), options: { tier: "pro" }, state: "completed" },
+				}],
+			}), "utf-8");
+			const { executor } = makeExecutor({ agents: [makeAgent("gpt-pro", { runner: { type: "external-job", provider: "surf-oracle", options: { tier: "pro" } } })] });
+			const resume = (key: string, options: Record<string, unknown>) => executor.execute(key, { action: "resume", id: sourceRunId, message, ...options }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+
+			const refused = await resume("resume-external-job-skill", { skill: ["git"], share: true, usageBudget: { tokens: { hard: 1000 } } });
+			assert.equal(refused.isError, true);
+			assert.equal(refused.content[0]?.text, "An external-job follow-up does not take options.usageBudget, options.skill, options.share: its provider runs it, not a Pi child, and reports no usage to limit. Omit them.");
+			assert.equal(fs.existsSync(path.join(ASYNC_DIR, runId)), false, "nothing launched");
+
+			const started = await resume("resume-external-job-artifacts", { artifacts: false });
+			assert.equal(started.isError, undefined, started.content[0]?.text);
+			assert.equal(started.details?.asyncId, runId);
+			const resultPath = path.join(RESULTS_DIR, `${runId}.json`);
+			const deadline = Date.now() + 10_000;
+			while (!fs.existsSync(resultPath)) {
+				if (Date.now() >= deadline) assert.fail("Timed out waiting for the external-job follow-up result");
+				serviceExternalJobBridgeRequests(path.join(ASYNC_DIR, runId));
+				await new Promise((resolve) => setTimeout(resolve, 25));
+			}
+			assert.equal(followUps, 1);
+			const payload = JSON.parse(fs.readFileSync(resultPath, "utf-8")) as { results?: Array<{ artifactPaths?: unknown }> };
+			assert.ok(payload.results?.length, "the follow-up reported its result");
+			assert.equal(payload.results[0]?.artifactPaths, undefined, "artifacts: false writes no artifacts");
+		} finally {
+			fs.rmSync(sourceAsyncDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+			fs.rmSync(path.join(ASYNC_DIR, runId), { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+			fs.rmSync(path.join(RESULTS_DIR, `${runId}.json`), { force: true });
+		}
+	});
+
 	it("resume action starts an indexed external-job follow-up from multi-child async runs", async () => {
 		const sourceRunId = `resume-external-job-multi-${Date.now()}`;
 		const sourceAsyncDir = path.join(ASYNC_DIR, sourceRunId);

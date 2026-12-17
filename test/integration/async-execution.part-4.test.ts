@@ -22,7 +22,7 @@ import {
 	childWatchdogStatus, available, isAsyncAvailable, executeAsyncSingle,
 	executeAsyncChain, ASYNC_DIR, RESULTS_DIR, TEMP_ROOT_DIR, escapeRegExp,
 	createRepo, waitForAsyncResultFile, waitForAsyncState, tempDir, mockPi,
-	readAsyncPayload, waitForMockPiCall, waitForMockPiRuntime, makeAsyncExecutor, createSubagentExecutor,
+	readAsyncPayload, waitForMockPiCall, waitForMockPiRuntime, makeAsyncExecutor, createSubagentExecutor, writePackageSkill,
 } from "../support/async-execution-fixture.ts";
 
 describe("async execution utilities", { skip: !available ? "pi packages not available" : undefined }, () => {
@@ -2392,6 +2392,69 @@ setInterval(() => {}, 1000);
 			assert.equal((await readAsyncPayload(id)).success, true);
 			assert.equal((await waitForMockPiRuntime(mockPi, index + 1)).fast, expected, `resume ${index} with fast=${fast}`);
 		}
+	});
+
+	it("resumes a background child with the skill, usage budget, artifacts and share settings the resume asks for", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		writePackageSkill(tempDir, "resume-skill");
+		const executor = makeAsyncExecutor([makeAgent("plain")]);
+		const ctx = forkCtx("resume-options");
+		mockPi.onCall({ output: "first run" });
+		const sourceId = await launchAndFinish(executor, ctx, "plain");
+		// Written in, not launched, so no test run uploads a session.
+		const sourceDescriptor = recoveryDescriptorPath(ASYNC_DIR, sourceId);
+		fs.writeFileSync(sourceDescriptor, JSON.stringify({ ...readJson(sourceDescriptor), share: true }));
+		mockPi.onCall({ output: "resumed run" });
+		const resumed = await executor.execute("resume-options", {
+			action: "resume", id: sourceId, message: "Continue", acceptance: false,
+			skill: ["resume-skill"], usageBudget: { tokens: { hard: 1_000_000 } }, artifacts: false, share: false,
+		}, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }>; details: { asyncId?: string; usageBudget?: { exhausted?: boolean } } };
+		assert.equal(resumed.isError, undefined, resumed.content[0]?.text);
+		assert.equal(resumed.details.usageBudget?.exhausted, false);
+		const id = resumed.details.asyncId!;
+		assert.equal((await readAsyncPayload(id)).success, true);
+		assert.deepEqual((readJson(path.join(ASYNC_DIR, id, "status.json")) as AsyncStatusPayload).steps?.[0]?.skills, ["resume-skill"]);
+		const revived = readJson(recoveryDescriptorPath(ASYNC_DIR, id)) as { share?: boolean; artifactConfig?: { enabled?: boolean } };
+		assert.equal(revived.share, false);
+		assert.equal(revived.artifactConfig?.enabled, false);
+
+		// A later resume that names no budget keeps the one the previous resume set, as the tool budget does.
+		mockPi.onCall({ output: "resumed again" });
+		const again = await executor.execute("resume-options-again", { action: "resume", id, message: "Continue", acceptance: false }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }>; details: { asyncId?: string; usageBudget?: { tokens?: { hard?: number } } } };
+		assert.equal(again.isError, undefined, again.content[0]?.text);
+		assert.equal(again.details.usageBudget?.tokens?.hard, 1_000_000);
+		assert.equal((await readAsyncPayload(again.details.asyncId!)).success, true);
+	});
+
+	it("refuses a resume with async false, a context other than the run's own, or an invalid usage budget, before anything launches", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const executor = makeAsyncExecutor([makeAgent("plain")]);
+		const ctx = forkCtx("resume-refusals");
+		mockPi.onCall({ output: "first run" });
+		const sourceId = await launchAndFinish(executor, ctx, "plain");
+		const refusals: Array<[Record<string, unknown>, RegExp]> = [
+			[{ async: false }, /always continues a run in the background and does not accept async: false/],
+			[{ context: "fresh" }, /continues its own conversation, which started with context 'fork'/],
+			// "profile" is the agent's default context, "fresh" for an agent that names none.
+			[{ context: "profile" }, /Cannot resume with context 'profile': .* started with context 'fork'/],
+			[{ usageBudget: { tokens: { soft: 5 } } }, /^Cannot resume: usageBudget/],
+		];
+		for (const [index, [options, expected]] of refusals.entries()) {
+			const result = await executor.execute(`resume-refusal-${index}`, { action: "resume", id: sourceId, message: "Continue", acceptance: false, ...options }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }> };
+			assert.equal(result.isError, true, JSON.stringify(options));
+			assert.match(result.content[0]?.text ?? "", expected);
+		}
+		assert.equal(mockPi.callCount(), 1);
+	});
+
+	it("refuses a resume with a context other than the one a run launched with async false started with", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const executor = makeAsyncExecutor([makeAgent("plain")]);
+		const ctx = forkCtx("foreground-context");
+		mockPi.onCall({ output: "first run" });
+		const first = await executor.execute("foreground-context-launch", { agent: "plain", task: "Do work", async: false, context: "fork", acceptance: false }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }>; details: { runId?: string } };
+		assert.equal(first.isError, undefined, first.content[0]?.text);
+		const refused = await executor.execute("foreground-context-resume", { action: "resume", id: first.details.runId!, message: "Continue", acceptance: false, context: "fresh" }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }> };
+		assert.equal(refused.isError, true);
+		assert.match(refused.content[0]?.text ?? "", /continues its own conversation, which started with context 'fork'/);
+		assert.equal(mockPi.callCount(), 1);
 	});
 
 	it("revives a launcher workflow child through its workflow run under the agent's launcher", { timeout: 30_000, skip: !isAsyncAvailable() || process.platform === "win32" ? "requires jiti and a POSIX wrapper" : undefined }, async () => {

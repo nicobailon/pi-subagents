@@ -5,6 +5,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import type { DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { closestMatch } from "../shared/edit-distance.ts";
+import { RESUME_OPTION_KEYS } from "../shared/resume-options.ts";
 import { SUBAGENT_TOOL_NAMES } from "../shared/subagent-tool-names.ts";
 import type { Details } from "../shared/types.ts";
 import { defined, scriptPath, type Front } from "./typed-tools.ts";
@@ -44,8 +45,6 @@ const TASKS_OPTION_KEYS = ["globalConcurrencyLimit", "reuseFrom"];
 // A workflow's own deadline, its report file and the defaults its children start with.
 const WORKFLOW_DEFAULT_KEYS = ["timeoutMs", "model", "output", "context", "label"];
 const WORKFLOW_OPTION_KEYS = ["reuseFrom", "globalConcurrencyLimit", "maxSubagentSpawnsPerRun", "preflight", ...WORKFLOW_DEFAULT_KEYS, ...LAUNCH_OPTION_KEYS];
-// Every field the executor reads when it continues a run.
-const RESUME_OPTION_KEYS = ["model", "timeoutMs", "output", "async", "worktree", "baseRef", "acceptance", "toolBudget", "usageBudget", "machine", "context", "skill", "agentScope", "artifacts", "maxOutput", "share", "agentContract", "fast", "control", "outputSchema", "outputMode", "lane"];
 
 function checkOptions(tool: string, options: unknown, valid: readonly string[]): Record<string, unknown> | undefined {
 	if (options === undefined) return undefined;

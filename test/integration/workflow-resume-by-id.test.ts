@@ -102,6 +102,22 @@ describe("resuming a stopped workflow by id", { skip: !available || !createSubag
 		assert.deepEqual(fs.readdirSync(path.join(DIRS.async, sourceId)).filter((name) => name.startsWith("resumed-by.")), [], "no claim was taken");
 	});
 
+	it("refuses options on a stopped workflow's relaunch, which restarts from its saved launch, before taking a claim", { timeout: 60_000 }, async () => {
+		const nonce = `resume-options-${Date.now()}`;
+		const sessionId = `session-${nonce}`;
+		const { call, launch, replaceWhen } = setup();
+		mockPi.onCall({ matchArgIncludes: `Only stage ${nonce}`, hangUntilAbort: true });
+		const sourceId = await launch({ workflowScript: `return await runs.run("only", { agent: "echo", task: "Only stage ${nonce}" });` }, sessionId);
+		assert.equal((await replaceWhen(sourceId, stageStarted("only"))).workflow?.stopCause, "runtime-replaced");
+		const callsBefore = mockPi.callCount();
+		const budget = await call({ action: "resume", id: sourceId, usageBudget: { tokens: { hard: 1000 } }, skill: ["git"] }, sessionId);
+		assert.equal(text(budget), "Relaunching a stopped workflow does not take options.usageBudget, options.skill: it restarts from the launch the workflow saved. Omit them.");
+		const foreground = await call({ action: "resume", id: sourceId, async: false }, sessionId);
+		assert.match(text(foreground), /does not accept async: false/);
+		assert.deepEqual(fs.readdirSync(path.join(DIRS.async, sourceId)).filter((name) => name.startsWith("resumed-by.")), [], "no claim was taken");
+		assert.equal(mockPi.callCount(), callsBefore);
+	});
+
 	it("refuses a resume from another session and allows it from a session that replaced the owner", { timeout: 60_000 }, async () => {
 		const nonce = `resume-owner-${Date.now()}`;
 		const ownerSession = `session-${nonce}-owner`;
