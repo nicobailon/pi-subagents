@@ -88,8 +88,9 @@ test("detached launch honors the package-root environment override when host det
 test("detached launch ignores a whitespace-only package-root override", async (t) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "blank-package-root-"));
 	const previousArgv = process.argv[1];
-	// No real host entry: this fixture withholds both host-relative and installed discovery.
-	process.argv[1] = path.join(root, "missing-host.mjs");
+	// A host entry outside any Pi package: this fixture withholds both host-relative and installed discovery.
+	process.argv[1] = path.join(root, "host.mjs");
+	fs.writeFileSync(process.argv[1], "");
 	const previous = process.env[PI_CODING_AGENT_PACKAGE_ROOT_ENV];
 	process.env[PI_CODING_AGENT_PACKAGE_ROOT_ENV] = "   ";
 	const manifests = [resolvePiPackageRoot(), resolveInstalledPiPackageRoot()]
@@ -124,7 +125,8 @@ test("detached launch ignores a whitespace-only package-root override", async (t
 test("npm detached launch fails closed when the detected package root is absent", async (t) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "missing-npm-root-"));
 	const previousArgv = process.argv[1];
-	process.argv[1] = path.join(root, "missing-host.mjs");
+	process.argv[1] = path.join(root, "host.mjs");
+	fs.writeFileSync(process.argv[1], "");
 	const previous = process.env[PI_CODING_AGENT_PACKAGE_ROOT_ENV];
 	// An ambient override would satisfy host detection and defeat the fixture.
 	delete process.env[PI_CODING_AGENT_PACKAGE_ROOT_ENV];

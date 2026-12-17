@@ -735,6 +735,11 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 			: "Background runner requires enabled native TypeScript with synchronous module hooks, or installed upstream jiti for TypeScript execution." };
 	}
 	if (!binaryHost && !piPackageRoot) {
+		// Loaded after an upgrade deleted the install Pi started from: no root resolves, and only a restart finds the new one.
+		const started = process.argv[1];
+		if (started && !fs.existsSync(started)) {
+			return { error: `Background children require the host npm package (${PI_CODING_AGENT_PACKAGE}), but ${started}, which Pi started from, no longer exists (was Pi upgraded or removed while it was running?); restart Pi.` };
+		}
 		return { error: `Background children require a supported standalone Pi host or the installed npm package (${PI_CODING_AGENT_PACKAGE}); neither is available.` };
 	}
 	// The root is resolved once at load, so an upgrade that removes it mid-session must not read as missing peers.
