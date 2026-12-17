@@ -132,13 +132,21 @@ function claimantLiveness(filePath: string, claim: WorkflowResumeClaim, liveness
 	return liveness ? liveness(claim) : checkRecordedPidLiveness(claim);
 }
 
+function inspectClaim(asyncDir: string, top: Extract<TopClaim, { kind: "claim" }>, liveness?: ClaimLiveness): WorkflowResumeClaimState {
+	const { newRunId, pid } = top.claim;
+	if (resumedRunStarted(asyncDir, newRunId)) return { kind: "resumed", newRunId };
+	if (claimantLiveness(top.filePath, top.claim, liveness) !== "dead") return { kind: "busy", pid, newRunId };
+	// The claimant may have written the first status and exited since the first check.
+	// Only a dead claimant with no started run leaves the source available again.
+	return resumedRunStarted(asyncDir, newRunId) ? { kind: "resumed", newRunId } : { kind: "none" };
+}
+
 /** Read-only view for reuse readers and auto-resume: a dead, corrupt, or missing claim blocks nothing. */
 export function workflowResumeClaimState(asyncDir: string, options: { liveness?: ClaimLiveness } = {}): WorkflowResumeClaimState {
 	const top = readTopClaim(asyncDir);
 	if (top.kind === "unreadable") return { kind: "unreadable" };
 	if (top.kind !== "claim") return { kind: "none" };
-	if (resumedRunStarted(asyncDir, top.claim.newRunId)) return { kind: "resumed", newRunId: top.claim.newRunId };
-	return claimantLiveness(top.filePath, top.claim, options.liveness) === "dead" ? { kind: "none" } : { kind: "busy", pid: top.claim.pid, newRunId: top.claim.newRunId };
+	return inspectClaim(asyncDir, top, options.liveness);
 }
 
 /** Creates the claim file only if none exists, with its whole body in place at once. */
@@ -178,8 +186,9 @@ export function claimWorkflowResume(asyncDir: string, input: { newRunId: string;
 				heldClaims.add(top.filePath);
 				return { kind: "owner" };
 			}
-			if (resumedRunStarted(asyncDir, top.claim.newRunId)) return { kind: "resumed", newRunId: top.claim.newRunId };
-			if (claimantLiveness(top.filePath, top.claim, input.liveness) !== "dead") return { kind: "busy", pid: top.claim.pid };
+			const state = inspectClaim(asyncDir, top, input.liveness);
+			if (state.kind === "busy") return { kind: "busy", pid: state.pid };
+			if (state.kind !== "none") return state;
 		}
 		const filePath = claimFilePath(asyncDir, top.generation + 1);
 		if (createClaimFile(filePath, claim)) {
