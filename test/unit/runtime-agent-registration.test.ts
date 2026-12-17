@@ -234,6 +234,41 @@ describe("runtime agent registration", () => {
 		assert.match(text, /- runtime-helper \(runtime, aliases: helper\): Runtime helper/);
 	});
 
+	it("gets an event-registered runtime agent for its owner only, until it is disposed", () => {
+		const events = makeEventBus();
+		const ownerPi = makePiWithEvents(events);
+		const otherPi = makePiWithEvents(events);
+		const unsubscribe = registerRuntimeAgentEventListener(ownerPi);
+		const request: RuntimeAgentRegistrationRequest = {
+			version: 1,
+			name: "runtime-lookup-example",
+			definition: { description: "Standalone example", systemPrompt: "Read only.", tools: ["read"] },
+		};
+		events.emit(RUNTIME_AGENT_REGISTER_EVENT, request);
+		assert.equal(request.result?.ok, true);
+		const get = (owner: ExtensionAPI) => {
+			const response = handleManagementAction("get", { agent: "runtime-lookup-example" }, { cwd: tempProject, modelRegistry: { getAvailable: () => [] }, runtimeAgentOwner: owner });
+			return { isError: response.isError, text: response.content.map((part) => part.type === "text" ? part.text ?? "" : "").join("\n") };
+		};
+		try {
+			const owned = get(ownerPi);
+			assert.equal(owned.isError, false, owned.text);
+			assert.match(owned.text, /Agent: runtime-lookup-example \(runtime\)/);
+			assert.match(owned.text, /Tools: read/);
+
+			const other = get(otherPi);
+			assert.equal(other.isError, true);
+			assert.doesNotMatch(other.text.replace(/^Agent 'runtime-lookup-example' not found\./, ""), /runtime-lookup-example/);
+		} finally {
+			if (request.result?.ok) request.result.registration.dispose();
+		}
+		const disposed = get(ownerPi);
+		assert.equal(disposed.isError, true);
+		assert.match(disposed.text, /^Agent 'runtime-lookup-example' not found\./);
+		unsubscribe();
+		clearRuntimeAgentsForPi(ownerPi);
+	});
+
 	it("reports runtime agent model mappings by name and alias", () => {
 		const registration = registerAgent({
 			pi,

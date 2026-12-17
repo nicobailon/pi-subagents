@@ -105,6 +105,8 @@ export interface SubagentRpcFleetEntry {
 	startedAt: number;
 	tokens: TokenUsage;
 	goal?: string;
+	/** Display text for what the child is doing now: its latest progress report and the tool it is running, joined by ` · `. */
+	activity?: string;
 }
 
 export interface SubagentRpcFleetStatus {
@@ -121,6 +123,7 @@ const MAX_FLEET_CANDIDATES = 256;
 const MAX_AGENT_LENGTH = 96;
 const MAX_GOAL_LENGTH = 512;
 const MAX_METADATA_LENGTH = 128;
+const MAX_PROGRESS_LENGTH = 128;
 
 function displayText(value: unknown, maxLength: number): string | undefined {
 	if (typeof value !== "string") return undefined;
@@ -175,6 +178,8 @@ interface FleetCandidate {
 	startedAt: unknown;
 	tokens?: unknown;
 	goal?: unknown;
+	progress?: unknown;
+	tool?: unknown;
 }
 
 type StatusRpcParams = Pick<SubagentParamsLike, "id" | "runId" | "dir" | "index" | "view" | "lines">;
@@ -212,6 +217,8 @@ function buildFleetStatus(
 				effort: child.thinking,
 				startedAt: child.startedAt,
 				tokens: { input: child.inputTokens ?? 0, output: child.outputTokens ?? 0, total: child.tokens ?? 0, ...(child.window !== undefined ? { window: child.window } : {}), ...(child.windowPeak !== undefined ? { windowPeak: child.windowPeak } : {}) },
+				progress: child.progressText,
+				tool: child.currentTool,
 			});
 		} else {
 			addCandidate({
@@ -221,6 +228,8 @@ function buildFleetStatus(
 				effort: control.thinking,
 				startedAt: control.startedAt,
 				tokens: { input: control.inputTokens ?? 0, output: control.outputTokens ?? 0, total: control.tokens ?? 0, ...(control.window !== undefined ? { window: control.window } : {}), ...(control.windowPeak !== undefined ? { windowPeak: control.windowPeak } : {}) },
+				progress: control.progressText,
+				tool: control.currentTool,
 			});
 		}
 	}
@@ -264,6 +273,8 @@ function buildFleetStatus(
 				effort: step.thinking,
 				startedAt: step.startedAt ?? startedAt,
 				tokens: step.tokens ?? (steps.length === 1 ? job.totalTokens : undefined),
+				progress: step.progressText,
+				tool: step.currentTool,
 			});
 		}
 	}
@@ -289,6 +300,7 @@ function buildFleetStatus(
 		const model = displayText(candidate.model, MAX_METADATA_LENGTH);
 		const effort = displayText(candidate.effort, MAX_METADATA_LENGTH);
 		const goal = displayText(candidate.goal, MAX_GOAL_LENGTH);
+		const activity = [displayText(candidate.progress, MAX_PROGRESS_LENGTH), displayText(candidate.tool, MAX_AGENT_LENGTH)].filter(Boolean).join(" · ");
 		entries.push({
 			key,
 			agent,
@@ -298,6 +310,7 @@ function buildFleetStatus(
 			startedAt,
 			tokens: publicTokens(candidate.tokens),
 			...(goal ? { goal } : {}),
+			...(activity ? { activity } : {}),
 		});
 	}
 	for (const internalKey of keyState.keys.keys()) {

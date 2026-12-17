@@ -1319,7 +1319,7 @@ describe("async resume lookup", () => {
 				startedAt: 100,
 				lastUpdate: 200,
 				steps: [
-					{ agent: "worker", status: "complete", sessionFile, model: "openai-codex/gpt-6-sol", launchModel: "llama-swap/qwen3.5:9b", thinking: "high" },
+					{ agent: "worker", status: "complete", sessionFile, model: "openai-codex/gpt-6-sol", launchModel: "llama-swap/qwen3.5:9b", thinking: "high", launchThinking: null },
 					{ agent: "worker", status: "running" },
 				],
 			});
@@ -1327,6 +1327,7 @@ describe("async resume lookup", () => {
 			const target = resolveAsyncResumeTarget({ id: "run-routed", index: 0 }, { asyncDirRoot: asyncRoot, resultsDir });
 			assert.equal(target.kind, "revive");
 			assert.equal(target.model, "llama-swap/qwen3.5:9b");
+			assert.equal(target.thinking, undefined);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}

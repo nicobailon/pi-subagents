@@ -102,7 +102,8 @@ export function createMockPi(): MockPi {
 			if (installed) process.env.MOCK_PI_QUEUE_DIR = queueDir;
 		},
 		callCount() {
-			return listQueueFiles(queueDir, CALL_PREFIX).length;
+			// A call record is written to `<name>.json.tmp` and then renamed, so only finished `.json` records count.
+			return listQueueFiles(queueDir, CALL_PREFIX).filter((name) => name.endsWith(".json")).length;
 		},
 	};
 }

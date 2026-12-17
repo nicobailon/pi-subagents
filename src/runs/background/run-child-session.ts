@@ -31,6 +31,7 @@ import { reconcileAttemptUsage } from "../shared/usage-reconciliation.ts";
 import { isOrdinaryToolForMidToolExit } from "../shared/process-signal.ts";
 import { STRUCTURED_OUTPUT_FOLLOW_UP } from "../shared/structured-output.ts";
 import { formatSteerMessage } from "../shared/subagent-prompt-runtime.ts";
+import { unavailableToolStreak } from "../shared/unavailable-tool.ts";
 import type { SteerDeliveryStatus, SteerRequest } from "./control-channel.ts";
 import { takeMatchingAcceptedSteer, unconsumedSteerReason } from "./steering.ts";
 
@@ -180,6 +181,8 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 		let model: string | undefined;
 		let error: string | undefined;
 		let assistantError: string | undefined;
+		const unavailableToolStop = unavailableToolStreak();
+		let unavailableToolAborted = false;
 		let interrupted = false;
 		let timedOut = false;
 		const partialOutput = createPartialOutputTracker();
@@ -514,11 +517,11 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 				if (event.message.role === "user" && text) {
 					const matched = takeMatchingAcceptedSteer(acceptedSteers, text);
 					// Pi drains a queued steer into the transcript after an abort, then stops without a turn that could act on it (#3408).
-					if (matched && (timedOut || stopped)) {
+					if (matched && (timedOut || stopped || unavailableToolAborted)) {
 						input.onSteerOutcome?.(matched.request, {
 							state: "failed",
 							failureKind: "unconsumed",
-							message: `child ${timedOut ? "timed out" : "was stopped"} before acting on ${matched.request.mode === "follow_up" ? "follow-up" : "steering"}`,
+							message: `child ${timedOut ? "timed out" : unavailableToolAborted ? "stopped after repeated unavailable tool calls" : "was stopped"} before acting on ${matched.request.mode === "follow_up" ? "follow-up" : "steering"}`,
 						});
 					} else if (matched) {
 						input.onSteerOutcome?.(matched.request, {
@@ -532,6 +535,13 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 				if (input.childWatchdog) {
 					const next = applyChildWatchdogMessage(childWatchdogState, event.message);
 					if (next) childWatchdogState = next;
+				}
+				const unavailableToolError = unavailableToolStop(event.message);
+				if (unavailableToolError) {
+					error = unavailableToolError;
+					unavailableToolAborted = true;
+					abortChild();
+					return;
 				}
 				if (event.message.role !== "assistant") return;
 				const hasToolCall = assistantStartsToolCall(event.message);
