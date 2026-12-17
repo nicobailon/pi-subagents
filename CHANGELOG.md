@@ -58,6 +58,7 @@
 
 ### Fixed
 
+- On Windows, a background runner could exit before its child finished if a lock blocked a write to `status.json`. The runner now retries the write instead of exiting. Thanks to [@kalaso](https://github.com/kalaso) for #3497.
 - Background runs failed to start on pi-rust when the `@earendil-works/pi-coding-agent` npm package was not installed, because pi-subagents only recognized compiled Bun builds of Pi as standalone hosts. pi-rust is now recognized as a standalone binary host, and background children start with its `pi` binary. Reported by [@yannelli](https://github.com/yannelli) (#3487); thanks to [@Shallow-dusty](https://github.com/Shallow-dusty) for the fix (#3501).
 - A workflow child with its own async run lost its run id in the status snapshot (`asyncSnapshot` on RPC `status` replies and the `subagent-async` widget) once its workflow was running: it was listed under the workflow as a step node keyed by its lane, so a host tracking runs by id last saw the child running and never saw it finish. That step node now carries the child's run id as `runId`. Thanks to [@kalaso](https://github.com/kalaso) for #3499.
 - Switching sessions or reloading Pi while the upgrade notice was starting could print `Failed to show the pi-subagents upgrade notice` with a stale context error. The old session now skips the notice quietly. Thanks to [@qsgy-edge](https://github.com/qsgy-edge) (#3490).
