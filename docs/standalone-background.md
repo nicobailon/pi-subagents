@@ -6,6 +6,10 @@ Pi's extension loader supplies its embedded SDK to `binary-bootstrap.ts`, which 
 
 Implementation and lifecycle fixtures derive from [@xz-dev](https://github.com/xz-dev)'s [PR #2049](https://github.com/nicobailon/pi-subagents/pull/2049), source commit `910807bfefcf9ee41d73fa25ec86dcd75ab8f4b2` (Xiangzhe, `xiangzhedev@gmail.com`). Integration retains the lifecycle contract and reduces commentary rather than removing its evidence gates.
 
+## pi-rust host recognition
+
+When the host SDK exports a nonblank `PI_RUST_VERSION`, pi-subagents looks for an executable `pi` (`pi.exe` on Windows) in the absolute directory returned by `getPackageDir()`. This works independently of `process.execPath`, which can be Node. Without that executable, normal npm discovery still applies. Recognition is not full lifecycle validation.
+
 ## Experimental Windows host recognition
 
 The resolver recognizes Bun's Windows virtual entrypoint prefixes, `B:/~BUN/` and `B:\~BUN\`, alongside `/$bunfs/`. It launches the real `process.execPath` (or the existing executable override). The `B:` prefix is virtual, not the installation drive; `pi-native.exe` is not a required executable name.

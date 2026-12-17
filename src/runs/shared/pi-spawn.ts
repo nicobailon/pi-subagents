@@ -82,6 +82,8 @@ export interface PiSpawnDeps {
 	execPath?: string;
 	argv1?: string;
 	bunVersion?: string;
+	hostSdk?: { PI_RUST_VERSION?: unknown; getPackageDir?: () => unknown };
+	isExecutable?: (filePath: string) => boolean;
 	existsSync?: (filePath: string) => boolean;
 	realpathSync?: (filePath: string) => string;
 	readFileSync?: (filePath: string, encoding: "utf-8") => string;
@@ -91,13 +93,36 @@ export interface PiSpawnDeps {
 	env?: NodeJS.ProcessEnv;
 }
 
-/** Compiled Pi's entrypoint is virtual; execPath is the real (possibly renamed) image. */
-export function resolveBunPiExecutable(deps: PiSpawnDeps = {}): string | undefined {
+function isExecutableFile(filePath: string): boolean {
+	if (!fs.statSync(filePath).isFile()) return false;
+	if (process.platform !== "win32") fs.accessSync(filePath, fs.constants.X_OK);
+	return true;
+}
+
+/** Only standalone hosts can supply the runner's SDK through Pi's extension loader. */
+export function resolveStandalonePiExecutable(deps: PiSpawnDeps = {}): string | undefined {
 	const bunVersion = deps.bunVersion ?? process.versions.bun;
 	const entry = deps.argv1 ?? process.argv[1];
-	if (!bunVersion || !entry || !/^(?:\/\$bunfs\/|B:[\\/]~BUN[\\/])/.test(entry)) return undefined;
-	const env = deps.env ?? process.env;
-	return env[PI_SUBAGENT_PI_BINARY_ENV]?.trim() || (deps.execPath ?? process.execPath);
+	const override = (deps.env ?? process.env)[PI_SUBAGENT_PI_BINARY_ENV]?.trim();
+	// Compiled Bun's virtual entrypoint identifies the real (possibly renamed) image.
+	if (bunVersion && entry && /^(?:\/\$bunfs\/|B:[\\/]~BUN[\\/])/.test(entry)) {
+		return override || (deps.execPath ?? process.execPath);
+	}
+
+	// pi-rust's Node backend runs the extension under node, not the Pi executable.
+	try {
+		const sdk = deps.hostSdk;
+		if (typeof sdk?.PI_RUST_VERSION !== "string" || !sdk.PI_RUST_VERSION.trim()) return undefined;
+		const dir = sdk.getPackageDir?.();
+		const windows = (deps.platform ?? process.platform) === "win32";
+		const paths = windows ? path.win32 : path.posix;
+		if (typeof dir !== "string" || !paths.isAbsolute(dir)) return undefined;
+		const binary = paths.join(dir, windows ? "pi.exe" : "pi");
+		if ((deps.isExecutable ?? isExecutableFile)(binary)) return override || binary;
+	} catch {
+		// Missing or unusable host metadata/binary: retain normal npm discovery.
+	}
+	return undefined;
 }
 
 interface PiSpawnCommand {
