@@ -428,6 +428,22 @@ describe("nested control routing", () => {
 		}
 	});
 
+	it("refuses resume options for a live nested run, whose message goes to the run as it is, and sends no request", async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-nested-live-resume-options-"));
+		try {
+			const route = createNestedRun("nested-live-options", "running");
+			const executor = createExecutor(stateWithNestedRoute(route), [], true);
+			const refused = await executor.execute("resume", { action: "resume", id: "nested-live-options", message: "continue", timeoutMs: 60_000 }, new AbortController().signal, undefined, ctx(root));
+			assert.equal(refused.isError, true);
+			assert.equal(text(refused), "Resuming a nested run that is still running does not take options.timeoutMs: the message goes to the live run as it is. Omit it.");
+			const foreground = await executor.execute("resume", { action: "resume", id: "nested-live-options", message: "continue", async: false }, new AbortController().signal, undefined, ctx(root));
+			assert.match(text(foreground), /does not accept async: false/);
+			assert.deepEqual(readNestedControlRequests(route), []);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("validates terminal nested resume session files before revive", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-nested-terminal-resume-"));
 		try {
