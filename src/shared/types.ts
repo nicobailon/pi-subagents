@@ -2119,6 +2119,8 @@ export interface AsyncStatus {
 		model?: string;
 		/** Model the child was launched on, recorded when its replies reported a different `model`; revival uses it. */
 		launchModel?: string;
+		/** Original level when a reply changed the displayed thinking. Null means the launch left it unset. */
+		launchThinking?: string | null;
 		/** Provider and model recorded on this child's latest own live assistant reply; never the requested model. */
 		resolvedModel?: { provider: string; model: string };
 		thinking?: string;

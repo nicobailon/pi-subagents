@@ -22,7 +22,7 @@ import {
 	childWatchdogStatus, available, isAsyncAvailable, executeAsyncSingle,
 	executeAsyncChain, ASYNC_DIR, RESULTS_DIR, TEMP_ROOT_DIR, escapeRegExp,
 	createRepo, waitForAsyncResultFile, waitForAsyncState, tempDir, mockPi,
-	readAsyncPayload, waitForMockPiCall, makeAsyncExecutor, createSubagentExecutor,
+	readAsyncPayload, waitForMockPiCall, waitForMockPiRuntime, makeAsyncExecutor, createSubagentExecutor,
 } from "../support/async-execution-fixture.ts";
 
 describe("async execution utilities", { skip: !available ? "pi packages not available" : undefined }, () => {
@@ -2374,6 +2374,24 @@ setInterval(() => {}, 1000);
 		assert.equal((await readAsyncPayload(resumed.details.asyncId!)).success, true);
 		assert.equal(fs.existsSync(argvLog), false);
 		assert.equal((readJson(path.join(ASYNC_DIR, resumed.details.asyncId!, "status.json")) as { launcher?: unknown }).launcher, undefined);
+	});
+
+	it("resumes a background child with the Fast setting the resume asks for, and keeps it on later resumes", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const executor = makeAsyncExecutor([makeAgent("tiered", { fast: true })]);
+		const ctx = forkCtx("fast-resume");
+		mockPi.onCall({ output: "first run" });
+		let id = await launchAndFinish(executor, ctx, "tiered");
+		assert.equal((await waitForMockPiRuntime(mockPi, 0)).fast, true);
+		// The agent file defaults to Fast, so a resume without `fast` after `fast: false` must not fall back to it.
+		const steps: Array<[boolean | undefined, boolean]> = [[false, false], [undefined, false], [true, true], [undefined, true]];
+		for (const [index, [fast, expected]] of steps.entries()) {
+			mockPi.onCall({ output: `resume ${index}` });
+			const resumed = await executor.execute(`fast-resume-${index}`, { action: "resume", id, message: "Continue", acceptance: false, ...(fast !== undefined ? { fast } : {}) }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }>; details: { asyncId?: string } };
+			assert.equal(resumed.isError, undefined, resumed.content[0]?.text);
+			id = resumed.details.asyncId!;
+			assert.equal((await readAsyncPayload(id)).success, true);
+			assert.equal((await waitForMockPiRuntime(mockPi, index + 1)).fast, expected, `resume ${index} with fast=${fast}`);
+		}
 	});
 
 	it("revives a launcher workflow child through its workflow run under the agent's launcher", { timeout: 30_000, skip: !isAsyncAvailable() || process.platform === "win32" ? "requires jiti and a POSIX wrapper" : undefined }, async () => {

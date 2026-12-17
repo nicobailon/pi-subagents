@@ -218,7 +218,7 @@ it("verifies a virtual-model child against its selection and keeps the dispatche
 	const session: ChildSession = {
 		subscribe(next) { listener = next; return () => {}; },
 		async prompt() {
-			listener?.({ type: "message_end", message: { ...fauxAssistantMessage("done"), provider: "openai-codex", model: "gpt-6.1-sol" } });
+			listener?.({ type: "message_end", message: { ...fauxAssistantMessage("done"), provider: "openai-codex", model: "gpt-6.1-sol", thinkingLevel: "high" } });
 		},
 		async steer() {}, async followUp() {}, async abort() {}, async dispose() {},
 		messages: [], sessionId: "virtual-session", modelId: "router/auto", virtualModelId: "router/auto",
@@ -234,6 +234,15 @@ it("verifies a virtual-model child against its selection and keeps the dispatche
 	assert.equal(result.error, undefined);
 	assert.equal(result.exitCode, 0);
 	assert.equal(result.model, "openai-codex/gpt-6.1-sol");
+
+	const foreground = await runSync(process.cwd(), makeAgentConfigs(["worker"]), "worker", "route", {
+		childSessionFactory: { create: async () => session, async dispose() {} },
+		modelOverride: "router/auto",
+	});
+	assert.equal(foreground.exitCode, 0, foreground.error);
+	assert.equal(foreground.progress?.model, result.model);
+	assert.equal(foreground.progress?.thinking, "high");
+	assert.equal(foreground.thinking, undefined, "an automatic level must not become a resume override");
 });
 
 // Unfinished streamed text recovered on timeout or a thrown session error.
