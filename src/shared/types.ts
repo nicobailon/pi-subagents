@@ -2311,6 +2311,8 @@ export interface ForegroundChildControl {
 	updatedAt: number;
 	currentActivityState?: ActivityState;
 	lastActivityAt?: number;
+	/** The child's latest progress report, from its `contact_supervisor` progress updates. */
+	progressText?: string;
 	currentTool?: string;
 	currentToolStartedAt?: number;
 	currentPath?: string;
@@ -2360,6 +2362,7 @@ export interface ForegroundRunControl {
 	description?: string;
 	currentActivityState?: ActivityState;
 	lastActivityAt?: number;
+	progressText?: string;
 	currentTool?: string;
 	currentToolStartedAt?: number;
 	currentPath?: string;
