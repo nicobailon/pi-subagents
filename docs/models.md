@@ -109,6 +109,8 @@ Each launch resolves one model and starts the child once. Provider, authenticati
 
 ## Thinking level defaults
 
+Foreground progress and background step status show the thinking level Pi requested for the child's reply when Pi reports it. A virtual model can therefore show the dispatched model and its level even without a `:level` suffix. Resuming keeps the original launch setting, not the router's choice for that reply.
+
 Set `subagents.defaultThinking` to give builtin, package, user, and project agents without a `thinking` value a shared thinking level, independent of the parent session's default. Project settings win over user settings. Matching `agentOverrides.<name>.thinking` and per-run thinking overrides replace frontmatter; otherwise explicit frontmatter remains in effect. `thinking: false` remains an explicit opt-out:
 
 ```json
