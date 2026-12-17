@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { AgentSession, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { installChildFastMode } from "../../src/runs/shared/child-fast-mode.ts";
+import { installChildFastMode, installChildFastOptOut } from "../../src/runs/shared/child-fast-mode.ts";
 
 const responses = { api: "openai-responses", provider: "fixture", id: "new-model" } as NonNullable<AgentSession["model"]>;
 const completions = { ...responses, api: "openai-completions" } as const;
@@ -42,4 +42,22 @@ it("checks the prepared request model before dispatch even if the original selec
 	await assert.rejects(() => Promise.resolve(session.agent.prepareRequest!({
 		model: responses, context: { messages: [], systemPrompt: "", tools: [] }, thinkingLevel: "off",
 	}, new AbortController().signal)), /openai-completions.*fast: false/);
+});
+
+it("explicit fast: false strips a Fast tier added by an earlier payload hook on Fast-capable adapters only", async () => {
+	const tiered = (tier: string) => async (body: unknown) => ({ ...(body as object), service_tier: tier });
+	for (const tier of ["priority", "ultrafast"]) {
+		const session = sessionWith({ onPayload: tiered(tier) });
+		installChildFastOptOut(session);
+		assert.deepEqual(await session.agent.onPayload!({ model: "new-model" }, responses), { model: "new-model" });
+		assert.deepEqual(await session.agent.onPayload!({ model: "new-model" }, { ...responses, api: "openai-codex-responses" }), { model: "new-model" });
+		assert.deepEqual(await session.agent.onPayload!({ model: "new-model" }, completions), { model: "new-model", service_tier: tier });
+	}
+	const flex = sessionWith({ onPayload: tiered("flex") });
+	installChildFastOptOut(flex);
+	assert.deepEqual(await flex.agent.onPayload!({ model: "new-model" }, responses), { model: "new-model", service_tier: "flex" });
+	const untouched = sessionWith({});
+	installChildFastOptOut(untouched);
+	assert.equal(await untouched.agent.onPayload!({ model: "new-model", service_tier: "priority" }, completions), undefined);
+	assert.deepEqual(await untouched.agent.onPayload!({ model: "new-model", service_tier: "priority" }, responses), { model: "new-model" });
 });

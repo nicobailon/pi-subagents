@@ -92,6 +92,8 @@ Set `fast: true` on a run, in agent frontmatter, or in `subagents.agentOverrides
 
 Fast applies to local native child turns using Pi's `openai-responses` or `openai-codex-responses` adapter. This includes `openai/*` with Sign in with ChatGPT or an API key, and legacy `openai-codex/*` where available. An explicit `service_tier` already on the request takes precedence.
 
+An explicit `fast: false`, on a run, on `subagent_resume`, in agent frontmatter or in `agentOverrides.<name>.fast`, opts a child out of Fast that another extension turns on, such as a global Fast extension that background children load too. On those two adapters the child removes a `priority` or `ultrafast` `service_tier` from each request, whatever `fastServiceTier` says; any other tier, such as `flex`, is sent as is. Without a `fast` setting, the child's requests are left as its extensions make them. A child placed with `machine` runs that machine's own Pi, so `fast: false` does not change the tier there.
+
 Fast rejects other APIs, unresolved or virtual model selections, provider-registered custom streams, and non-local or non-native runners. When the parent's model registry already shows the model uses another API, the launch fails before it starts; the remaining checks run when the child session opens. A launch with `denyExtensions` refuses Fast, and Pi's own compaction and summary requests don't get the tier. Forwarding a tier does not guarantee the provider will serve it.
 
 ## Recommended model tiering (optional)
