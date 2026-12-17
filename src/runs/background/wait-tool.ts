@@ -4,6 +4,7 @@ import type { Details, SubagentState } from "../../shared/types.ts";
 import { waitForSubagents, type SubagentWaitParams } from "./subagent-wait.ts";
 import type { WaitSubscriptionManager } from "./wait-subscriptions.ts";
 import { finalizeToolResult } from "../../extension/tool-result.ts";
+import type { UsageAccountingApi } from "../shared/usage-attribution.ts";
 
 export type WaitExecute = (id: string, params: SubagentWaitParams, signal: AbortSignal | undefined, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext | undefined) => Promise<AgentToolResult<Details>>;
 
@@ -24,12 +25,18 @@ export function createWaitExecute(
 		const userInput = new AbortController();
 		userInputWaits.add(userInput);
 		try {
+			// SAFETY: Pi 1.10's ExtensionAPI exposes appendUsage/appendEntry; the repo's older dev types do not declare them.
+			const usageAccounting = {
+				pi: pi as unknown as UsageAccountingApi,
+				...(ctx?.sessionManager ? { sessionManager: ctx.sessionManager } : {}),
+			};
 			return finalizeToolResult(await waitForSubagents(params, signal, {
 				state,
 				nestedRootRunId: child?.nestedRootRunId,
 				events: pi.events,
 				hasPendingSupervisorRequest,
 				userInputSignal: userInput.signal,
+				usageAccounting,
 				onUpdate,
 				...(subscriptions && ctx?.hasUI ? { subscribe: (input) => subscriptions.arm(input) } : {}),
 			}));

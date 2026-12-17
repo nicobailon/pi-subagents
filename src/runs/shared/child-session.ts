@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { cleanupSessionResources, registerSessionResourceCleanup } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionEntry, ToolCallEvent, ToolCallEventResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { CHILD_COMMAND_TOOL, createChildCommandRuntime } from "./child-commands.ts";
 import { supervisorChannelDir } from "./child-tool-plan.ts";
 import { installChildFastMode, installChildFastOptOut } from "./child-fast-mode.ts";
@@ -141,6 +141,8 @@ export interface ChildSession {
 	/** True while Pi still has steering or follow-up input that has not started a turn. */
 	hasQueuedMessages?(): boolean;
 	readonly messages: readonly AgentMessage[];
+	/** Current-branch session entries, for exact per-model usage attribution. */
+	readSessionEntries?(): readonly SessionEntry[];
 	readonly sessionFile: string | undefined;
 	readonly sessionId: string;
 	readonly modelId: string | undefined;
@@ -780,6 +782,9 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					return pending;
 				},
 				get messages() { return session.messages; },
+				readSessionEntries: () => {
+					try { return session.sessionManager.getBranch(); } catch { return []; }
+				},
 				get sessionFile() { return session.sessionFile; },
 				get sessionId() { return session.sessionId; },
 				get modelId() { return session.model ? `${session.model.provider}/${session.model.id}` : undefined; },

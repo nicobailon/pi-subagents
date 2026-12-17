@@ -82,6 +82,7 @@ import { assertRequiredChildExtensionsAdmitted, hasMandatoryRequiredChildExtensi
 import { capInlineOutput, finalizeSingleOutput, injectSingleOutputInstruction, normalizeSingleOutputOverride, outputPathMappingFromTask, resolveSingleOutputPath, validateFileOnlyOutputMode } from "../shared/single-output.ts";
 import { cleanupStructuredOutputRuntime, createStructuredOutputRuntime } from "../shared/structured-output.ts";
 import { compactForegroundDetails, getSingleResultOutput, PROMPT_REDACTED, readStatus, resolveChildCwd, sumResultsCost, sumResultsUsage, toAgentToolUsage } from "../../shared/utils.ts";
+import { attributeChildrenUsage, usageHasValue, type UsageAccountingApi } from "../shared/usage-attribution.ts";
 import { discardPreservedWorktrees, formatParallelHandoffError, formatParallelHandoffReference, protectRetainedWorktreeForResume, formatStoredParallelHandoffCleanup, parallelHandoffPath, readParallelHandoffManifest, recordParallelHandoffMerge, recordParallelHandoffSupersession, writeParallelHandoffGroup, writeWorktreeSetupHandoff } from "../shared/parallel-handoff.ts";
 import { summarizeContextModes, type ContextMode, type ContextSummary } from "../shared/context-mode.ts";
 import {
@@ -3443,7 +3444,10 @@ function withResolvedContext(
 	};
 }
 
-function withAggregatedToolUsage(result: AgentToolResult<Details>): AgentToolResult<Details> {
+function withAggregatedToolUsage(
+	result: AgentToolResult<Details>,
+	accounting?: { pi: UsageAccountingApi; ctx: ExtensionContext; toolCallId: string },
+): AgentToolResult<Details> {
 	const highWarnings = result.details.results.flatMap((child) => child.watchdog?.warnings?.filter((warning) => warning.importance === "high") ?? []);
 	const projected: AgentToolResult<Details> = {
 		...result,
@@ -3454,8 +3458,24 @@ function withAggregatedToolUsage(result: AgentToolResult<Details>): AgentToolRes
 		},
 	};
 	if (projected.details.results.length === 0) return projected;
-	const usage = sumResultsUsage(projected.details.results);
-	return usage.input !== 0 || usage.output !== 0 || usage.cacheRead !== 0 || usage.cacheWrite !== 0 || usage.cost !== 0 || usage.turns !== 0
+	const total = sumResultsUsage(projected.details.results);
+	// A host without appendUsage keeps the historical aggregate tool usage.
+	const usage: Usage = accounting && typeof accounting.pi.appendUsage === "function"
+		? attributeChildrenUsage({
+			children: projected.details.results.map((child) => ({
+				usage: child.usage,
+				...(child.model ?? child.requestedModel ? { model: child.model ?? child.requestedModel } : {}),
+				...(child.modelUsage ? { modelUsage: child.modelUsage } : {}),
+				...(child.runId ? { runId: child.runId } : {}),
+				agent: child.agent,
+				allowModelFallback: child.runner?.type === "external-cli" || child.runner?.type === "external-job",
+			})),
+			parentRunId: projected.details.runId ?? accounting.toolCallId,
+			pi: accounting.pi,
+			...(accounting.ctx.sessionManager ? { sessionManager: accounting.ctx.sessionManager } : {}),
+		})
+		: total;
+	return usageHasValue(usage)
 		? { ...projected, usage: toAgentToolUsage(usage) }
 		: projected;
 }
@@ -8646,15 +8666,17 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 	): Promise<AgentToolResult<Details>> => {
 		const normalizedAction = typeof params.action === "string" ? params.action.trim() : params.action;
 		const requestParams = normalizedAction ? { ...params, action: normalizedAction } : params;
-		if (normalizedAction) return execute(id, requestParams, signal, onUpdate, ctx).then(withAggregatedToolUsage);
+		// SAFETY: Pi 1.10's ExtensionAPI exposes appendUsage/appendEntry; the repo's older dev types do not declare them.
+		const usageAccounting = { pi: deps.pi as unknown as UsageAccountingApi, ctx, toolCallId: id };
+		if (normalizedAction) return execute(id, requestParams, signal, onUpdate, ctx).then((result) => withAggregatedToolUsage(result, usageAccounting));
 		const { depth } = checkSubagentDepth(deps.config.maxSubagentDepth, deps.childRuntime);
 		const dispatchParams = applyForceTopLevelAsyncOverride(requestParams, depth, deps.config.forceTopLevelAsync === true);
 		const runsForeground = dispatchParams.clarify === true || (dispatchParams.async ?? deps.asyncByDefault) !== true;
-		if (!runsForeground) return execute(id, requestParams, signal, onUpdate, ctx).then(withAggregatedToolUsage);
+		if (!runsForeground) return execute(id, requestParams, signal, onUpdate, ctx).then((result) => withAggregatedToolUsage(result, usageAccounting));
 		if (deps.state.subagentInProgress === true) return duplicateSubagentCallResult(requestParams);
 		deps.state.subagentInProgress = true;
 		try {
-			return withAggregatedToolUsage(await execute(id, requestParams, signal, onUpdate, ctx));
+			return withAggregatedToolUsage(await execute(id, requestParams, signal, onUpdate, ctx), usageAccounting);
 		} finally {
 			deps.state.subagentInProgress = false;
 		}
@@ -8810,7 +8832,11 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		if (allowZeroToolBudget) delegatedZeroToolBudgets.add(delegatedParams);
 		if (workflowPermit) workflowPermitContexts.set(delegatedParams, { root: workflowPermit });
 		delegatedExecutions.add(delegatedParams);
-		return withAggregatedToolUsage(await execute(id, delegatedParams, signal, onUpdate, ctx));
+		// SAFETY: Pi 1.10's ExtensionAPI exposes appendUsage/appendEntry; the repo's older dev types do not declare them.
+		return withAggregatedToolUsage(
+			await execute(id, delegatedParams, signal, onUpdate, ctx),
+			{ pi: deps.pi as unknown as UsageAccountingApi, ctx, toolCallId: id },
+		);
 	};
 
 	const executeScheduled = (

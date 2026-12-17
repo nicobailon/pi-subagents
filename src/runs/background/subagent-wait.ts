@@ -25,6 +25,7 @@ import {
 import { nestedRunScope } from "../shared/nested-events.ts";
 import { formatDuration, shortenPath } from "../../shared/formatters.ts";
 import { toAgentToolUsage } from "../../shared/utils.ts";
+import { attributeChildrenUsage, fallbackModelAttribution, residualForAttributions, usageHasValue, type ChildUsageAttributionInput, type UsageAccountingApi } from "../shared/usage-attribution.ts";
 import { collectWaitCompletions } from "./wait-completions.ts";
 import { formatResumeFirstFailedRunsNote } from "./resume-guidance.ts";
 import { formatTimeoutRecoveryLines } from "../shared/mutation-evidence.ts";
@@ -73,7 +74,11 @@ export interface SubagentWaitDeps {
 	sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 	/** Internal auto-drain mode waits through needs-attention states. */
 	stopOnAttention?: boolean;
-	/** Internal auto-drain mode surfaces failed terminal subagent runs as errors. */
+	/** Parent session accounting context for model-attributed child usage. */
+	usageAccounting?: {
+		pi: UsageAccountingApi;
+		sessionManager?: { getEntries(): import("@earendil-works/pi-coding-agent").SessionEntry[] };
+	};
 	failOnFailedRuns?: boolean;
 	/** Internal auto-drain mode surfaces actionable attention as an error. */
 	failOnAttention?: boolean;
@@ -318,8 +323,60 @@ function completionUsage(completions: WaitCompletion[] | undefined): Usage | und
 	return projected ? usage : undefined;
 }
 
-function result(text: string, isError = false, completions?: WaitCompletion[]): AgentToolResult<Details> {
-	const usage = completionUsage(completions);
+function addUsageValue(a: Usage, b: Usage): Usage {
+	return {
+		input: a.input + b.input,
+		output: a.output + b.output,
+		cacheRead: a.cacheRead + b.cacheRead,
+		cacheWrite: a.cacheWrite + b.cacheWrite,
+		cost: a.cost + b.cost,
+		turns: a.turns + b.turns,
+	};
+}
+
+function completionResidualUsage(completions: WaitCompletion[] | undefined, accounting: SubagentWaitDeps["usageAccounting"]): Usage | undefined {
+	if (!completions?.length) return undefined;
+	// A host without appendUsage keeps the historical aggregate tool usage.
+	if (accounting && typeof accounting.pi.appendUsage !== "function") return completionUsage(completions);
+	let residual: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
+	let projected = false;
+	for (const completion of completions) {
+		const children: ChildUsageAttributionInput[] = (completion.results ?? []).flatMap((child) => {
+			if (!child.usage || !usageHasValue(child.usage)) return [];
+			return [{
+				usage: child.usage,
+				...(child.model ?? child.requestedModel ? { model: child.model ?? child.requestedModel } : {}),
+				...(child.modelUsage ? { modelUsage: child.modelUsage } : {}),
+				...(child.runId ? { runId: child.runId } : {}),
+				...(child.agent ? { agent: child.agent } : {}),
+				allowModelFallback: child.runnerType === "external-cli" || child.runnerType === "external-job",
+			}];
+		});
+		if (children.length === 0) continue;
+		projected = true;
+		if (accounting) {
+			residual = addUsageValue(residual, attributeChildrenUsage({
+				children,
+				parentRunId: completion.runId,
+				pi: accounting.pi,
+				...(accounting.sessionManager ? { sessionManager: accounting.sessionManager } : {}),
+			}));
+			continue;
+		}
+		for (const child of children) {
+			const attributions = child.modelUsage?.length
+				? child.modelUsage
+				: child.allowModelFallback === true
+					? fallbackModelAttribution(child.model, child.usage)
+					: [];
+			residual = addUsageValue(residual, residualForAttributions(child.usage, attributions));
+		}
+	}
+	return projected && usageHasValue(residual) ? residual : undefined;
+}
+
+function result(text: string, isError = false, completions?: WaitCompletion[], accounting?: SubagentWaitDeps["usageAccounting"]): AgentToolResult<Details> {
+	const usage = completionResidualUsage(completions, accounting);
 	for (const completion of completions ?? []) {
 		if (completion.workflowReceiptPath) text += `\nWorkflow receipt [${completion.runId}]: ${completion.workflowReceiptPath}`;
 	}
@@ -662,7 +719,7 @@ export async function waitForSubagents(
 				const completions = collectScopedCompletions([selected.run], deps, references);
 				return result(
 					`Run "${selected.id}" is terminal. Outcome: ${summarizeTerminalRuns([selected.run])}.${formatCompletionRecovery(completions)}${references.length ? `\n${references.join("\n")}` : ""}`,
-					deps.failOnFailedRuns === true && (selected.run.state === "failed" || selected.run.state === "partial"), completions,
+					deps.failOnFailedRuns === true && (selected.run.state === "failed" || selected.run.state === "partial"), completions, deps.usageAccounting,
 				);
 			} catch (error) {
 				return result(error instanceof Error ? error.message : String(error), true);
@@ -828,6 +885,7 @@ export async function waitForSubagents(
 			`Waited ${elapsed} for ${scope}; ${status}.${outcome}${recoveryNote}${resumeGuidance}${attentionNote}${foregroundNote} Completion/control events have been observed; inspect status if a notification is not visible yet.`,
 			(deps.failOnFailedRuns === true && failedAsyncCount > 0) || (deps.failOnAttention === true && relevantAttention.length > 0),
 			completions,
+			deps.usageAccounting,
 		);
 	}
 
@@ -845,5 +903,6 @@ export async function waitForSubagents(
 		`Waited ${elapsed}; ${progress}.${outcome}${recoveryNote}${resumeGuidance}${attentionNote}${remainder} Relevant completion/control events have been observed; inspect status if a notification is not visible yet.`,
 		(deps.failOnFailedRuns === true && failedAsyncCount > 0) || (deps.failOnAttention === true && relevantAttention.length > 0),
 		completions,
+		deps.usageAccounting,
 	);
 }

@@ -46,7 +46,7 @@ That is enough to start. Pi decides whether to call the `subagent` tool, which a
 
 Pi is the parent session. A subagent is a focused child Pi session with its own job.
 
-When you ask for a subagent, Pi starts the child, gives it the task, and brings the result back. Foreground children run as sessions inside the parent Pi process and stream in the conversation. Background children run as sessions inside a detached runner process that keeps working and can be checked later.
+When you ask for a subagent, Pi starts the child, gives it the task, and brings the result back. Foreground children run as sessions inside the parent Pi process and stream in the conversation. Background children run as sessions inside a detached runner process that keeps working and can be checked later. Child token/cost usage is recorded per provider/model in the parent session's usage entries; the tool result's own `usage` keeps only the residual, so `/session` can attribute child spend without double counting it.
 
 Every session without Pi's codemode declares nine small tools, plus `contact_supervisor`, and they never change during the session:
 

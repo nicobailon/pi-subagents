@@ -28,6 +28,7 @@ import { createReportedChildSessionInput, type InProcessChildLaunch } from "../s
 import { createPartialOutputTracker, formatPartialOutput, type PartialOutputCause } from "../shared/partial-output.ts";
 import { childSessionHasQueuedMessages, projectChildSessionEventForJson, type ChildSession, type ChildSessionEvent, type ChildSessionFactory } from "../shared/child-session.ts";
 import { reconcileAttemptUsage } from "../shared/usage-reconciliation.ts";
+import { collectModelUsageFromEntries, collectModelUsageFromMessages } from "../shared/usage-attribution.ts";
 import { isOrdinaryToolForMidToolExit } from "../shared/process-signal.ts";
 import { STRUCTURED_OUTPUT_FOLLOW_UP } from "../shared/structured-output.ts";
 import { formatSteerMessage } from "../shared/subagent-prompt-runtime.ts";
@@ -113,6 +114,8 @@ export interface RunChildSessionResult {
 	exitCode: number;
 	messages: Message[];
 	usage: Usage;
+	/** Exact per-provider/model usage from the child session, when available. */
+	modelUsage?: import("../../shared/types.ts").ModelUsageAttribution[];
 	toolCount: number;
 	durationMs: number;
 	model?: string;
@@ -196,6 +199,7 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 		let toolCount = 0;
 		let session: ChildSession | undefined;
 		let messageBaseline: number | undefined;
+		let entryBaseline: number | undefined;
 		const acceptedSteers: Array<{ request: SteerRequest; text: string }> = [];
 		let unsubscribe: (() => void) | undefined;
 		let settled = false;
@@ -615,6 +619,15 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 			const terminalUsage = session && messageBaseline !== undefined
 				? reconcileAttemptUsage(usage, session.messages, messageBaseline)
 				: usage;
+			let modelUsage: RunChildSessionResult["modelUsage"];
+			if (session) {
+				const entries = entryBaseline !== undefined ? session.readSessionEntries?.() : undefined;
+				modelUsage = entries && entries.length > 0
+					? collectModelUsageFromEntries(entries.slice(entryBaseline))
+					: messageBaseline !== undefined
+						? collectModelUsageFromMessages(session.messages.slice(messageBaseline))
+						: undefined;
+			}
 			const closed = finish();
 			const completedOutput = getFinalOutput(messages);
 			// Text still streaming at a timeout or thrown session error never reached a
@@ -664,6 +677,7 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 					exitCode,
 					messages,
 					usage: terminalUsage,
+					modelUsage: modelUsage?.length ? modelUsage : undefined,
 					toolCount,
 					durationMs: Date.now() - startedAt,
 					model,
@@ -756,6 +770,7 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 					abortChild();
 				} else {
 					messageBaseline = created.messages.length;
+					entryBaseline = created.readSessionEntries?.().length;
 					await created.prompt(input.prompt);
 				}
 				// A structured child that finished normally without calling structured_output gets one more turn (#2997).

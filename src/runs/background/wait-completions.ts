@@ -5,6 +5,7 @@ import { readCompletionReplay, writeCompletionArchive, writeCompletionReplay } f
 import { fallbackResultPayloadPathForSessionRun, resultFilePath, resultPayloadMatchesSessionRun, resultPayloadPathForSessionRun } from "./result-files.ts";
 import { parseWorkflowChildSummary } from "../../workflows/workflow-child-summary.ts";
 import { projectTimeoutRecovery } from "../shared/mutation-evidence.ts";
+import { parseModelUsageAttributions } from "../shared/usage-attribution.ts";
 
 function asNonEmptyString(value: unknown): string | undefined {
 	return typeof value === "string" && value ? value : undefined;
@@ -108,9 +109,14 @@ export function toWaitCompletion(data: Record<string, unknown>, runId: string): 
 			const agent = asNonEmptyString(child.agent);
 			const childRunId = asNonEmptyString(child.runId);
 			const usage = projectedUsage(child.usage);
+			const modelUsage = parseModelUsageAttributions(child.modelUsage);
+			const runnerType = child.runner && typeof child.runner === "object" && !Array.isArray(child.runner) && typeof (child.runner as { type?: unknown }).type === "string"
+				? (child.runner as { type: string }).type
+				: undefined;
 			const sessionFile = asNonEmptyString(child.sessionFile);
 			const error = asNonEmptyString(child.error);
 			const model = asNonEmptyString(child.model);
+			const requestedModel = asNonEmptyString(child.requestedModel);
 			const structuredOutput = projectStructuredOutput(child.structuredOutput);
 			const structuredOutputPath = asNonEmptyString(child.structuredOutputPath);
 			const contextOverflow = child.contextOverflow === true;
@@ -119,6 +125,8 @@ export function toWaitCompletion(data: Record<string, unknown>, runId: string): 
 				...(agent ? { agent } : {}),
 				...(childRunId ? { runId: childRunId } : {}),
 				...(usage ? { usage } : {}),
+				...(modelUsage ? { modelUsage } : {}),
+				...(runnerType ? { runnerType } : {}),
 				...(sessionFile ? { sessionFile } : {}),
 				...(typeof child.success === "boolean" ? { success: child.success } : {}),
 				...(outputState ? { outputState } : {}),
@@ -127,6 +135,7 @@ export function toWaitCompletion(data: Record<string, unknown>, runId: string): 
 				...(structuredOutputPath ? { structuredOutputPath } : {}),
 				...(error ? { error } : {}),
 				...(model ? { model } : {}),
+				...(requestedModel ? { requestedModel } : {}),
 				...(contextOverflow ? { contextOverflow: true } : {}),
 				...(artifactPaths ? { artifactPaths } : {}),
 				...(timeoutRecovery ? { timeoutRecovery } : {}),
