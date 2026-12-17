@@ -4,12 +4,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { it } from "node:test";
 import { createDefaultChildSessionFactory, loadHostPiCodingAgent, type ChildSessionLaunch, type PiCodingAgentModule } from "../../src/runs/shared/child-session.ts";
+import { resolveHostPiPackageRoot } from "../../src/runs/shared/pi-spawn.ts";
 
 // Opt-in, like nested-async-wait: the real host owns the MCP runtime and all peers.
 it("native built-in MCP startup follows the selected connection attempts", {
 	skip: !process.env.PI_SUBAGENTS_NATIVE_PI_ROOT && "Requires PI_SUBAGENTS_NATIVE_PI_ROOT and native-peer-loader.mjs",
 	timeout: 60_000,
 }, async (t) => {
+	assert.equal(resolveHostPiPackageRoot(), process.env.PI_SUBAGENTS_NATIVE_PI_ROOT, "Wrong Pi SDK. Preload test/support/native-peer-loader.mjs to use the requested host.");
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-native-mcp-ready-"));
 	const agentDir = path.join(root, "agent");
 	const serverPath = path.join(root, "server.cjs");

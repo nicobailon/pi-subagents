@@ -331,6 +331,7 @@ function selectedBuiltinMcpExtension(pi: PiCodingAgentModule, selections: Readon
 		return have.tool !== undefined && have.server === want.server && (want.tool === undefined || want.tool === have.tool);
 	};
 	const mcp = createMcpExtension();
+	const startupNamespaces = [...new Set(selections.map(({ selector }) => `mcp__${split(selector).server}`))];
 	type ToolCallHandler = (event: ToolCallEvent, ctx: ExtensionContext) => Promise<ToolCallEventResult | void> | ToolCallEventResult | void;
 	let waitForTools: ((signal: AbortSignal) => Promise<void>) | undefined;
 	let checkingStartup = false;
@@ -338,9 +339,12 @@ function selectedBuiltinMcpExtension(pi: PiCodingAgentModule, selections: Readon
 		const toolCallHandlers: ToolCallHandler[] = [];
 		await mcp(new Proxy(api, {
 			get(target, prop) {
-				// The allowlist can omit codemode. Only MCP's startup hook sees its
-				// host-owned metadata; the session's tool set and permissions do not change.
-				if (prop === "getAllTools") return () => checkingStartup && readinessTool() ? [readinessTool()!] : target.getAllTools();
+				if (prop === "getAllTools") return () => {
+					const tool = checkingStartup ? readinessTool() : undefined;
+					// Pi 1.10 codemode reports no reach. Give only the startup hook the selected
+					// namespaces; full tool names can make Pi wait for a server named in a tool suffix.
+					return tool ? [{ ...tool, reachesTools: () => startupNamespaces }] : target.getAllTools();
+				};
 				if (prop === "registerTool") {
 					return (tool: Parameters<ExtensionAPI["registerTool"]>[0] & { exposure?: string }) =>
 						target.registerTool({ ...tool, exposure: granted(tool) ? "direct" : "hidden" } as typeof tool);
