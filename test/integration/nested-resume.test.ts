@@ -162,7 +162,8 @@ describe("nested routing through retained resume", { skip: !available ? "pi pack
 		assert.equal(continuedState.sessionFile, fs.realpathSync(path.join(tempDir, "sessions", leafId, "session.jsonl")));
 		assert.equal(fs.readFileSync(path.join(leafCwd, "continued-again.txt"), "utf-8"), "same original leaf conversation");
 
-		fs.rmSync(leafCwd, { recursive: true });
+		// On Windows the finished child can still hold its cwd for a moment, so removal retries (EPERM/EBUSY).
+		fs.rmSync(leafCwd, { recursive: true, maxRetries: 10, retryDelay: 100 });
 		const missingCwd = await coordinator.execute("leaf-missing-cwd", { action: "resume", id: leafId, message: "Continue without changing checkout", acceptance: false }, new AbortController().signal, undefined, ctx);
 		assert.equal(missingCwd.isError, true, "a missing original checkout must refuse instead of falling back to the nested registry");
 		assert.match(missingCwd.content[0]?.text ?? "", /required cwd does not exist/);
