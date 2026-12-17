@@ -21,6 +21,7 @@ type Runtime = {
 	registerProvider(id: string, config: Config): void;
 	registerNativeProvider(provider: Native): void;
 	refresh(): Promise<void>;
+	getModels(): never[];
 };
 
 function launch(parentProviderRegistry?: ParentProviderRegistry): ChildSessionLaunch {
@@ -73,6 +74,7 @@ function fakePi(input: {
 						this.refreshes += 1;
 						input.onRefresh?.(this);
 					},
+					getModels: () => [],
 				};
 				input.onRuntime?.(runtime);
 				return runtime;
