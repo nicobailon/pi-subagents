@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 import { encodeIndexSegment, MAX_INDEX_SEGMENT_BYTES } from "../../src/runs/background/index-segment.ts";
 import { FileLeaseBusyError } from "../../src/shared/file-lease.ts";
-import { acknowledgeMissionObserverSnapshot, cleanupResultIndexes, removeResultIndex, resultCandidateFilesForSession, resultFilesForSession, resultFilesForToolCall, resultPayloadPathForIndexedRun, resultPayloadPathForMissionObserverRun, resultPayloadPathForSessionRun, retireResultSnapshot, withResultRunLease, writeAsyncResultFile, writePendingAsyncResultFile, writeResultIndexForData } from "../../src/runs/background/result-files.ts";
+import { acknowledgeMissionObserverSnapshot, cleanupResultIndexes, missionObserverIndexPath, removeResultIndex, resultCandidateFilesForSession, resultFilesForSession, resultFilesForToolCall, resultPayloadPathForIndexedRun, resultPayloadPathForMissionObserverRun, resultPayloadPathForSessionRun, retireResultSnapshot, withResultRunLease, writeAsyncResultFile, writePendingAsyncResultFile, writeResultIndexForData } from "../../src/runs/background/result-files.ts";
 
 const JSON_EXTENSION = ".json";
 const MAX_JSON_FILE_STEM_BYTES = MAX_INDEX_SEGMENT_BYTES - Buffer.byteLength(JSON_EXTENSION, "utf-8");
@@ -191,6 +191,30 @@ describe("result file indexes", () => {
 			fs.rmSync(resultsDir, { recursive: true, force: true });
 		}
 	});
+
+	for (const code of ["EPERM", "EACCES"]) {
+		it(`treats a mission observer index read failing with ${code} as absent without logging`, (t) => {
+			const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-result-files-observer-access-"));
+			const error = Object.assign(new Error("permission denied"), { code });
+			try {
+				const runId = "mission-run";
+				const indexPath = missionObserverIndexPath(resultsDir, runId);
+				fs.mkdirSync(path.dirname(indexPath), { recursive: true });
+				fs.writeFileSync(indexPath, JSON.stringify({ version: 1, runId, sessionId: "session-a", file: `${runId}.json`, writtenAt: Date.now() }));
+				const readFile = t.mock.method(fsDefault, "readFileSync", () => { throw error; });
+				syncBuiltinESMExports();
+				const log = t.mock.method(console, "error", () => {});
+
+				assert.equal(resultPayloadPathForMissionObserverRun(resultsDir, runId), undefined);
+				assert.deepEqual(readFile.mock.calls.map((call) => call.arguments), [[indexPath, "utf-8"]]);
+				assert.equal(log.mock.callCount(), 0);
+			} finally {
+				t.mock.restoreAll();
+				syncBuiltinESMExports();
+				fs.rmSync(resultsDir, { recursive: true, force: true });
+			}
+		});
+	}
 
 	it("does not commit a result payload without a session id", () => {
 		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-result-files-no-session-"));

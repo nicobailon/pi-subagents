@@ -89,6 +89,7 @@ import {
 } from "../shared/long-running-guard.ts";
 import { acceptanceFailureMessage, buildSkippedAcceptanceLedger, captureStagedIndexBaseline, evaluateAcceptance, formatAcceptancePrompt, resolveEffectiveAcceptance, stripAcceptanceReport, validateAcceptanceInput, typedVerifyOutput } from "../shared/acceptance.ts";
 import { PROMPT_REDACTED } from "../../shared/utils.ts";
+import { unavailableToolStreak } from "../shared/unavailable-tool.ts";
 import { attachContractProjections, isAgentContract } from "../shared/agent-contract.ts";
 import { initialToolBudgetState, isToolBudgetBlockedMessage, toolBudgetState } from "../shared/tool-budget.ts";
 import { resolveWatchdogConfig } from "../../watchdog/settings.ts";
@@ -605,6 +606,7 @@ async function runSingleAttempt(
 		let activityTimer: NodeJS.Timeout | undefined;
 		let timeoutTimer: PausableTimer | undefined;
 		let timeoutHardFinishTimer: NodeJS.Timeout | undefined;
+		const unavailableToolStop = unavailableToolStreak();
 		const clearTimeoutTimers = () => {
 			if (timeoutTimer) {
 				remainingTimeoutMs = timeoutTimer.remainingMs();
@@ -1149,6 +1151,7 @@ async function runSingleAttempt(
 
 			if (evt.type === "message_end" && evt.message) {
 				result.messages!.push(evt.message);
+				const unavailableToolError = unavailableToolStop(evt.message);
 				if (childWatchdog) {
 					const next = applyChildWatchdogMessage(childWatchdogState, evt.message);
 					if (next) updateChildWatchdogState(next);
@@ -1209,6 +1212,18 @@ async function runSingleAttempt(
 				// toolResult message after tool_execution_end; it emits no separate result event.
 				if (evt.message.role === "toolResult") {
 					const resultText = extractTextFromContent(evt.message.content);
+					if (unavailableToolError) {
+						result.error = unavailableToolError;
+						result.finalOutput = result.error;
+						abortChild();
+						if (!timeoutHardFinishTimer) {
+							timeoutHardFinishTimer = setTimeout(() => {
+								if (!sessionSettled && !lifecycleFinished) settle(undefined, true);
+							}, 3000);
+							timeoutHardFinishTimer.unref?.();
+						}
+						return;
+					}
 					const resultCallId = (evt.message as { toolCallId?: unknown }).toolCallId;
 					const keyedSnapshot = typeof resultCallId === "string" ? pendingToolResultsByCallId.get(resultCallId) : undefined;
 					if (keyedSnapshot) pendingToolResultsByCallId.delete(resultCallId as string);

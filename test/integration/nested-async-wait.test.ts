@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { it } from "node:test";
 import { runSync } from "../../src/runs/foreground/execution.ts";
 import { createDefaultChildSessionFactory, setChildSessionFactory } from "../../src/runs/shared/child-session.ts";
+import { resolveHostPiPackageRoot } from "../../src/runs/shared/pi-spawn.ts";
 import { DIRS } from "../../src/shared/types.ts";
 import { makeAgent } from "../support/helpers.ts";
 
@@ -13,6 +14,7 @@ it("native reviewer consumes nested persona results via exact, prefix, and aggre
 	skip: !process.env.PI_SUBAGENTS_NATIVE_PI_ROOT && "Requires PI_SUBAGENTS_NATIVE_PI_ROOT and native-peer-loader.mjs",
 	timeout: 60000,
 }, async () => {
+	assert.equal(resolveHostPiPackageRoot(), process.env.PI_SUBAGENTS_NATIVE_PI_ROOT, "Wrong Pi SDK. Preload test/support/native-peer-loader.mjs to use the requested host.");
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-native-nested-wait-"));
 	const agentDir = path.join(root, "agent");
 	const auditPath = path.join(root, "audit.jsonl");
