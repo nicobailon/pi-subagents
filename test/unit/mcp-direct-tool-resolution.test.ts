@@ -40,7 +40,7 @@ function writeServerConfig(configPath: string, definition: McpServerDefinition):
 	fs.writeFileSync(configPath, JSON.stringify({ mcpServers: { codegraph: definition } }, null, 2), "utf-8");
 }
 
-function writeMetadataCache(definition: McpServerDefinition): void {
+function writeMetadataCache(definition: McpServerDefinition, entry: Record<string, unknown> = {}): void {
 	const cachePath = path.join(getAgentDir(), "mcp-cache.json");
 	fs.mkdirSync(path.dirname(cachePath), { recursive: true });
 	fs.writeFileSync(cachePath, JSON.stringify({
@@ -50,6 +50,7 @@ function writeMetadataCache(definition: McpServerDefinition): void {
 				configHash: computeMcpServerHash(definition),
 				tools: SELECTED_NAMES.map((name) => ({ name })),
 				cachedAt: Date.now(),
+				...entry,
 			},
 		},
 	}), "utf-8");
@@ -114,6 +115,18 @@ describe("MCP direct-tool resolution config sources", () => {
 		} finally {
 			for (const name of names) delete process.env[name];
 		}
+	});
+
+	it("keeps cached tools without an age limit, like pi-mcp-adapter 5.0.0 and later, until the config changes", () => {
+		writeServerConfig(path.join(agentDir, "mcp-adapter.json"), CURRENT_DEFINITION);
+		const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
+		const resolvedNames = (entry: Record<string, unknown>) => {
+			writeMetadataCache(CURRENT_DEFINITION, entry);
+			return resolveMcpDirectToolResolution(SELECTORS, projectDir).selections.map((selection) => selection.name);
+		};
+
+		assert.deepEqual(resolvedNames({ cachedAt: eightDaysAgo }), SELECTED_NAMES);
+		assert.deepEqual(resolvedNames({ cachedAt: eightDaysAgo, configHash: "stale" }), []);
 	});
 
 	it("skips disabled server and tool selectors while resolving enabled servers", () => {

@@ -7,6 +7,9 @@ import { writeAtomicJson } from "../../shared/atomic-json.ts";
 import { toolCall } from "../../shared/tool-call.ts";
 import { PROJECT_SUBAGENTS_RELATIVE_DIR } from "../../shared/artifacts.ts";
 import { DEFAULT_STALE_TERMINAL_ACTIVE_MARKER_MS, activeRunMarkerAgeMs } from "../background/active-run-index.ts";
+import { RESUMABLE_RETENTION_DAYS } from "../background/async-retention.ts";
+import { isRunId } from "../../workflows/workflow-revival.ts";
+import { isReusableWorkflowStopCause } from "../../workflows/workflow-stop-cause.ts";
 import type {
 	AsyncStatus,
 	ParallelHandoffChild,
@@ -16,6 +19,7 @@ import type {
 } from "../../shared/types.ts";
 import { getAgentDir } from "../../shared/utils.ts";
 import { isTerminalParallelHandoffChildStatus, readParallelHandoffManifest } from "./parallel-handoff.ts";
+import { sessionLeaseConflict } from "./session-lease.ts";
 import { MACHINE_DIFF_OPTIONS, isWorktreeCleanupTaskDone, validateWorktreePatchRepresentsCurrentWorktree } from "./worktree.ts";
 
 export const WORKTREE_CLEANUP_PLAN_VERSION = 1 as const;
@@ -38,6 +42,7 @@ export interface WorktreeCleanupPlanPreconditions {
 	statusDigest?: string;
 	recordedBaseDir?: string;
 	targetRef?: string;
+	expiredSession?: { path: string; mtimeMs: number };
 }
 
 export interface WorktreeCleanupPlanEntry {
@@ -600,6 +605,37 @@ function isPatchCaptured(record: ManifestMetadataRecord, worktreePath: string, b
 	return { path: patchPath };
 }
 
+// Interrupted workflows, including crashed ones marked failed, may replay earlier children when they resume.
+function settledWorkflowRun(status: AsyncStatus): boolean {
+	return (status.state === "complete" || status.state === "failed") && !isReusableWorkflowStopCause(status.workflow?.stopCause);
+}
+
+function expiredWorkflowSession(record: ManifestMetadataRecord, now: number): WorktreeCleanupPlanPreconditions["expiredSession"] {
+	const { manifest, status } = record;
+	if (manifest.source !== "async" || status?.runId !== manifest.runId || !isRunId(status.parentWorkflowRunId)) return;
+	if (!settledWorkflowRun(status)) return;
+	const cutoff = now - RESUMABLE_RETENTION_DAYS * 86_400_000;
+	if (typeof status.endedAt !== "number" || !Number.isFinite(status.endedAt) || status.endedAt > cutoff || !Number.isFinite(manifest.updatedAt) || manifest.updatedAt > cutoff) return;
+	const parentDir = path.join(path.dirname(path.dirname(record.statusPath)), status.parentWorkflowRunId);
+	try {
+		const parentDirInspection = inspectPath(parentDir);
+		if (parentDirInspection.error) return;
+		if (!parentDirInspection.missing) {
+			if (!parentDirInspection.directory) return;
+			const parent = readStatusBesideManifest(path.join(parentDir, "handoff.json")).status;
+			if (parent?.runId !== status.parentWorkflowRunId || parent.mode !== "workflow" || !settledWorkflowRun(parent) || activeRunMarkerAgeMs(parentDir, now) !== undefined) return;
+		}
+		const sessionPath = record.child.sessionPath ?? status.steps?.[record.child.index]?.sessionFile ?? status.sessionFile;
+		if (typeof sessionPath !== "string" || !path.isAbsolute(sessionPath)) return;
+		const session = fs.lstatSync(sessionPath);
+		// Revivals keep writing the same transcript even when they have no worktree handoff of their own.
+		if (!session.isFile() || session.mtimeMs > cutoff || sessionLeaseConflict(sessionPath)) return;
+		return { path: sessionPath, mtimeMs: session.mtimeMs };
+	} catch {
+		return;
+	}
+}
+
 function buildManagedEntry(input: {
 	repoRoot: string;
 	baseDir: string;
@@ -647,7 +683,9 @@ function buildManagedEntry(input: {
 	if (record.task.preserved !== true) return blockedEntry(entry, "unknown", "unknown", "handoff metadata does not mark this worktree as preserved");
 	if (record.group.cleanup.state !== "partial") return blockedEntry(entry, "unknown", "unknown", "handoff cleanup state does not indicate a preserved worktree pending cleanup");
 	const cleanupReason = typeof record.task.reason === "string" ? record.task.reason.toLowerCase() : "";
-	if (cleanupReason.includes("retained child resume")) return blockedEntry(entry, "ineligible", "keep", "retained child resume still requires this worktree cwd");
+	const retainedForResume = cleanupReason.includes("retained child resume");
+	const expiredSession = retainedForResume ? expiredWorkflowSession(record, input.now) : undefined;
+	if (retainedForResume && !expiredSession) return blockedEntry(entry, "ineligible", "keep", "retained child resume still requires this worktree cwd");
 	if (cleanupReason.includes("cleanup pending durable handoff capture")) return blockedEntry(entry, "ineligible", "keep", "durable handoff capture is still pending for this worktree");
 	if (record.group.repoRoot && comparablePath(resolveExistingPath(record.group.repoRoot)) !== comparablePath(repoRoot)) {
 		return blockedEntry(entry, "unknown", "unknown", "handoff repository root does not match the requested repository");
@@ -660,7 +698,8 @@ function buildManagedEntry(input: {
 	}
 
 	const retainedSession = record.child.sessionPath ?? record.status?.steps?.[record.child.index]?.sessionFile ?? record.status?.sessionFile;
-	if (typeof retainedSession === "string" && retainedSession.trim()) return blockedEntry(entry, "ineligible", "keep", "retained child resume still has a recorded session dependency");
+	if (!expiredSession && typeof retainedSession === "string" && retainedSession.trim()) return blockedEntry(entry, "ineligible", "keep", "retained child resume still has a recorded session dependency");
+	if (expiredSession) entry.preconditions.expiredSession = expiredSession;
 
 	const runState = inspectRunState(record, input.now, foregroundRunOwnership);
 	if (runState.kind === "unknown") return blockedEntry(entry, "unknown", "unknown", runState.reason ?? "owning run state is unknown");

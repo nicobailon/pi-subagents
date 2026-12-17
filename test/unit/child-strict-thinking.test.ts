@@ -62,7 +62,7 @@ describe("native child launch with PI_SUBAGENT_STRICT_THINKING", () => {
 
 	function factory(events: string[]) {
 		const pi = {
-			ModelRuntime: { create: async () => ({ refresh: async () => {} }) },
+			ModelRuntime: { create: async () => ({ refresh: async () => {}, getModels: () => [] }) },
 			SettingsManager: { create: () => ({}) },
 			DefaultResourceLoader: class { async reload() {} getExtensions() { return { extensions: [], errors: [], runtime: { pendingProviderRegistrations: [], pendingNativeProviderRegistrations: [] } }; } },
 			SessionManager: { inMemory: () => ({}) },

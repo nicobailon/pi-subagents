@@ -542,7 +542,7 @@ describe("default child session factory", () => {
 		let refreshed = false;
 		let pendingRuntime: { pendingProviderRegistrations: unknown[]; pendingNativeProviderRegistrations: unknown[] } | undefined;
 		const pi = stubPi();
-		pi.ModelRuntime = { create: async () => ({ registerProvider: (name: string) => { registeredProviders.push(name); }, registerNativeProvider: (provider: { id: string }) => { registeredNativeProviders.push(provider.id); }, refresh: async () => { refreshed = true; } }) } as unknown as PiCodingAgentModule["ModelRuntime"];
+		pi.ModelRuntime = { create: async () => ({ registerProvider: (name: string) => { registeredProviders.push(name); }, registerNativeProvider: (provider: { id: string }) => { registeredNativeProviders.push(provider.id); }, refresh: async () => { refreshed = true; }, getModels: () => [] }) } as unknown as PiCodingAgentModule["ModelRuntime"];
 		pi.DefaultResourceLoader = class {
 			runtime = {
 				pendingProviderRegistrations: [{ name: "router", config: { models: [{ id: "mimo-v2.5" }] }, extensionPath: "/extensions/router.ts" }],
@@ -568,6 +568,27 @@ describe("default child session factory", () => {
 		assert.deepEqual(pendingRuntime?.pendingNativeProviderRegistrations, []);
 	});
 
+	it("starts the child on its exact provider when another provider differs only by case (#3509)", async () => {
+		const custom = { provider: "DeepSeek", id: "deepseek-v4-flash" };
+		const gateway = { provider: "openrouter", id: "deepseek/deepseek-v4-flash" };
+		// Pi 1.10's text resolver folds `DeepSeek` into the built-in `deepseek`, then picks an authenticated gateway or reports ambiguity.
+		for (const folded of [{ model: gateway }, { error: `Model "DeepSeek/deepseek-v4-flash:high" is ambiguous across providers` }]) {
+			let started: { model?: unknown; thinkingLevel?: unknown } | undefined;
+			const pi = stubPi();
+			pi.ModelRuntime = { create: async () => ({ getModels: () => [{ provider: "deepseek", id: "deepseek-chat" }, gateway, custom] }) } as unknown as PiCodingAgentModule["ModelRuntime"];
+			pi.resolveCliModel = (() => folded) as unknown as PiCodingAgentModule["resolveCliModel"];
+			pi.createAgentSession = (async (options) => {
+				started = options;
+				return { session: { bindExtensions: async () => {}, dispose() {}, extensionRunner: { hasHandlers: () => false }, subscribe: () => () => {}, prompt: async () => {}, abort: async () => {}, steer: async () => {}, followUp: async () => {}, messages: [], sessionId: "s" } };
+			}) as unknown as PiCodingAgentModule["createAgentSession"];
+
+			await createDefaultChildSessionFactory({ loadPiCodingAgent: async () => pi }).create({ ...stubLaunch, model: "DeepSeek/deepseek-v4-flash:high" });
+
+			assert.equal(started?.model, custom);
+			assert.equal(started?.thinkingLevel, "high");
+		}
+	});
+
 	it("reports the context window an extension raised while the child session started", async () => {
 		const session = { model: { provider: "openai-codex", id: "gpt-6-sol", contextWindow: 272_000 }, async bindExtensions() { this.model = { ...this.model, contextWindow: 1_050_000 }; } };
 		const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => stubPi(session) });
@@ -581,7 +602,7 @@ describe("default child session factory", () => {
 		let refreshed = false;
 		let pendingRuntime: { pendingProviderRegistrations?: unknown[] } | undefined;
 		const pi = stubPi();
-		pi.ModelRuntime = { create: async () => ({ registerProvider: (name: string) => { registeredProviders.push(name); }, registerNativeProvider: () => {}, refresh: async () => { refreshed = true; } }) } as unknown as PiCodingAgentModule["ModelRuntime"];
+		pi.ModelRuntime = { create: async () => ({ registerProvider: (name: string) => { registeredProviders.push(name); }, registerNativeProvider: () => {}, refresh: async () => { refreshed = true; }, getModels: () => [] }) } as unknown as PiCodingAgentModule["ModelRuntime"];
 		pi.DefaultResourceLoader = class {
 			runtime = {
 				pendingProviderRegistrations: [{ name: "router", config: { models: [{ id: "mimo-v2.5" }] }, extensionPath: "/extensions/router.ts" }],

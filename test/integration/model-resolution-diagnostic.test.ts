@@ -22,7 +22,7 @@ const MODEL_NOT_FOUND = `Model "${MODEL}" not found. Use --list-models to see av
 /** A pi module stub whose model resolver rejects the provider-extension model. */
 function unresolvedModelPi(): PiCodingAgentModule {
 	return {
-		ModelRuntime: { create: async () => ({}) },
+		ModelRuntime: { create: async () => ({ getModels: () => [] }) },
 		SettingsManager: { create: () => ({}) },
 		DefaultResourceLoader: class { async reload() {} },
 		SessionManager: { inMemory: () => ({}), create: () => ({}) },
@@ -46,7 +46,7 @@ function bridgePi(replies: unknown[], childClaimsBridge?: "load" | "session_star
 	return {
 		ModelRuntime: { create: async () => {
 			const registered = new Set<string>();
-			return { registerProvider(name: string) { registered.add(name); }, registerNativeProvider(provider: { id: string }) { registered.add(provider.id); }, getRegisteredProviderIds: () => [...registered], refresh: async () => {} };
+			return { registerProvider(name: string) { registered.add(name); }, registerNativeProvider(provider: { id: string }) { registered.add(provider.id); }, getRegisteredProviderIds: () => [...registered], refresh: async () => {}, getModels: () => [] };
 		} },
 		SettingsManager: { create: () => ({}) },
 		DefaultResourceLoader: class {
