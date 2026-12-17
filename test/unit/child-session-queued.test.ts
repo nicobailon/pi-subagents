@@ -143,7 +143,7 @@ describe("default factory queued-message probe", () => {
 		const events: string[] = [];
 		const definition = { provider: "router", id: "auto", name: "Auto", route: async () => ({}) };
 		const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => ({
-			ModelRuntime: { create: async () => ({ registerVirtualModel: (received: unknown) => { events.push(`virtual:${JSON.stringify(received)}`); }, registerProvider: () => { events.push("provider"); }, refresh: async () => { events.push("refresh"); } }) },
+			ModelRuntime: { create: async () => ({ registerVirtualModel: (received: unknown) => { events.push(`virtual:${JSON.stringify(received)}`); }, registerProvider: () => { events.push("provider"); }, refresh: async () => { events.push("refresh"); }, getModels: () => [] }) },
 			SettingsManager: { create: () => ({}) },
 			DefaultResourceLoader: class { async reload() {} getExtensions() { return { extensions: [], errors: [], runtime: { pendingProviderRegistrations: [], pendingNativeProviderRegistrations: [], pendingVirtualModelRegistrations: [{ definition, extensionPath: "/tmp/router.ts" }] } }; } },
 			SessionManager: { inMemory: () => ({}) },
