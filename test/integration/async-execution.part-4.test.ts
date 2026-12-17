@@ -2433,10 +2433,12 @@ setInterval(() => {}, 1000);
 		const refusals: Array<[Record<string, unknown>, RegExp]> = [
 			[{ async: false }, /always continues a run in the background and does not accept async: false/],
 			[{ context: "fresh" }, /continues its own conversation, which started with context 'fork'/],
+			// "profile" is the agent's default context, "fresh" for an agent that names none.
+			[{ context: "profile" }, /Cannot resume with context 'profile': .* started with context 'fork'/],
 			[{ usageBudget: { tokens: { soft: 5 } } }, /^Cannot resume: usageBudget/],
 		];
-		for (const [options, expected] of refusals) {
-			const result = await executor.execute(`resume-refusal-${Object.keys(options)[0]}`, { action: "resume", id: sourceId, message: "Continue", acceptance: false, ...options }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }> };
+		for (const [index, [options, expected]] of refusals.entries()) {
+			const result = await executor.execute(`resume-refusal-${index}`, { action: "resume", id: sourceId, message: "Continue", acceptance: false, ...options }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }> };
 			assert.equal(result.isError, true, JSON.stringify(options));
 			assert.match(result.content[0]?.text ?? "", expected);
 		}

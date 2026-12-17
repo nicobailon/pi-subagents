@@ -651,7 +651,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 		}
 	});
 
-	it("an external-job follow-up applies the usage budget and artifacts a resume asks for and refuses options its provider can't take", async () => {
+	it("an external-job follow-up applies the artifacts setting a resume asks for and refuses options its provider can't take, including a usage budget", async () => {
 		const sourceRunId = `resume-external-job-options-${Date.now()}`;
 		const sourceAsyncDir = path.join(ASYNC_DIR, sourceRunId);
 		const message = "Follow up with a budget";
@@ -678,12 +678,12 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 			const { executor } = makeExecutor({ agents: [makeAgent("gpt-pro", { runner: { type: "external-job", provider: "surf-oracle", options: { tier: "pro" } } })] });
 			const resume = (key: string, options: Record<string, unknown>) => executor.execute(key, { action: "resume", id: sourceRunId, message, ...options }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
 
-			const refused = await resume("resume-external-job-skill", { skill: ["git"], share: true });
+			const refused = await resume("resume-external-job-skill", { skill: ["git"], share: true, usageBudget: { tokens: { hard: 1000 } } });
 			assert.equal(refused.isError, true);
-			assert.equal(refused.content[0]?.text, "An external-job follow-up does not take options.skill, options.share: its provider runs it, not a Pi child. Omit them.");
+			assert.equal(refused.content[0]?.text, "An external-job follow-up does not take options.usageBudget, options.skill, options.share: its provider runs it, not a Pi child, and reports no usage to limit. Omit them.");
 			assert.equal(fs.existsSync(path.join(ASYNC_DIR, runId)), false, "nothing launched");
 
-			const started = await resume("resume-external-job-budget", { usageBudget: { tokens: { hard: 1000 } }, artifacts: false });
+			const started = await resume("resume-external-job-artifacts", { artifacts: false });
 			assert.equal(started.isError, undefined, started.content[0]?.text);
 			assert.equal(started.details?.asyncId, runId);
 			const resultPath = path.join(RESULTS_DIR, `${runId}.json`);
@@ -694,8 +694,6 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 				await new Promise((resolve) => setTimeout(resolve, 25));
 			}
 			assert.equal(followUps, 1);
-			const status = JSON.parse(fs.readFileSync(path.join(ASYNC_DIR, runId, "status.json"), "utf-8")) as { usageBudget?: { tokens?: { hard?: number } } };
-			assert.equal(status.usageBudget?.tokens?.hard, 1000);
 			const payload = JSON.parse(fs.readFileSync(resultPath, "utf-8")) as { results?: Array<{ artifactPaths?: unknown }> };
 			assert.ok(payload.results?.length, "the follow-up reported its result");
 			assert.equal(payload.results[0]?.artifactPaths, undefined, "artifacts: false writes no artifacts");

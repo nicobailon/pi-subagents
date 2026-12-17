@@ -1846,7 +1846,8 @@ async function interruptNestedRun(target: ResolvedSubagentRunId & { kind: "neste
 const RESUME_ROUTES = {
 	workflow: { name: "Relaunching a stopped workflow", reason: "it restarts from the launch the workflow saved", applies: ["async"] },
 	liveNested: { name: "Resuming a nested run that is still running", reason: "the message goes to the live run as it is", applies: ["async"] },
-	externalJob: { name: "An external-job follow-up", reason: "its provider runs it, not a Pi child", applies: ["async", "timeoutMs", "agentScope", "usageBudget", "artifacts", "output", "outputMode", "maxOutput", "control", "lane"] },
+	// No usageBudget: an external job reports no token usage, so a limit could never be enforced.
+	externalJob: { name: "An external-job follow-up", reason: "its provider runs it, not a Pi child, and reports no usage to limit", applies: ["async", "timeoutMs", "agentScope", "artifacts", "output", "outputMode", "maxOutput", "control", "lane"] },
 } satisfies Record<string, { name: string; reason: string; applies: readonly ResumeOptionKey[] }>;
 
 function resumeAsyncFalseRefusal(): AgentToolResult<Details> {
@@ -1925,9 +1926,8 @@ async function resumeExternalJobFollowUp(input: {
 	target: AsyncResumeSourceTarget;
 	followUp: string;
 	requestedTimeout: Pick<SubagentParamsLike, "timeoutMs" | "maxRuntimeMs">;
-	/** The resume options a follow-up applies (RESUME_ROUTES.externalJob); the usage budget arrives validated. */
+	/** The resume options a follow-up applies (RESUME_ROUTES.externalJob). */
 	options: Pick<SubagentParamsLike, "artifacts" | "output" | "outputMode" | "maxOutput" | "control" | "lane">;
-	usageBudget?: UsageBudgetConfig;
 	baseAgentConfig: AgentConfig;
 	effectiveCwd: string;
 	requestCwd: string;
@@ -2038,7 +2038,6 @@ async function resumeExternalJobFollowUp(input: {
 		outputBaseDir: resolveSingleRunOutputBaseDir(input.deps, artifactsDir, runId),
 		...(input.absoluteDeadlineAt !== undefined ? { absoluteDeadlineAt: input.absoluteDeadlineAt } : {}),
 		...(followUpTimeout.timeoutMs !== undefined ? { timeoutMs: followUpTimeout.timeoutMs } : {}),
-		...(input.usageBudget ? { usageBudget: input.usageBudget } : {}),
 		...(input.options.output !== undefined ? { output: input.options.output } : {}),
 		...(input.options.outputMode !== undefined ? { outputMode: input.options.outputMode } : {}),
 		...(input.options.maxOutput !== undefined ? { maxOutput: input.options.maxOutput } : {}),
@@ -2186,9 +2185,11 @@ async function resumeAsyncRun(input: {
 	const recoveryDescriptor = "recoveryDescriptor" in target ? target.recoveryDescriptor : undefined;
 	// A background run records its context in its recovery descriptor; a run launched with async: false, on its remembered child.
 	const recordedContext = recoveryDescriptor?.context ?? (target.source === "foreground" ? target.context : undefined);
-	const recoveryContext = recordedContext ?? (input.params.context === "profile" ? undefined : input.params.context);
+	// "profile" means the agent's own default context, as on a launch, with "fresh" when the agent names none.
+	const requestedContext = input.params.context === "profile" ? discoveredAgents.find((agent) => agent.name === target.agent)?.defaultContext ?? "fresh" : input.params.context;
+	const recoveryContext = recordedContext ?? requestedContext;
 	// The child continues its own conversation, so how that conversation started cannot change on resume.
-	if (recordedContext !== undefined && input.params.context !== undefined && input.params.context !== "profile" && input.params.context !== recordedContext) {
+	if (recordedContext !== undefined && requestedContext !== undefined && requestedContext !== recordedContext) {
 		return { content: [{ type: "text", text: `Cannot resume with context '${input.params.context}': run '${target.runId}' continues its own conversation, which started with context '${recordedContext}'. Omit context.` }], isError: true, details: { mode: "management", results: [] } };
 	}
 	const intercomBridge = resolveIntercomBridge({
@@ -2263,7 +2264,6 @@ async function resumeAsyncRun(input: {
 			followUp,
 			requestedTimeout: { timeoutMs: input.params.timeoutMs, maxRuntimeMs: input.params.maxRuntimeMs },
 			options: { artifacts: input.params.artifacts, output: input.params.output, outputMode: input.params.outputMode, maxOutput: input.params.maxOutput, control: input.params.control, lane: input.params.lane },
-			...(resumeUsageBudget.budget ? { usageBudget: resumeUsageBudget.budget } : {}),
 			baseAgentConfig,
 			effectiveCwd,
 			requestCwd: input.requestCwd,
