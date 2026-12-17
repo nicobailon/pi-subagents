@@ -44,7 +44,7 @@ function launchFor(parentSessionFile: string | undefined): ChildSessionLaunch {
 		hooks: [],
 		noSkills: true,
 		noContextFiles: true,
-		runtime: { fanoutChild: false, depth: 1, fast: false },
+		runtime: { fanoutChild: false, depth: 1 },
 	};
 }
 

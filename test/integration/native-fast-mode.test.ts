@@ -50,6 +50,15 @@ it("forwards Fast tiers via the native adapters on foreground and detached launc
 	const configDir = path.join(agentDir, "extensions", "subagent");
 	fs.mkdirSync(configDir, { recursive: true });
 	fs.writeFileSync(audit, "");
+	// Stands in for a global Fast extension such as pi-codex-fast, which detached children load as ambient extensions.
+	fs.writeFileSync(path.join(agentDir, "extensions", "global-fast.ts"), `export default function (pi) {
+	pi.on("before_provider_request", (event) => {
+		const text = JSON.stringify(event.payload);
+		if (!text.includes("WIRE_GLOBAL_")) return;
+		return { ...event.payload, service_tier: text.includes("WIRE_GLOBAL_FLEX_") ? "flex" : text.includes("WIRE_GLOBAL_ULTRA_") ? "ultrafast" : "priority" };
+	});
+}
+`);
 	const requests = (tag: string) => fs.readFileSync(audit, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(record => record.tag === tag);
 	const writeJson = (dir: string, file: string, data: unknown) => fs.writeFileSync(path.join(dir, file), JSON.stringify(data));
 	const oauth = (access: string) => ({ type: "oauth", access, refresh: "fixture-refresh", expires: Date.now() + 86_400_000 });
@@ -84,7 +93,7 @@ it("forwards Fast tiers via the native adapters on foreground and detached launc
 				assert.equal(records[0].body.service_tier, "ultrafast");
 			} finally { await child.dispose(); }
 		});
-		const cases: Array<{ name: string; model: string; route?: string; configured?: FastServiceTier; fast?: boolean; expected?: FastServiceTier; invalidConfig?: boolean; diagnostic?: RegExp; alsoDetached?: boolean }> = [
+		const cases: Array<{ name: string; model: string; route?: string; configured?: FastServiceTier; fast?: boolean; expected?: string; invalidConfig?: boolean; diagnostic?: RegExp; alsoDetached?: boolean; detachedOnly?: boolean }> = [
 			{ name: "DEFAULT", model: "openai/gpt-6-sol", route: "responses", fast: true, expected: "priority", alsoDetached: true },
 			{ name: "ULTRA", model: "openai/gpt-6-sol", route: "responses", fast: true, configured: "ultrafast", expected: "ultrafast", alsoDetached: true },
 			{ name: "CODEX", model: "openai-codex/gpt-6-sol", route: "codex", fast: true, configured: "priority", expected: "priority" },
@@ -96,6 +105,11 @@ it("forwards Fast tiers via the native adapters on foreground and detached launc
 			{ name: "TIER_DENIED", model: "openai/gpt-6-sol", route: "responses", fast: true, configured: "ultrafast", expected: "ultrafast", diagnostic: /fixture tier unsupported/ },
 			{ name: "BAD_CONFIG", model: "openai/gpt-6-sol", fast: true, configured: "ultrafast", invalidConfig: true, diagnostic: /config\.asyncWidgetLayout/, alsoDetached: true },
 			{ name: "BAD_CONFIG_OFF", model: "openai/gpt-6-sol", route: "responses", fast: false, configured: "ultrafast", invalidConfig: true },
+			// A detached child loads the global Fast extension below; only an explicit `fast: false` drops its Fast tier.
+			{ name: "GLOBAL_FALSE", model: "openai/gpt-6-sol", route: "responses", fast: false, detachedOnly: true },
+			{ name: "GLOBAL_ULTRA_FALSE", model: "openai/gpt-6-sol", route: "responses", fast: false, configured: "priority", detachedOnly: true },
+			{ name: "GLOBAL_FLEX_FALSE", model: "openai/gpt-6-sol", route: "responses", fast: false, expected: "flex", detachedOnly: true },
+			{ name: "GLOBAL_OMITTED", model: "openai/gpt-6-sol", route: "responses", expected: "priority", detachedOnly: true },
 			{ name: "OPENAI_KEY", model: "openai/gpt-6-sol", route: "responses", fast: true, configured: "priority", expected: "priority" },
 		];
 		for (const entry of cases) {
@@ -107,7 +121,7 @@ it("forwards Fast tiers via the native adapters on foreground and detached launc
 			const [provider, id] = entry.model.split("/");
 			const agent = makeAgent("worker", { model: entry.model, tools: ["read"], inheritProjectContext: false, inheritGlobalContext: false, inheritSkills: false });
 			const fast = entry.fast === undefined ? {} : { fast: entry.fast };
-			for (const detached of entry.alsoDetached ? [false, true] : [false]) await t.test(`${entry.name} ${detached ? "detached" : "foreground"}`, async () => {
+			for (const detached of entry.detachedOnly ? [true] : entry.alsoDetached ? [false, true] : [false]) await t.test(`${entry.name} ${detached ? "detached" : "foreground"}`, async () => {
 				const tag = `WIRE_${entry.name}_${detached ? "BG" : "FG"}`;
 				const task = `${tag}: return the fixture response.`;
 				const { diagnostic } = entry;

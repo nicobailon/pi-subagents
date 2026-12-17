@@ -108,7 +108,8 @@ export interface ChildRuntimeConfig {
 	toolDiagnostic?: (diagnostic: ChildToolDiagnostic | undefined) => void;
 	/** Receives the runtime-acknowledged extension ids when the child run ends. */
 	runtimeAcknowledgements?: (ids: string[]) => void;
-	fast: boolean;
+	/** true requests the Fast tier; an explicit false strips a Fast tier another payload hook added; undefined leaves the payload alone. */
+	fast?: boolean;
 }
 
 export function childSupervisorMetadata(config: ChildRuntimeConfig): ChildSupervisorMetadata | undefined {

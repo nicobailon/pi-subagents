@@ -43,7 +43,7 @@ function readonlyConfig(config: ChildRuntimeConfig, capture?: OwnedCapture): str
 	const keys = dataKeys(config);
 	if (!keys) return undefined;
 	if (capture && (config.toolDiagnostic !== capture.toolDiagnostic || config.runtimeAcknowledgements !== capture.runtimeAcknowledgements)) return undefined;
-	if (config.fast !== false || config.fanoutChild !== false) return undefined;
+	if (config.fast === true || config.fanoutChild !== false) return undefined;
 	for (const key of keys) {
 		const value = Object.getOwnPropertyDescriptor(config, key)!.value;
 		if (["fast", "fanoutChild"].includes(key)) continue;

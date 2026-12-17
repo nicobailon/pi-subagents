@@ -15,7 +15,7 @@ import { cleanupSessionResources, registerSessionResourceCleanup } from "@earend
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { CHILD_COMMAND_TOOL, createChildCommandRuntime } from "./child-commands.ts";
 import { supervisorChannelDir } from "./child-tool-plan.ts";
-import { installChildFastMode } from "./child-fast-mode.ts";
+import { installChildFastMode, installChildFastOptOut } from "./child-fast-mode.ts";
 import { pinChildCacheRetention } from "../../shared/child-cache-retention.ts";
 import { assertChildThinkingApplied } from "../../shared/child-strict-thinking.ts";
 import { splitKnownThinkingSuffix, THINKING_LEVELS } from "../../shared/model-info.ts";
@@ -689,7 +689,8 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				let binding = true;
 				try {
 					assertChildThinkingApplied({ requested: resolvedModel?.thinkingLevel, session });
-					if (launch.runtime.fast) installChildFastMode(session, modelRuntime);
+					if (launch.runtime.fast === true) installChildFastMode(session, modelRuntime);
+					else if (launch.runtime.fast === false) installChildFastOptOut(session);
 					await session.bindExtensions({
 						mode: "print",
 						onError: (error) => {
