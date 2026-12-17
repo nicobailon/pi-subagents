@@ -778,7 +778,7 @@ describe("default child session factory", () => {
 });
 
 /** MCP connects after session_start. Its tool_call hook waits for the connection, not a separate registration timer. */
-function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add", "srv/add"]], connect?: Promise<void>) {
+function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add", "srv/add"]], connect?: Promise<void>, codemodeReach = ["mcp__srv"]) {
 	type Tool = { name: string; label?: string; exposure: string; reachesTools?: () => string[] };
 	type Handler = (event: { toolName?: string }, ctx: { signal?: AbortSignal }) => unknown;
 	const registry = new Map<string, string>();
@@ -786,11 +786,12 @@ function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add",
 	const handlers = new Map<string, Handler[]>();
 	const loaded: Array<{ name: string; replaceable?: boolean }> = [];
 	const lifecycle: string[] = [];
+	const startupReach: string[][] = [];
 	let allowlist: string[] = [];
 	const getAllTools = () => [...definitions.values()].filter(({ name }) => allowlist.includes(name));
 	const pi = stubPi({ bindExtensions: async () => { for (const handler of handlers.get("session_start") ?? []) await handler({}, {}); }, extensionRunner: { hasHandlers: () => true, emit: async () => { lifecycle.push("session_shutdown"); } }, dispose: () => { lifecycle.push("dispose"); }, getAllTools, getActiveToolNames: () => getAllTools().filter(({ exposure }) => exposure === "direct").map(({ name }) => name) });
 	Object.assign(pi, {
-		createCodemodeExtension: () => (api: { registerTool(tool: Tool): void }) => api.registerTool({ name: "codemode", exposure: "codemode", reachesTools: () => ["mcp__srv"] }),
+		createCodemodeExtension: () => (api: { registerTool(tool: Tool): void }) => api.registerTool({ name: "codemode", exposure: "codemode", reachesTools: () => codemodeReach }),
 		createMcpExtension: () => (api: { registerTool(tool: Tool): void; on(type: string, handler: Handler): void; getAllTools(): Tool[] }) => {
 			let ready: Promise<void>;
 			api.on("session_start", () => {
@@ -800,7 +801,9 @@ function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add",
 				})();
 			});
 			api.on("tool_call", async (event, ctx) => {
-				assert.ok(api.getAllTools().find(({ name }) => name === event.toolName)?.reachesTools, "MCP must see the host-owned readiness metadata despite the child allowlist");
+				const reach = api.getAllTools().find(({ name }) => name === event.toolName)?.reachesTools;
+				assert.ok(reach, "MCP must see the host-owned readiness metadata despite the child allowlist");
+				startupReach.push(reach());
 				if (ctx.signal?.aborted) return;
 				let onAbort: () => void;
 				try {
@@ -827,7 +830,7 @@ function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add",
 	} as unknown as PiCodingAgentModule["DefaultResourceLoader"];
 	const createSession = pi.createAgentSession;
 	pi.createAgentSession = ((options: { tools?: string[] }) => { allowlist = options.tools ?? []; return createSession(options); }) as PiCodingAgentModule["createAgentSession"];
-	return { pi, registry, definitions, loaded, lifecycle };
+	return { pi, registry, definitions, loaded, lifecycle, startupReach };
 }
 
 describe("selected built-in MCP tools in a child session", () => {
@@ -839,6 +842,21 @@ describe("selected built-in MCP tools in a child session", () => {
 		assert.deepEqual(mcp.loaded, [{ name: "mcp", replaceable: true }]);
 		assert.deepEqual([...mcp.registry], [["mcp__srv__echo", "direct"], ["mcp__srv__add", "hidden"]]);
 		assert.equal(mcp.definitions.get("codemode")?.exposure, "hidden", "the readiness metadata must not grant codemode");
+	});
+
+	it("probes with server namespaces when Pi's codemode reports no reach", async () => {
+		const tools = [["mcp__test_srv__lookup_mcp_other", "test-srv/lookup_mcp_other"], ["mcp__test_srv__echo", "test-srv/echo"]];
+		const mcp = builtinMcpPi(tools, undefined, []);
+		const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => mcp.pi });
+		await factory.create({
+			...stubLaunch,
+			tools: tools.map(([name]) => name!),
+			builtinMcpTools: tools.map(([name, selector]) => ({ name: name!, selector: selector! })),
+		});
+
+		// Pi's substring match would also wait for "other" if given the full name of the lookup tool.
+		assert.deepEqual(mcp.startupReach, [["mcp__test_srv"]]);
+		assert.deepEqual(mcp.definitions.get("codemode")?.reachesTools?.(), []);
 	});
 
 	it("grants a server's tools for its configured name and for its `-`→`_` form", async () => {
