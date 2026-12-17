@@ -150,10 +150,15 @@ export function resolveParallelHandoffChild(input: {
 }
 
 function resolveExistingPath(candidate: string): string {
+	// git records the long repo root; only native realpath expands a Windows 8.3 short cwd to match it.
 	try {
-		return fs.realpathSync(candidate);
+		return fs.realpathSync.native(candidate);
 	} catch {
-		return path.resolve(candidate);
+		try {
+			return fs.realpathSync(candidate);
+		} catch {
+			return path.resolve(candidate);
+		}
 	}
 }
 
