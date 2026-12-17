@@ -2416,6 +2416,13 @@ setInterval(() => {}, 1000);
 		const revived = readJson(recoveryDescriptorPath(ASYNC_DIR, id)) as { share?: boolean; artifactConfig?: { enabled?: boolean } };
 		assert.equal(revived.share, false);
 		assert.equal(revived.artifactConfig?.enabled, false);
+
+		// A later resume that names no budget keeps the one the previous resume set, as the tool budget does.
+		mockPi.onCall({ output: "resumed again" });
+		const again = await executor.execute("resume-options-again", { action: "resume", id, message: "Continue", acceptance: false }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }>; details: { asyncId?: string; usageBudget?: { tokens?: { hard?: number } } } };
+		assert.equal(again.isError, undefined, again.content[0]?.text);
+		assert.equal(again.details.usageBudget?.tokens?.hard, 1_000_000);
+		assert.equal((await readAsyncPayload(again.details.asyncId!)).success, true);
 	});
 
 	it("refuses a resume with async false, a context other than the run's own, or an invalid usage budget, before anything launches", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {

@@ -2575,7 +2575,7 @@ async function resumeAsyncRun(input: {
 		...(resumeTimeout.timeoutMs !== undefined ? { timeoutMs: resumeTimeout.timeoutMs } : {}),
 		...(input.absoluteDeadlineAt !== undefined ? { absoluteDeadlineAt: input.absoluteDeadlineAt } : {}),
 		...(input.params.toolBudget !== undefined ? { toolBudget: input.params.toolBudget } : {}),
-		...(resumeUsageBudget.budget ? { usageBudget: resumeUsageBudget.budget } : {}),
+		...(resumeUsageBudget.budget ?? recoveryDescriptor?.usageBudget ? { usageBudget: resumeUsageBudget.budget ?? recoveryDescriptor?.usageBudget } : {}),
 		nestedRoute,
 		revivedNestedScopes,
 		// Recovery descriptors, remembered foreground runs, and current workflow roots
