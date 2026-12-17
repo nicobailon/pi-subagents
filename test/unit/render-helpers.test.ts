@@ -270,6 +270,14 @@ function singleCard(running: ReturnType<typeof runningResult>, expanded: boolean
 	} as never, { expanded }, renderTheme as never), mapText);
 }
 
+test("a foreground card pairs the dispatched model with the reply's thinking level", () => {
+	const running = runningResult("worker", { thinking: "low", progressThinking: "high" });
+	const routed = { ...running, model: "router/auto:low", progress: { ...running.progress, model: "provider/physical" } };
+	for (const expanded of [false, true]) {
+		assert.match(singleCard(routed, expanded, theme), /provider\/physical · thinking high/);
+	}
+});
+
 test("a running single card glyph takes the thinking color of its child's recorded level", () => {
 	const cases: Array<[string, ReturnType<typeof runningResult>, string]> = [
 		["level recorded on the result", runningResult("reviewer", { thinking: "low" }), "thinking:low"],
