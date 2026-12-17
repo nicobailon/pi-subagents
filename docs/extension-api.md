@@ -180,7 +180,7 @@ An entry's optional `activity` says what that child is doing now: its latest pro
 
 The DTO intentionally never exposes run, async, or tool IDs. Clients must ignore unknown fields and fall back to status text when the capability is absent.
 
-`data.asyncSnapshot` is a separate bounded projection included on successful status replies when available. Its `runs[].id` contains the async run id; unlike the fleet DTO, it is not an opaque display key. Fleet keys remain opaque and must not be interpreted as run or async identifiers.
+`data.asyncSnapshot` is a separate bounded projection included on successful status replies when available. Its `runs[].id` contains the async run id; unlike the fleet DTO, it is not an opaque display key. A workflow child with its own async run is listed under its workflow as a step node whose `id` is the lane key; that node's `runId` is the child's async run id. Fleet keys remain opaque and must not be interpreted as run or async identifiers.
 
 ### Scope
 
