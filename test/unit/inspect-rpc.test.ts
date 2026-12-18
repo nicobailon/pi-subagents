@@ -615,6 +615,32 @@ describe("inspect-rpc reply content", () => {
 		assert.equal(reply.finalOutput, undefined);
 		assert.deepEqual(reply.messages?.filter((message) => message.role === "assistant"), []);
 	});
+	it("keeps failed session-backed children inspectable when the terminal assistant message is only an acceptance report", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-failed-acceptance-only-"));
+		const childSession = path.join(root, "failed-acceptance-only-session.jsonl");
+		fs.writeFileSync(childSession, [
+			JSON.stringify({ message: userMessage("Run check") }),
+			JSON.stringify({ message: toolCallMessage("bash", { command: "npm test" }) }),
+			JSON.stringify({ message: assistantMessage("```acceptance-report\n{\"criteriaSatisfied\":[]}\n```") }),
+		].join("\n") + "\n", "utf-8");
+		const { resultsDir } = makeRun(root, {
+			runId: "run-failed-acceptance-only",
+			state: "failed",
+			mode: "workflow",
+			steps: [{ agent: "worker", status: "failed", error: "Acceptance check failed", workflowKey: "worker", startedAt: 100, endedAt: 150, sessionFile: childSession }],
+		});
+		recordWaitCompletion(makeState(root), "run-failed-acceptance-only", {
+			runId: "run-failed-acceptance-only",
+			sessionId: SESSION_ID,
+			results: [{ sessionFile: childSession }],
+		}, Date.now(), 60_000, { resultsDir, sessionId: SESSION_ID });
+		const reply = buildInspectReply({ requestId: "r-failed-acceptance-only", asyncId: "run-failed-acceptance-only", childId: "worker" }, makeDeps(root, resultsDir));
+		assert.equal(reply.error, undefined);
+		assert.equal(reply.status, "failed");
+		assert.equal(reply.task, "Run check");
+		assert.equal(reply.finalOutput, undefined);
+		assert.deepEqual(reply.messages?.map((message) => message.kind), ["text", "toolCall"]);
+	});
 	it("reports an internal error when a current-version replay record fails validation", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-replay-invalid-"));
 		const runId = "run-replay-invalid";

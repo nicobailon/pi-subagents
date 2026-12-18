@@ -222,7 +222,7 @@ function readOutputArtifact(outputPath: string): { output?: string; errorText?: 
 	}
 }
 
-function readSessionBackedOutput(sessionPath: string, trustedRoots: string[], trustedSessionFileRoot?: string): { output?: string } {
+function readSessionBackedOutput(sessionPath: string, trustedRoots: string[], trustedSessionFileRoot?: string): { output?: string; resolved?: boolean } {
 	if (trustedRoots.length === 0 && !trustedSessionFileRoot) return {};
 	// The archive retains the child's session file as its output record. The
 	// final answer is the terminal assistant message's text — all text parts
@@ -235,10 +235,10 @@ function readSessionBackedOutput(sessionPath: string, trustedRoots: string[], tr
 		.map((part) => stripAcceptanceReport(part.text))
 		.filter((text) => text.trim().length > 0);
 	const output = stripAcceptanceReport(parts.join("\n"));
-	return output.trim() ? { output } : {};
+	return output.trim() ? { output, resolved: true } : { resolved: true };
 }
 
-function readResultOutput(resultsDir: string, sessionId: string, runId: string, stepIndex: number | undefined, trustedRoots: string[], stepAgent: string | undefined, now: () => number, trustedSessionFileRoot?: string): { output?: string; errorText?: string } {
+function readResultOutput(resultsDir: string, sessionId: string, runId: string, stepIndex: number | undefined, trustedRoots: string[], stepAgent: string | undefined, now: () => number, trustedSessionFileRoot?: string): { output?: string; errorText?: string; resolved?: boolean } {
 	const resultPath = resultPayloadPathForSessionRun(resultsDir, sessionId, runId);
 	if (resultPath) return resultOutput(JSON.parse(fs.readFileSync(resultPath, "utf-8")) as unknown, stepIndex);
 	// Read the raw record first: readCompletionReplay best-effort deletes
@@ -418,7 +418,7 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 
 		const result = readResultOutput(resultsDir, node.status.sessionId ?? currentSessionId, node.status.runId, node.stepIndex, trustedRoots, step?.agent, deps.now ?? Date.now, deps.state?.trustedSessionFileRoot);
 		const failedText = step?.error ?? node.status.error;
-		if (result.output === undefined && result.errorText === undefined && failedText !== undefined) {
+		if (!result.resolved && result.output === undefined && result.errorText === undefined && failedText !== undefined) {
 			return errorReply(request, "internal", "Inspection could not read the async run artifacts.");
 		}
 		const finalOutputRaw = result.output ?? result.errorText;
