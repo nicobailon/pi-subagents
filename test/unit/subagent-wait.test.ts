@@ -1747,4 +1747,191 @@ describe("subagent wait action", () => {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	it("attributes async completion usage per model and keeps only the residual on the wait result", async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-usage-"));
+		try {
+			const asyncRoot = path.join(root, "runs");
+			const resultsDir = path.join(root, "results");
+			const state = makeState("sess-1");
+			writeStatus(asyncRoot, "run-a", "running", { sessionId: "sess-1", pid: 999999 });
+			const entries: any[] = [];
+			const appended: any[] = [];
+			const pi = {
+				appendUsage(record: any) {
+					appended.push(record);
+					entries.push({ type: "usage", kind: record.kind, provider: record.provider, model: record.model, usage: record.usage, ...(record.note ? { note: record.note } : {}) });
+				},
+				appendEntry(customType: string, data?: unknown) {
+					entries.push({ type: "custom", customType, data });
+				},
+			};
+			const sessionManager = { getEntries: () => entries };
+			const full = {
+				input: 100,
+				output: 50,
+				cacheRead: 25,
+				cacheWrite: 5,
+				totalTokens: 180,
+				cost: { input: 0.001, output: 0.002, cacheRead: 0.003, cacheWrite: 0.004, total: 0.01, totalFromProvider: true },
+				cacheWrite1h: 2,
+				reasoning: 10,
+			};
+			const writeResult = () => {
+				fs.mkdirSync(resultsDir, { recursive: true });
+				fs.writeFileSync(path.join(resultsDir, "run-a.json"), JSON.stringify({
+					id: "run-a",
+					runId: "run-a",
+					sessionId: "sess-1",
+					agent: "worker",
+					mode: "single",
+					state: "complete",
+					success: true,
+					results: [
+						{
+							agent: "worker",
+							runId: "child-a",
+							success: true,
+							outputState: "present",
+							output: "done",
+							model: "anthropic/claude-sonnet-4-5",
+							usage: { input: 100, output: 50, cacheRead: 25, cacheWrite: 5, cost: 0.01, turns: 1 },
+							modelUsage: [{ provider: "anthropic", model: "claude-sonnet-4-5", usage: full, origin: "assistant" }],
+						},
+						{
+							agent: "external",
+							runId: "child-external",
+							success: true,
+							outputState: "present",
+							output: "done",
+							usage: { input: 7, output: 3, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1 },
+						},
+					],
+				}), "utf-8");
+			};
+			let polls = 0;
+			const deps = baseDeps(root, state, {
+				sleep: async () => {
+					polls++;
+					if (polls === 1) {
+						writeStatus(asyncRoot, "run-a", "complete", { sessionId: "sess-1" });
+						writeResult();
+					}
+				},
+				usageAccounting: { pi, sessionManager },
+			});
+			const result = await waitForSubagents({ all: true }, undefined, deps);
+			assert.equal(result.isError, undefined, textOf(result));
+			assert.deepEqual(result.usage, {
+				input: 7,
+				output: 3,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 10,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 },
+			});
+			assert.equal(appended.length, 1);
+			assert.equal(appended[0].kind, "subagent");
+			assert.equal(appended[0].provider, "anthropic");
+			assert.equal(appended[0].model, "claude-sonnet-4-5");
+			assert.deepEqual(appended[0].usage, full);
+			assert.deepEqual(result.details.completions?.[0]?.results?.[0]?.usage, { input: 100, output: 50, cacheRead: 25, cacheWrite: 5, cost: 0.01, turns: 1 });
+
+			const replay = await waitForSubagents({ id: "run-a" }, undefined, deps);
+			assert.equal(replay.usage, undefined);
+			assert.equal(appended.length, 1);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("attributes workflow child model usage once per child and leaves no residual", async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-workflow-usage-"));
+		try {
+			const asyncRoot = path.join(root, "runs");
+			const resultsDir = path.join(root, "results");
+			const state = makeState("sess-1");
+			writeStatus(asyncRoot, "run-a", "running", { sessionId: "sess-1", pid: 999999 });
+			const entries: any[] = [];
+			const appended: any[] = [];
+			const pi = {
+				appendUsage(record: any) {
+					appended.push(record);
+					entries.push({ type: "usage", kind: record.kind, provider: record.provider, model: record.model, usage: record.usage, ...(record.note ? { note: record.note } : {}) });
+				},
+				appendEntry(customType: string, data?: unknown) {
+					entries.push({ type: "custom", customType, data });
+				},
+			};
+			const sessionManager = { getEntries: () => entries };
+			const firstUsage = {
+				input: 100,
+				output: 50,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 150,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+			};
+			const secondUsage = {
+				input: 40,
+				output: 20,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 60,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.004 },
+			};
+			const writeResult = () => {
+				fs.mkdirSync(resultsDir, { recursive: true });
+				fs.writeFileSync(path.join(resultsDir, "run-a.json"), JSON.stringify({
+					id: "run-a",
+					runId: "run-a",
+					sessionId: "sess-1",
+					agent: "workflow",
+					mode: "workflow",
+					state: "complete",
+					success: true,
+					results: [
+						{
+							agent: "worker",
+							runId: "child-a",
+							success: true,
+							outputState: "present",
+							output: "first done",
+							usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 0 },
+							modelUsage: [{ provider: "anthropic", model: "claude-sonnet-4-5", usage: firstUsage, origin: "assistant" }],
+						},
+						{
+							agent: "worker",
+							runId: "child-b",
+							success: true,
+							outputState: "present",
+							output: "second done",
+							usage: { input: 40, output: 20, cacheRead: 0, cacheWrite: 0, cost: 0.004, turns: 0 },
+							modelUsage: [{ provider: "openai", model: "gpt-5-mini", usage: secondUsage, origin: "assistant" }],
+						},
+					],
+				}), "utf-8");
+			};
+			let polls = 0;
+			const deps = baseDeps(root, state, {
+				sleep: async () => {
+					polls++;
+					if (polls === 1) {
+						writeStatus(asyncRoot, "run-a", "complete", { sessionId: "sess-1", mode: "workflow" });
+						writeResult();
+					}
+				},
+				usageAccounting: { pi, sessionManager },
+			});
+			const result = await waitForSubagents({ all: true }, undefined, deps);
+			assert.equal(result.isError, undefined, textOf(result));
+			assert.equal(result.usage, undefined);
+			assert.deepEqual(appended.map(({ provider, model }) => ({ provider, model })), [
+				{ provider: "anthropic", model: "claude-sonnet-4-5" },
+				{ provider: "openai", model: "gpt-5-mini" },
+			]);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
 });

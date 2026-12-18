@@ -145,6 +145,7 @@ import { asyncStatusChildIdentity } from "../shared/child-identity.ts";
 import { initialToolBudgetState, isToolBudgetBlockedMessage, toolBudgetState } from "../shared/tool-budget.ts";
 import { toolTimeoutCallKey } from "../shared/tool-timeout.ts";
 import { usageBudgetExceededMessage, usageBudgetState } from "../shared/usage-budget.ts";
+import { mergeModelUsageAttributions } from "../shared/usage-attribution.ts";
 import { formatParallelHandoffError, formatParallelHandoffReference, parallelHandoffPath, writeParallelHandoffGroup, writeWorktreeSetupHandoff } from "../shared/parallel-handoff.ts";
 import { resolveWatchdogConfig } from "../../watchdog/settings.ts";
 import type { SessionLeaseRequest } from "../shared/session-lease.ts";
@@ -258,6 +259,8 @@ interface StepResult {
 	success?: boolean;
 	exitCode: number | null;
 	usage?: Usage;
+	/** Exact per-provider/model usage from the child session, when available. */
+	modelUsage?: import("../../shared/types.ts").ModelUsageAttribution[];
 	savedOutputPath?: string;
 	skipped?: boolean;
 	interrupted?: boolean;
@@ -795,6 +798,7 @@ export async function runSingleStepInner(
 				contextOverflow: imported.contextOverflow,
 				totalCost: imported.totalCost,
 				usage: imported.usage,
+				modelUsage: imported.modelUsage,
 				structuredOutput: timedOut || stopped ? undefined : imported.structuredOutput,
 				structuredOutputPath: timedOut || stopped ? undefined : imported.structuredOutputPath,
 				structuredOutputSchemaPath: timedOut || stopped ? undefined : imported.structuredOutputSchemaPath,
@@ -1094,6 +1098,7 @@ export async function runSingleStepInner(
 
 	let contextOverflow = false;
 	const aggregateUsage = emptyUsage();
+	const aggregateModelUsage: NonNullable<RunChildSessionResult["modelUsage"]> = [];
 	let launched = false;
 	let recoveryTask = task;
 	let stagedIndexBaseline: string | undefined;
@@ -1234,6 +1239,7 @@ export async function runSingleStepInner(
 		aggregateUsage.cacheWrite += run.usage.cacheWrite;
 		aggregateUsage.cost += run.usage.cost;
 		aggregateUsage.turns += run.usage.turns;
+		if (run.modelUsage?.length) aggregateModelUsage.push(...run.modelUsage);
 		// A parked run still owes output diagnostics when it actually finishes.
 		// Stopped/timedOut runs already have terminal failures, so terminal output diagnostics are deferred.
 		const terminalDiagnosticsEligible = !run.interrupted && !run.stopped && !run.timedOut;
@@ -1384,6 +1390,9 @@ export async function runSingleStepInner(
 		}
 		break singleLaunch;
 	}
+
+	const mergedModelUsage = mergeModelUsageAttributions(aggregateModelUsage);
+	if (finalResult && mergedModelUsage.length > 0) finalResult.modelUsage = mergedModelUsage;
 
 	const rawOutput = finalResult?.finalOutput ?? "";
 	const structuredText = finalResult?.structuredOutput === undefined ? undefined : JSON.stringify(finalResult.structuredOutput, null, 2);
@@ -1551,6 +1560,7 @@ export async function runSingleStepInner(
 		contextOverflow: contextOverflow || undefined,
 		totalCost: costSummaryFromUsage(usage),
 		usage,
+		modelUsage: finalResult?.modelUsage,
 		artifactPaths,
 		savedOutputPath: finalizedOutput.savedPath,
 		outputSaveError: [resolvedOutput.saveError, artifactErrors.outputSaveError].filter(Boolean).join("\n") || undefined,
@@ -5094,6 +5104,7 @@ export async function runSubagent(
 				contextOverflow: r.contextOverflow,
 				totalCost: r.totalCost,
 				usage: r.usage,
+				modelUsage: r.modelUsage,
 				artifactPaths: r.artifactPaths,
 				savedOutputPath: r.savedOutputPath,
 				outputSaveError: r.outputSaveError,

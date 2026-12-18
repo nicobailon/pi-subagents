@@ -1,6 +1,6 @@
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Message } from "@earendil-works/pi-ai";
+import type { Message, Usage as PiUsage } from "@earendil-works/pi-ai";
 import type { SubagentDelegationProviderDiagnostics } from "../api/delegation.ts";
 import type { AgentConfig } from "../agents/agents.ts";
 import type { FSWatcher } from "node:fs";
@@ -271,6 +271,23 @@ export interface Usage {
 	cacheWrite: number;
 	cost: number;
 	turns: number;
+}
+
+/**
+ * One model's share of a child's usage, derived from the child session's own
+ * entries. `usage` keeps Pi's full shape (cost components and optional splits)
+ * so it can be recorded with `appendUsage` without losing information.
+ *
+ * `origin` distinguishes the child's own assistant messages from usage entries
+ * written by nested subagents or other extensions. The child total pi-subagents
+ * reports is the assistant-message total, so nested/usage-entry attribution is
+ * only used when it fits inside that total.
+ */
+export interface ModelUsageAttribution {
+	provider: string;
+	model: string;
+	usage: PiUsage;
+	origin?: "assistant" | "usage";
 }
 
 export interface ToolBudgetConfig {
@@ -1300,6 +1317,10 @@ export interface SingleResult {
 	 * result row's array position.
 	 */
 	index: number;
+	/** Exact per-provider/model usage from the child session, when available. */
+	modelUsage?: ModelUsageAttribution[];
+	/** Best-effort warning from model attribution; child totals and result status are unchanged. */
+	modelUsageError?: string;
 	/** Workflow child key that owns this result when returned from workflow details. */
 	workflowKey?: string;
 	/** Workflow child run id that produced this result; resumed rounds share a session file but not a run id. */
@@ -1406,6 +1427,10 @@ export interface WaitCompletionChild {
 	runId?: string;
 	/** Bounded accounting projection used by /subagent-cost after async completion. */
 	usage?: Usage;
+	/** Per-model child usage from the producer's session, when available. */
+	modelUsage?: ModelUsageAttribution[];
+	/** Runner type, so external CLI children can use their known model as a fallback. */
+	runnerType?: string;
 	sessionFile?: string;
 	success?: boolean;
 	outputState?: SubagentOutputState;
@@ -1415,6 +1440,7 @@ export interface WaitCompletionChild {
 	structuredOutputPath?: string;
 	error?: string;
 	model?: string;
+	requestedModel?: string;
 	contextOverflow?: boolean;
 	artifactPaths?: Partial<ArtifactPaths>;
 	timeoutRecovery?: TimeoutRecoveryProjection;
@@ -2254,6 +2280,8 @@ export interface ForegroundResumeChild {
 	toolCount?: number;
 	exitCode?: number;
 	error?: string;
+	/** Best-effort model-attribution warning; result totals are unchanged. */
+	modelUsageError?: string;
 	finalOutput?: string;
 	outputState?: SubagentOutputState;
 	/** True when the output is unfinished streamed text recovered after a timeout or child error. */

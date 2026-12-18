@@ -520,6 +520,7 @@ function foregroundRecentDetail(item: Extract<FleetItem, { kind: "foreground-rec
 		child.sessionFile ? `Session: ${child.sessionFile}` : undefined,
 		child.transcriptPath ? `Transcript file: ${child.transcriptPath}` : undefined,
 		child.error ? `Error: ${child.error}` : undefined,
+		child.modelUsageError ? `Usage attribution warning: ${child.modelUsageError}` : undefined,
 		child.outputSaveError ? `Output warning: ${child.outputSaveError}` : undefined,
 		child.transcriptError ? `Transcript warning: ${child.transcriptError}` : undefined,
 		"",

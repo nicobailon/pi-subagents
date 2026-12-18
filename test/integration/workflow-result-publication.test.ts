@@ -259,4 +259,40 @@ describe("host workflow result publication", { skip: !available }, () => {
 		}
 	});
 	}
+
+	it("publishes a workflow child's per-model usage in the async result", async () => {
+		mockPi.onCall({
+			jsonl: [{
+				type: "message_end",
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text: "workflow child done" }],
+					provider: "mock",
+					model: "test-model",
+					stopReason: "stop",
+					usage: {
+						input: 100,
+						output: 50,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 150,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 },
+					},
+				},
+			}],
+		});
+		const executor = createSubagentExecutor!({ pi: { events: createEventBus(), getSessionName: () => undefined }, state: { baseCwd: tempDir, currentSessionId: null, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null },
+			config: {}, asyncByDefault: false, tempArtifactsDir: tempDir, getSubagentSessionRoot: () => tempDir, expandTilde: (p: string) => p, discoverAgents: () => ({ agents: [makeAgent("worker")] }),
+		});
+		const launch = await executor.execute("workflow-model-usage", {
+			async: true,
+			mission: false,
+			workflowScript: 'return await runs.run("child", { agent: "worker", task: "Attribute this child", acceptance: false, output: false });',
+		}, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+		assert.notEqual(launch.isError, true, launch.content[0]?.text);
+		const payload = await readAsyncPayload(launch.details.asyncId!);
+		assert.equal(payload.success, true, payload.error);
+		assert.equal(payload.results[0]?.modelUsage?.[0]?.provider, "mock");
+		assert.equal(payload.results[0]?.modelUsage?.[0]?.model, "test-model");
+	});
 });

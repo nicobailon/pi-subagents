@@ -28,6 +28,7 @@ import { createReportedChildSessionInput, type InProcessChildLaunch } from "../s
 import { createPartialOutputTracker, formatPartialOutput, type PartialOutputCause } from "../shared/partial-output.ts";
 import { childSessionHasQueuedMessages, projectChildSessionEventForJson, type ChildSession, type ChildSessionEvent, type ChildSessionFactory } from "../shared/child-session.ts";
 import { reconcileAttemptUsage } from "../shared/usage-reconciliation.ts";
+import { captureChildModelUsageBaseline, collectChildModelUsage, type ChildModelUsageBaseline } from "../shared/usage-attribution.ts";
 import { isOrdinaryToolForMidToolExit } from "../shared/process-signal.ts";
 import { STRUCTURED_OUTPUT_FOLLOW_UP } from "../shared/structured-output.ts";
 import { formatSteerMessage } from "../shared/subagent-prompt-runtime.ts";
@@ -113,6 +114,10 @@ export interface RunChildSessionResult {
 	exitCode: number;
 	messages: Message[];
 	usage: Usage;
+	/** Exact per-provider/model usage from the child session, when available. */
+	modelUsage?: import("../../shared/types.ts").ModelUsageAttribution[];
+	/** Best-effort attribution warning; the child totals are still reported in full. */
+	modelUsageError?: string;
 	toolCount: number;
 	durationMs: number;
 	model?: string;
@@ -196,6 +201,7 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 		let toolCount = 0;
 		let session: ChildSession | undefined;
 		let messageBaseline: number | undefined;
+		let modelUsageBaseline: ChildModelUsageBaseline | undefined;
 		const acceptedSteers: Array<{ request: SteerRequest; text: string }> = [];
 		let unsubscribe: (() => void) | undefined;
 		let settled = false;
@@ -615,6 +621,13 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 			const terminalUsage = session && messageBaseline !== undefined
 				? reconcileAttemptUsage(usage, session.messages, messageBaseline)
 				: usage;
+			const attribution = session && modelUsageBaseline
+				? collectChildModelUsage(session, modelUsageBaseline)
+				: undefined;
+			const modelUsage = attribution?.modelUsage.length ? attribution.modelUsage : undefined;
+			if (attribution?.error) {
+				input.writeOutputLine(`[pi-subagents] Per-model usage fell back to assistant messages: ${attribution.error}`);
+			}
 			const closed = finish();
 			const completedOutput = getFinalOutput(messages);
 			// Text still streaming at a timeout or thrown session error never reached a
@@ -664,6 +677,8 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 					exitCode,
 					messages,
 					usage: terminalUsage,
+					modelUsage,
+					modelUsageError: attribution?.error,
 					toolCount,
 					durationMs: Date.now() - startedAt,
 					model,
@@ -755,7 +770,8 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 				if (interrupted || timedOut || stopped) {
 					abortChild();
 				} else {
-					messageBaseline = created.messages.length;
+					modelUsageBaseline = captureChildModelUsageBaseline(created);
+					messageBaseline = modelUsageBaseline.messages;
 					await created.prompt(input.prompt);
 				}
 				// A structured child that finished normally without calling structured_output gets one more turn (#2997).

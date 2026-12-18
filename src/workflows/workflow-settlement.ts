@@ -4,6 +4,7 @@ import type {
 	WorkflowTerminalOutcome,
 	WorkflowTerminalResolution,
 	Usage,
+	ModelUsageAttribution,
 } from "../shared/types.ts";
 import type { WorkflowReceipt } from "./workflow-receipt.ts";
 import { workflowChildSummary } from "./workflow-child-summary.ts";
@@ -24,6 +25,7 @@ export interface WorkflowPublicChild {
 	sessionName?: string;
 	runId?: string;
 	usage?: Usage;
+	modelUsage?: ModelUsageAttribution[];
 	sessionFile?: string;
 	output: string;
 	outputState: "present" | "absent";
