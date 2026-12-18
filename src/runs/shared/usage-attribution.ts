@@ -227,7 +227,7 @@ export function collectModelUsageFromEntries(entries: readonly SessionEntry[]): 
 }
 
 /** Same extraction for a live message stream when session entries are unavailable. */
-export function collectModelUsageFromMessages(messages: readonly unknown[]): ModelUsageAttribution[] {
+function collectModelUsageFromMessages(messages: readonly unknown[]): ModelUsageAttribution[] {
 	return collectModelUsageFromEntries(messages.map((message, index) => ({
 		type: "message",
 		id: `message-${index}`,
@@ -235,6 +235,56 @@ export function collectModelUsageFromMessages(messages: readonly unknown[]): Mod
 		timestamp: new Date(0).toISOString(),
 		message: message as SessionMessageEntry["message"],
 	}) as SessionEntry));
+}
+
+/** The parts of a child session that per-model attribution reads. */
+export interface ChildModelUsageSource {
+	readonly messages: readonly unknown[];
+	/** Absent for sessions without a local session manager, such as Herdr- and Rex-placed children. */
+	readSessionEntries?(): readonly SessionEntry[];
+}
+
+/** Where a child attempt's attribution starts; recorded just before its prompt. */
+export interface ChildModelUsageBaseline {
+	messages: number;
+	/** Undefined when the session has no entry reader or reading entries failed. */
+	entries?: number;
+	/** Why the session entries could not be read at the baseline. */
+	entryReadError?: string;
+}
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** Records the message and entry positions an attempt's attribution starts from, keeping any entry-read error. */
+export function captureChildModelUsageBaseline(session: ChildModelUsageSource): ChildModelUsageBaseline {
+	if (!session.readSessionEntries) return { messages: session.messages.length };
+	try {
+		return { messages: session.messages.length, entries: session.readSessionEntries().length };
+	} catch (error) {
+		return { messages: session.messages.length, entryReadError: `Could not read child session entries: ${errorText(error)}` };
+	}
+}
+
+/**
+ * Per-model usage for one attempt. Session entries are exact (they include usage
+ * entries nested subagents recorded); without them the attempt's assistant
+ * messages still carry provider and model. A failed entry read falls back to
+ * messages and is returned as `error` so the caller can report it.
+ */
+export function collectChildModelUsage(session: ChildModelUsageSource, baseline: ChildModelUsageBaseline): { modelUsage: ModelUsageAttribution[]; error?: string } {
+	let error = baseline.entryReadError;
+	if (baseline.entries !== undefined && session.readSessionEntries) {
+		try {
+			const entries = session.readSessionEntries();
+			if (entries.length > 0) return { modelUsage: collectModelUsageFromEntries(entries.slice(baseline.entries)) };
+		} catch (readError) {
+			error = `Could not read child session entries: ${errorText(readError)}`;
+		}
+	}
+	const modelUsage = collectModelUsageFromMessages(session.messages.slice(baseline.messages));
+	return error ? { modelUsage, error } : { modelUsage };
 }
 
 /** Merge per-model attributions, preserving provider/model/origin identity and full usage shape. */
@@ -375,6 +425,7 @@ interface AccountingState {
 	total?: Usage;
 	byModel: Map<string, PiUsage>;
 	sawMarker: boolean;
+	readFailed: boolean;
 }
 
 const memoryAccounting = new WeakMap<UsageAppendApi, Map<string, { total: Usage; byModel: Map<string, PiUsage> }>>();
@@ -397,11 +448,12 @@ function readAccountingState(
 	sessionManager: Pick<SessionManager, "getEntries"> | undefined,
 	marker: string,
 ): AccountingState {
-	const state: AccountingState = { byModel: new Map(), sawMarker: false };
+	const state: AccountingState = { byModel: new Map(), sawMarker: false, readFailed: false };
 	let entries: readonly SessionEntry[] = [];
 	try {
 		entries = sessionManager?.getEntries() ?? [];
 	} catch {
+		state.readFailed = true;
 		entries = [];
 	}
 	for (const entry of entries) {
@@ -576,6 +628,11 @@ export function recordSubagentUsage(input: RecordSubagentUsageInput): RecordSuba
 		return { residual: { ...total }, appended: [], alreadyAccounted: false };
 	}
 	const state = readAccountingState(pi, input.sessionManager, marker);
+	if (state.readFailed && !memoryState(pi, marker)) {
+		// The session may already carry this marker, but it cannot be read. Leave the
+		// total in residual instead of appending a possibly duplicate attribution.
+		return { residual: { ...total }, appended: [], alreadyAccounted: false };
+	}
 	if (state.total && usageEquals(state.total, total)) {
 		return { residual: emptyUsage(), appended: [], alreadyAccounted: true };
 	}

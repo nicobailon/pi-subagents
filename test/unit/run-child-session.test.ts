@@ -459,3 +459,80 @@ it("records tool updates in the child event log without their raw partial output
 	assert.equal(recorded.some((event) => JSON.stringify(event).includes(secret)), false);
 	assert.deepEqual(recorded.find((event) => event.type === "tool_execution_end")?.result, redacted);
 });
+
+for (const mode of ["foreground", "background"] as const) {
+	it(`${mode}: attributes assistant-message usage when the child has no entry reader`, { timeout: 10_000 }, async () => {
+		let listener: Parameters<ChildSession["subscribe"]>[0] = () => {};
+		const messages: ChildSession["messages"] = [];
+		const session: ChildSession = {
+			subscribe(handler) { listener = handler; return () => {}; },
+			async prompt() {
+				const message = {
+					...fauxAssistantMessage("Done"),
+					provider: "mock",
+					model: "test-model",
+					usage: {
+						input: 100,
+						output: 50,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 150,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 },
+					},
+				};
+				messages.push(message);
+				listener({ type: "message_end", message });
+				listener({ type: "agent_end", messages });
+				listener({ type: "agent_settled" });
+			},
+			async steer() {}, async followUp() {}, async abort() {}, async dispose() {},
+			messages, sessionId: "usage-message-fallback", modelId: "mock/test-model",
+		};
+		const factory: ChildSessionFactory = { create: async () => session, async dispose() {} };
+		const result = mode === "foreground"
+			? await runSync(process.cwd(), makeAgentConfigs(["worker"]), "worker", "Finish", { childSessionFactory: factory })
+			: await runChildSession({ factory, launch, prompt: "Finish", appendChildEvent() {}, writeOutputLine() {} });
+		assert.equal(result.exitCode, 0, result.error);
+		assert.equal(result.modelUsage?.[0]?.provider, "mock");
+		assert.equal(result.modelUsage?.[0]?.model, "test-model");
+		assert.equal(result.modelUsageError, undefined);
+	});
+
+	it(`${mode}: reports an entry-reader failure while keeping message attribution and a successful run`, { timeout: 10_000 }, async () => {
+		let listener: Parameters<ChildSession["subscribe"]>[0] = () => {};
+		const messages: ChildSession["messages"] = [];
+		const session: ChildSession = {
+			subscribe(handler) { listener = handler; return () => {}; },
+			async prompt() {
+				const message = {
+					...fauxAssistantMessage("Done"),
+					provider: "mock",
+					model: "test-model",
+					usage: {
+						input: 100,
+						output: 50,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 150,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 },
+					},
+				};
+				messages.push(message);
+				listener({ type: "message_end", message });
+				listener({ type: "agent_end", messages });
+				listener({ type: "agent_settled" });
+			},
+			async steer() {}, async followUp() {}, async abort() {}, async dispose() {},
+			messages, sessionId: "usage-entry-reader-error", modelId: "mock/test-model",
+			readSessionEntries: () => { throw new Error("boom"); },
+		};
+		const factory: ChildSessionFactory = { create: async () => session, async dispose() {} };
+		const result = mode === "foreground"
+			? await runSync(process.cwd(), makeAgentConfigs(["worker"]), "worker", "Finish", { childSessionFactory: factory })
+			: await runChildSession({ factory, launch, prompt: "Finish", appendChildEvent() {}, writeOutputLine() {} });
+		assert.equal(result.exitCode, 0, result.error);
+		assert.equal(result.modelUsage?.[0]?.provider, "mock");
+		assert.equal(result.modelUsage?.[0]?.model, "test-model");
+		assert.match(result.modelUsageError ?? "", /boom/);
+	});
+}

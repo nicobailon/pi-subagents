@@ -108,7 +108,7 @@ import {
 import { buildInProcessChildLaunch, createReportedChildSessionInput } from "../shared/child-launch.ts";
 import { childSessionFactory, childSessionHasQueuedMessages, projectChildSessionEventForJson, type ChildSession, type ChildSessionEvent } from "../shared/child-session.ts";
 import { reconcileAttemptUsage } from "../shared/usage-reconciliation.ts";
-import { collectModelUsageFromEntries, collectModelUsageFromMessages, mergeModelUsageAttributions } from "../shared/usage-attribution.ts";
+import { captureChildModelUsageBaseline, collectChildModelUsage, mergeModelUsageAttributions, type ChildModelUsageBaseline } from "../shared/usage-attribution.ts";
 import { clearProviderRetry, observeProviderDiagnostics, snapshotProviderDiagnostics } from "../../shared/provider-diagnostics.ts";
 import { editsLocalDisk } from "../shared/rex-machine.ts";
 import { pauseForSupervisorWait, startPausableTimer, type PausableTimer } from "../shared/supervisor-wait-timer.ts";
@@ -595,7 +595,7 @@ async function runSingleAttempt(
 		const jsonlWriter = createJsonlWriter(shared.jsonlPath, { pause() {}, resume() {} });
 		let session: ChildSession | undefined;
 		let messageBaseline: number | undefined;
-		let entryBaseline: number | undefined;
+		let modelUsageBaseline: ChildModelUsageBaseline | undefined;
 		let unsubscribe: (() => void) | undefined;
 		let sessionSettled = false;
 		let lifecycleFinished = false;
@@ -1429,13 +1429,9 @@ async function runSingleAttempt(
 				progress.tokens = result.usage.input + result.usage.output;
 				projectCompleteUsage();
 				progress.turnCount = result.usage.turns;
-				if (entryBaseline !== undefined) {
-					const entries = session.readSessionEntries?.();
-					const modelUsage = entries && entries.length > 0
-						? collectModelUsageFromEntries(entries.slice(entryBaseline))
-						: collectModelUsageFromMessages(session.messages.slice(messageBaseline));
-					if (modelUsage.length > 0) result.modelUsage = modelUsage;
-				}
+				const attribution = modelUsageBaseline ? collectChildModelUsage(session, modelUsageBaseline) : undefined;
+				if (attribution?.modelUsage.length) result.modelUsage = attribution.modelUsage;
+				if (attribution?.error) result.modelUsageError = attribution.error;
 			}
 			finish(finalCode);
 		};
@@ -1533,8 +1529,8 @@ async function runSingleAttempt(
 					settle(undefined);
 					return;
 				}
-				messageBaseline = created.messages.length;
-				entryBaseline = created.readSessionEntries?.().length;
+				modelUsageBaseline = captureChildModelUsageBaseline(created);
+				messageBaseline = modelUsageBaseline.messages;
 				await created.prompt(`Task: ${task}`);
 				// A structured child that finished normally without calling structured_output gets one more turn (#2997).
 				if (options.structuredOutput
@@ -1916,6 +1912,7 @@ async function runSyncCompletionInner(
 	}
 	const aggregateUsage = emptyUsage();
 	const aggregateModelUsage: NonNullable<SingleResult["modelUsage"]> = [];
+	const modelUsageErrors = new Set<string>();
 	const attemptNotes: string[] = [];
 	let totalToolCount = 0;
 	let totalDurationMs = 0;
@@ -2026,6 +2023,7 @@ async function runSyncCompletionInner(
 		lastResult = attemptResult;
 		sumUsage(aggregateUsage, attemptResult.usage);
 		if (attemptResult.modelUsage?.length) aggregateModelUsage.push(...attemptResult.modelUsage);
+		if (attemptResult.modelUsageError) modelUsageErrors.add(attemptResult.modelUsageError);
 		totalToolCount += attemptResult.progressSummary?.toolCount ?? 0;
 		totalDurationMs += attemptResult.progressSummary?.durationMs ?? 0;
 		if (attemptResult.exitCode === 0 && !attemptResult.error) break;
@@ -2076,6 +2074,7 @@ async function runSyncCompletionInner(
 	result.requestedModel = requestedModel;
 	const modelUsage = mergeModelUsageAttributions(aggregateModelUsage);
 	if (modelUsage.length > 0) result.modelUsage = modelUsage;
+	if (modelUsageErrors.size > 0) result.modelUsageError = [...modelUsageErrors].join("\n");
 	result.progressSummary = {
 		...(childSessionName ? { sessionName: childSessionName } : {}),
 		toolCount: totalToolCount,

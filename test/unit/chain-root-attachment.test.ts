@@ -283,4 +283,45 @@ describe("async chain root attachment", () => {
 		assert.equal(result.output, "parent timed out");
 		assert.equal(result.importedPublication, undefined);
 	});
+
+	it("imports per-model usage and drops malformed attribution entries", async () => {
+		const importedRoot = root();
+		const modelUsage = {
+			provider: "anthropic",
+			model: "claude-sonnet-4-5",
+			usage: {
+				input: 100,
+				output: 50,
+				cacheRead: 25,
+				cacheWrite: 5,
+				totalTokens: 180,
+				cost: { input: 0.001, output: 0.002, cacheRead: 0.003, cacheWrite: 0.004, total: 0.01 },
+			},
+		};
+		writeJson(path.join(importedRoot.asyncDir, "status.json"), {
+			runId: importedRoot.runId,
+			mode: "single",
+			state: "complete",
+			startedAt: 1,
+			steps: [{ agent: "worker", status: "complete" }],
+		});
+		writeJson(importedRoot.resultPath, {
+			state: "complete",
+			success: true,
+			results: [{
+				agent: "worker",
+				output: "root output",
+				success: true,
+				modelUsage: [
+					modelUsage,
+					{ provider: "broken", model: "missing-usage" },
+					{ provider: "", model: "no-provider", usage: modelUsage.usage },
+				],
+			}],
+		});
+
+		const result = await waitForImportedAsyncRoot(importedRoot, { pollIntervalMs: 1 });
+
+		assert.deepEqual(result.modelUsage, [modelUsage]);
+	});
 });

@@ -1319,6 +1319,8 @@ export interface SingleResult {
 	index: number;
 	/** Exact per-provider/model usage from the child session, when available. */
 	modelUsage?: ModelUsageAttribution[];
+	/** Best-effort warning from model attribution; child totals and result status are unchanged. */
+	modelUsageError?: string;
 	/** Workflow child key that owns this result when returned from workflow details. */
 	workflowKey?: string;
 	/** Workflow child run id that produced this result; resumed rounds share a session file but not a run id. */
@@ -2278,6 +2280,8 @@ export interface ForegroundResumeChild {
 	toolCount?: number;
 	exitCode?: number;
 	error?: string;
+	/** Best-effort model-attribution warning; result totals are unchanged. */
+	modelUsageError?: string;
 	finalOutput?: string;
 	outputState?: SubagentOutputState;
 	/** True when the output is unfinished streamed text recovered after a timeout or child error. */

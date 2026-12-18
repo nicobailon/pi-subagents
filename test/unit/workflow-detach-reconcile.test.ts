@@ -179,12 +179,25 @@ describe("reconcileDetachedWorkflowChildCompletion", () => {
 			asyncJobs: new Map([[workflowRunId, { asyncId: workflowRunId, asyncDir, status: "paused" as const }]]),
 		} as SubagentState;
 		let emitted: CompletionNotification | undefined;
+		const modelUsage = [{
+			provider: "anthropic",
+			model: "claude-sonnet-4-5",
+			origin: "assistant" as const,
+			usage: {
+				input: 100,
+				output: 50,
+				cacheRead: 25,
+				cacheWrite: 5,
+				totalTokens: 180,
+				cost: { input: 0.001, output: 0.002, cacheRead: 0.003, cacheWrite: 0.004, total: 0.01 },
+			},
+		}];
 		assert.equal(reconcileDetachedWorkflowChildCompletion({
 			state,
 			workflowRunId,
 			childRunId: "child-1",
 			events: { emit: (_name, payload) => { emitted = payload as CompletionNotification; } } as IntercomEventBus,
-			result: { index: 0, agent: "worker", task: `Write your findings to exactly this path: ${requestedPath}`, exitCode: 0, sessionFile, savedOutputPath: savedPath, usage: { input: 100, output: 50, cacheRead: 25, cacheWrite: 5, cost: 0.001, turns: 1 } },
+			result: { index: 0, agent: "worker", task: `Write your findings to exactly this path: ${requestedPath}`, exitCode: 0, sessionFile, savedOutputPath: savedPath, usage: { input: 100, output: 50, cacheRead: 25, cacheWrite: 5, cost: 0.001, turns: 1 }, modelUsage },
 		}), true);
 		const published = JSON.parse(fs.readFileSync(path.join(DIRS.results, `${workflowRunId}.json`), "utf-8")) as { state?: string; success?: boolean; summary?: string; error?: string; sessionId?: string; scheduleOrigin?: typeof scheduleOrigin; workflowResolution?: string; recovery?: unknown[]; results?: Array<{ outputReference?: string; outputPathMapping?: unknown }>; workflowReceipt?: { receipt?: { state?: string; workflowResolution?: string; recovery?: unknown[]; entries?: Record<string, { resumability?: { state?: string; reason?: string } }> } } };
 		assert.equal(published.state, "failed");
@@ -196,8 +209,9 @@ describe("reconcileDetachedWorkflowChildCompletion", () => {
 		assert.ok(published.summary?.includes(`Output path mappings: 'detaches': requested ${requestedPath} -> saved ${savedPath}`));
 		assert.equal(published.results?.[0]?.outputReference, savedPath);
 		assert.deepEqual(published.results?.[0]?.outputPathMapping, { requestedPath, savedPath });
-		const publishedChild = published.results?.[0] as { usage?: unknown; sessionFile?: string } | undefined;
+		const publishedChild = published.results?.[0] as { usage?: unknown; modelUsage?: unknown; sessionFile?: string } | undefined;
 		assert.deepEqual(publishedChild?.usage, { input: 100, output: 50, cacheRead: 25, cacheWrite: 5, cost: 0.001, turns: 1 });
+		assert.deepEqual(publishedChild?.modelUsage, modelUsage);
 		assert.equal(publishedChild?.sessionFile, sessionFile);
 		assert.equal(published.sessionId, "session-1");
 		assert.deepEqual(published.scheduleOrigin, scheduleOrigin);

@@ -82,7 +82,7 @@ import { assertRequiredChildExtensionsAdmitted, hasMandatoryRequiredChildExtensi
 import { capInlineOutput, finalizeSingleOutput, injectSingleOutputInstruction, normalizeSingleOutputOverride, outputPathMappingFromTask, resolveSingleOutputPath, validateFileOnlyOutputMode } from "../shared/single-output.ts";
 import { cleanupStructuredOutputRuntime, createStructuredOutputRuntime } from "../shared/structured-output.ts";
 import { compactForegroundDetails, getSingleResultOutput, PROMPT_REDACTED, readStatus, resolveChildCwd, sumResultsCost, sumResultsUsage, toAgentToolUsage } from "../../shared/utils.ts";
-import { attributeChildrenUsage, usageHasValue, type UsageAccountingApi } from "../shared/usage-attribution.ts";
+import { attributeChildrenUsage, mergeModelUsageAttributions, usageHasValue, type UsageAccountingApi } from "../shared/usage-attribution.ts";
 import { discardPreservedWorktrees, formatParallelHandoffError, formatParallelHandoffReference, protectRetainedWorktreeForResume, formatStoredParallelHandoffCleanup, parallelHandoffPath, readParallelHandoffManifest, recordParallelHandoffMerge, recordParallelHandoffSupersession, writeParallelHandoffGroup, writeWorktreeSetupHandoff } from "../shared/parallel-handoff.ts";
 import { summarizeContextModes, type ContextMode, type ContextSummary } from "../shared/context-mode.ts";
 import {
@@ -874,6 +874,7 @@ function rememberedForegroundChild(input: RememberedForegroundRunInput, result: 
 		updatedAt,
 		...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
 		...(result.error ? { error: result.error } : {}),
+		...(result.modelUsageError ? { modelUsageError: result.modelUsageError } : {}),
 		...(result.finalOutput ? { finalOutput: result.finalOutput } : {}),
 		...(result.outputState ? { outputState: result.outputState } : {}),
 		...(result.outputPartial ? { outputPartial: true } : {}),
@@ -3749,6 +3750,7 @@ function importWorkflowAwaitedChildResult(
 		task: options.task,
 		exitCode: completed.exitCode,
 		usage,
+		...(completed.modelUsage?.length ? { modelUsage: completed.modelUsage } : {}),
 		finalOutput: completed.output,
 		outputState: completed.output.trim() ? "present" as const : "absent" as const,
 		...(completed.error ? { error: completed.error } : {}),
@@ -5130,12 +5132,14 @@ function workflowChildResult(
 	};
 }
 
-function workflowChildAccountingFields(child: WorkflowScriptChildResult): { usage?: Usage; sessionFile?: string; recovery?: import("../../shared/types.ts").AcceptanceRecoveryMetadata } {
+function workflowChildAccountingFields(child: WorkflowScriptChildResult): { usage?: Usage; modelUsage?: import("../../shared/types.ts").ModelUsageAttribution[]; sessionFile?: string; recovery?: import("../../shared/types.ts").AcceptanceRecoveryMetadata } {
 	if (!child.results?.length) return {};
 	const usage = sumResultsUsage(child.results);
+	const modelUsage = mergeModelUsageAttributions(...child.results.map((result) => result.modelUsage));
 	const sessionFile = child.results.find((result) => result.sessionFile)?.sessionFile;
 	return {
 		...(usage.input !== 0 || usage.output !== 0 || usage.cacheRead !== 0 || usage.cacheWrite !== 0 || usage.cost !== 0 || usage.turns !== 0 ? { usage } : {}),
+		...(modelUsage.length > 0 ? { modelUsage } : {}),
 		...(sessionFile ? { sessionFile } : {}),
 		...(child.recovery ? { recovery: child.recovery } : {}),
 	};

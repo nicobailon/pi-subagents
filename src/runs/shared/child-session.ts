@@ -141,7 +141,7 @@ export interface ChildSession {
 	/** True while Pi still has steering or follow-up input that has not started a turn. */
 	hasQueuedMessages?(): boolean;
 	readonly messages: readonly AgentMessage[];
-	/** Current-branch session entries, for exact per-model usage attribution. */
+	/** Current-branch session entries, for exact per-model usage attribution. Throws when the entries cannot be read; use `collectChildModelUsage` so the attempt can fall back to messages and report the failure. */
 	readSessionEntries?(): readonly SessionEntry[];
 	readonly sessionFile: string | undefined;
 	readonly sessionId: string;
@@ -782,9 +782,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					return pending;
 				},
 				get messages() { return session.messages; },
-				readSessionEntries: () => {
-					try { return session.sessionManager.getBranch(); } catch { return []; }
-				},
+				readSessionEntries: () => session.sessionManager.getBranch(),
 				get sessionFile() { return session.sessionFile; },
 				get sessionId() { return session.sessionId; },
 				get modelId() { return session.model ? `${session.model.provider}/${session.model.id}` : undefined; },

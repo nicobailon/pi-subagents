@@ -5,10 +5,13 @@ import type { Usage as PiUsage } from "@earendil-works/pi-ai";
 import type { ModelUsageAttribution, Usage } from "../../src/shared/types.ts";
 import {
 	attributeChildrenUsage,
+	captureChildModelUsageBaseline,
+	collectChildModelUsage,
 	collectModelUsageFromEntries,
 	emptyUsage,
 	fallbackModelAttribution,
 	parseModelReference,
+	recordSubagentUsage,
 	residualForAttributions,
 	selectAttributionsForTotal,
 	subagentUsageMarker,
@@ -135,6 +138,131 @@ function appendedSum(appended: ReadonlyArray<{ usage: PiUsage }>): Usage {
 		turns: total.turns,
 	}), emptyUsage());
 }
+
+function assistantMessage(provider: string, model: string, messageUsage: PiUsage, timestamp = 1) {
+	return {
+		role: "assistant",
+		content: [],
+		api: "test",
+		provider,
+		model,
+		usage: messageUsage,
+		stopReason: "stop",
+		timestamp,
+	};
+}
+
+describe("collectChildModelUsage", () => {
+	it("falls back to assistant messages when the session has no entry reader", () => {
+		const messageUsage = piUsage(100, 50, 25, 5, 0.01);
+		const baseline = captureChildModelUsageBaseline({ messages: [] });
+		const result = collectChildModelUsage({ messages: [assistantMessage("anthropic", "claude-sonnet-4-5", messageUsage)] }, baseline);
+		assert.deepEqual(result, { modelUsage: [attribution("anthropic", "claude-sonnet-4-5", messageUsage, "assistant")] });
+	});
+
+	it("uses exact session entries, including usage-origin entries, when the reader provides them", () => {
+		const assistantUsage = piUsage(100, 50, 0, 0, 0.01);
+		const nestedUsage = piUsage(20, 10, 0, 0, 0.002);
+		const entries = [
+			assistantEntry("anthropic", "child-model", assistantUsage),
+			usageEntry("openai", "nested-model", nestedUsage),
+		];
+		const baseline = captureChildModelUsageBaseline({ messages: [], readSessionEntries: () => [] });
+		const result = collectChildModelUsage({ messages: [], readSessionEntries: () => entries }, baseline);
+		assert.deepEqual(result, {
+			modelUsage: [
+				attribution("anthropic", "child-model", assistantUsage, "assistant"),
+				attribution("openai", "nested-model", nestedUsage, "usage"),
+			],
+		});
+	});
+
+	it("falls back to messages when the reader returns no entries", () => {
+		const messageUsage = piUsage(7, 3, 0, 0, 0.001);
+		const baseline = captureChildModelUsageBaseline({ messages: [], readSessionEntries: () => [] });
+		const result = collectChildModelUsage({
+			messages: [assistantMessage("anthropic", "child-model", messageUsage)],
+			readSessionEntries: () => [],
+		}, baseline);
+		assert.deepEqual(result, { modelUsage: [attribution("anthropic", "child-model", messageUsage, "assistant")] });
+	});
+
+	it("reports an entry-reader failure at the baseline and still attributes messages", () => {
+		const messageUsage = piUsage(7, 3, 0, 0, 0.001);
+		const baseline = captureChildModelUsageBaseline({
+			messages: [],
+			readSessionEntries: () => { throw new Error("boom"); },
+		});
+		assert.match(baseline.entryReadError ?? "", /boom/);
+		const result = collectChildModelUsage({
+			messages: [assistantMessage("anthropic", "child-model", messageUsage)],
+			readSessionEntries: () => [],
+		}, baseline);
+		assert.deepEqual(result.modelUsage, [attribution("anthropic", "child-model", messageUsage, "assistant")]);
+		assert.match(result.error ?? "", /boom/);
+	});
+
+	it("reports an entry-reader failure during collection and still attributes messages", () => {
+		const messageUsage = piUsage(7, 3, 0, 0, 0.001);
+		let reads = 0;
+		const readSessionEntries = () => {
+			reads++;
+			if (reads === 1) return [];
+			throw new Error("boom");
+		};
+		const baseline = captureChildModelUsageBaseline({ messages: [], readSessionEntries });
+		const result = collectChildModelUsage({
+			messages: [assistantMessage("anthropic", "child-model", messageUsage)],
+			readSessionEntries,
+		}, baseline);
+		assert.deepEqual(result.modelUsage, [attribution("anthropic", "child-model", messageUsage, "assistant")]);
+		assert.match(result.error ?? "", /boom/);
+	});
+});
+
+describe("recordSubagentUsage with an unreadable session", () => {
+	const total = usage(100, 50, 0, 0, 0.01);
+	const attributions = [attribution("anthropic", "child-model", piUsage(100, 50, 0, 0, 0.01), "assistant")];
+
+	it("leaves a fresh child total in residual without appending or writing accounting state", () => {
+		const harness = makeHarness();
+		const sessionManager = { getEntries: () => { throw new Error("boom"); } };
+		const result = recordSubagentUsage({
+			pi: harness.pi,
+			sessionManager,
+			marker: "pi-subagents:usage:run-unreadable:child-1",
+			total,
+			attributions,
+		});
+		assert.deepEqual(result, { residual: total, appended: [], alreadyAccounted: false });
+		assert.equal(harness.appended.length, 0);
+		assert.equal(harness.entries.length, 0);
+	});
+
+	it("still deduplicates through memory state after a successful record", () => {
+		const harness = makeHarness();
+		const marker = "pi-subagents:usage:run-memory:child-1";
+		const first = recordSubagentUsage({
+			pi: harness.pi,
+			sessionManager: harness.sessionManager,
+			marker,
+			total,
+			attributions,
+		});
+		assert.equal(first.alreadyAccounted, false);
+		assert.equal(harness.appended.length, 1);
+
+		const replay = recordSubagentUsage({
+			pi: harness.pi,
+			sessionManager: { getEntries: () => { throw new Error("boom"); } },
+			marker,
+			total,
+			attributions,
+		});
+		assert.deepEqual(replay, { residual: emptyUsage(), appended: [], alreadyAccounted: true });
+		assert.equal(harness.appended.length, 1);
+	});
+});
 
 describe("model-attributed subagent usage", () => {
 	it("keeps the full Pi usage shape for a single-model child", () => {
