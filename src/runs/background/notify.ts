@@ -15,7 +15,7 @@ import {
 	createCompletionBatcher,
 	resolveCompletionBatchConfig,
 } from "./completion-batcher.ts";
-import { SUBAGENT_ASYNC_COMPLETE_EVENT, SUBAGENT_FOREGROUND_COMPLETE_EVENT, type ChildWatchdogProgress, type ChildWatchdogWarningSummary, type ParallelHandoffReference, type ScheduleOrigin, type SubagentState } from "../../shared/types.ts";
+import { SUBAGENT_ASYNC_COMPLETE_EVENT, SUBAGENT_FOREGROUND_COMPLETE_EVENT, type ChildWatchdogProgress, type ChildWatchdogWarningSummary, type CompletionNotifyMode, type ParallelHandoffReference, type ScheduleOrigin, type SubagentState } from "../../shared/types.ts";
 import { safeTerminalText } from "../../shared/display-text.ts";
 import { COMPLETION_ACTION, type ParentWake } from "../../shared/parent-wake.ts";
 import { resolveSubagentResultStatus } from "../../intercom/result-intercom.ts";
@@ -155,6 +155,8 @@ interface NotifyTimerApi {
 
 export interface RegisterSubagentNotifyOptions {
 	batchConfig?: CompletionBatchConfig;
+	/** Which finished background runs send a notice; detached foreground runs always do. Defaults to "all". */
+	notifyMode?: CompletionNotifyMode;
 	timers?: NotifyTimerApi;
 	now?: () => number;
 	ownership?: Pick<ResultDeliveryOwnership, "owns">;
@@ -526,7 +528,7 @@ type TraceIdentity = Pick<CompletionNotification, "id" | "runId" | "source">;
 type NotificationReason = "disposed" | "missing_session" | "foreground_session_mismatch" | "not_owned"
 	| "intercom_delivered" | "deduped_ttl" | "deduped_pending" | "batch_deferred"
 	| "emit_foreground_session_mismatch" | "emit_not_owned" | "send_joined" | "send_accepted" | "send_failed" | "dispose_pending"
-	| "shutdown_persisted" | "shutdown_persist_failed" | "replayed";
+	| "shutdown_persisted" | "shutdown_persist_failed" | "replayed" | "suppressed_by_config";
 
 // Slice before sanitizing: diagnostic work and each identity are bounded even for
 // malformed result metadata. Never include task/output, paths, or error bodies.
@@ -878,6 +880,7 @@ export default function registerSubagentNotify(
 	const now = options.now ?? Date.now;
 	const sendRegistry = options.sendRegistry ?? processCompletionSendRegistry;
 	const batchConfig = resolveCompletionBatchConfig(options.batchConfig);
+	const notifyMode = options.notifyMode ?? "all";
 	const batchers = new Map<string, CompletionBatcher<PendingCompletion>>();
 	let unstartedWakes: string[] = [];
 	// The notice behind each unstarted wake, so shutdown can still put it in the session.
@@ -972,6 +975,12 @@ export default function registerSubagentNotify(
 			return inFlight;
 		}
 		const details = buildCompletionDetails(result);
+		// Accepted without a message: the run stays in status, FleetView and its run files, and the result is marked delivered.
+		if (details.source !== "foreground" && (notifyMode === "off" || (notifyMode === "failures" && details.status === "completed"))) {
+			traceNotification("suppressed_by_config", result);
+			markSeenWithTtl(seen, key, now(), ttlMs);
+			return Promise.resolve(true);
+		}
 		let resolve!: (accepted: boolean) => void;
 		const completion = new Promise<boolean>((settleCompletion) => { resolve = settleCompletion; });
 		pending.set(key, completion);

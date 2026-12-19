@@ -358,6 +358,18 @@ Package skill content.
 		}
 	});
 
+	it("loads a completion notice mode and fails config load on any other shape", () => {
+		const configPath = path.join(agentDir, "extensions", "subagent", "config.json");
+		for (const mode of ["all", "failures", "off"]) {
+			writeFile(configPath, JSON.stringify({ completionNotify: { mode } }));
+			assert.equal(loadConfig().completionNotify?.mode, mode);
+		}
+		for (const invalid of [null, [], "off", { mode: "none" }, { mode: false }, { enabled: false }]) {
+			writeFile(configPath, JSON.stringify({ completionNotify: invalid }));
+			assert.throws(() => updateConfig((config) => config), /config\.completionNotify/);
+		}
+	});
+
 	it("accepts valid global checkpoint offsets and rejects invalid config before execution", () => {
 		const configPath = path.join(agentDir, "extensions", "subagent", "config.json");
 		for (const checkpointBeforeDeadlineMs of [undefined, 1, 300_000, 2_147_483_647]) {

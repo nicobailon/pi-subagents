@@ -372,6 +372,14 @@ export interface CompletionBatchConfig {
 	stragglerWindowMs?: number;
 }
 
+/** Which finished background runs send a completion notice to the parent session. */
+export type CompletionNotifyMode = "all" | "failures" | "off";
+
+export interface CompletionNotifyConfig {
+	/** "all" (default) sends every notice; "failures" sends only failed, paused and stopped runs; "off" sends none. */
+	mode?: CompletionNotifyMode;
+}
+
 export interface ControlEvent {
 	type: ControlEventType;
 	from?: ActivityState;
@@ -2891,6 +2899,7 @@ export interface ExtensionConfig {
 	checkpointBeforeDeadlineMs?: number;
 	control?: ControlConfig;
 	completionBatch?: CompletionBatchConfig;
+	completionNotify?: CompletionNotifyConfig;
 	toolBudget?: ToolBudgetConfig;
 	/** Opt-in native tool permissions. Bash remains outside this policy. */
 	permissions?: import("../runs/shared/permissions.ts").PermissionConfig;

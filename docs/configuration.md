@@ -785,6 +785,24 @@ Controls smart batching of async-completion notifications. When several backgrou
 - Failed and paused completions bypass batching and fire immediately, flushing any held successes first, so failure and needs-attention signals are never delayed.
 - Set `enabled` to `false` to restore the original one-notification-per-completion behavior. Changes apply on the next session start.
 
+## `completionNotify`
+
+```json
+{
+  "completionNotify": {
+    "mode": "failures"
+  }
+}
+```
+
+Chooses which finished background runs send a completion notice to the parent session. Each notice enters the parent's context, carries up to 2,000 characters of the child's output (a workflow's carries a preview of up to eight children), and starts a parent turn.
+
+- `"all"` (default): every finished background run sends a notice.
+- `"failures"`: only failed, paused and stopped runs send a notice, and they still wake the parent. A run that succeeds sends nothing.
+- `"off"`: no finished background run sends a notice, failed ones included.
+
+A run that sends no notice is still finished and its result is kept: it shows in `subagent_status`, FleetView and its run files, `subagent_wait` still returns when it ends, and `subagent:async-complete` is still emitted for other extensions. The parent model only learns of it when it checks. `/subagents-cost` finds a background run started over RPC `spawn` only through its notice, so it leaves out such runs that sent none. Detached foreground runs always send their notice, because it carries the result of the tool call the parent was waiting on. Control notices, such as needs-attention marks and the 30-minute check-in, are set by [`control`](#control). Changes apply on the next session start.
+
 ## `permissions`
 
 Native child tool permission rules. See [watchdog.md](watchdog.md#native-child-tool-permissions).

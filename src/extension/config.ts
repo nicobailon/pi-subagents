@@ -140,6 +140,18 @@ function validateSessionSwitchConfig(value: unknown): void {
 	}
 }
 
+function validateCompletionNotifyConfig(value: unknown): void {
+	if (value === undefined) return;
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("config.completionNotify must be a JSON object");
+	const config = value as Record<string, unknown>;
+	for (const key of Object.keys(config)) {
+		if (key !== "mode") throw new Error(`config.completionNotify.${key} is not supported`);
+	}
+	if (config.mode !== undefined && config.mode !== "all" && config.mode !== "failures" && config.mode !== "off") {
+		throw new Error('config.completionNotify.mode must be "all", "failures", or "off"');
+	}
+}
+
 function validateOrcaProgressTabsConfig(value: unknown): void {
 	if (value === undefined) return;
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("config.orcaProgressTabs must be a JSON object");
@@ -251,6 +263,7 @@ function validateConfig(config: Record<string, unknown>): void {
 	validateArtifactConfig(config.artifactConfig);
 	validateCapacityConfig(config.capacity);
 	validateSessionSwitchConfig(config.sessionSwitch);
+	validateCompletionNotifyConfig(config.completionNotify);
 	if (config.modelExclusions !== undefined) throw new Error("config.modelExclusions was removed; model failures are no longer persisted or used for automatic switching");
 	validateModelResponseAliases(config.modelResponseAliases);
 	validateMainWindowRendererConfig(config.mainWindowRenderer);

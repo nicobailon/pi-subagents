@@ -1583,3 +1583,52 @@ it("does not crash when a completion arrives after the extension ctx went stale"
 		notifier.dispose();
 	}
 });
+
+describe("completionNotify mode", () => {
+	const base = { sessionId: "session-1", completionOwnerId: COMPLETION_OWNER_ID, agent: "worker", exitCode: 0, timestamp: 1 };
+	const succeeded = (id: string) => ({ ...base, id, success: true, summary: "Done" });
+	const failed = (id: string) => ({ ...base, id, success: false, exitCode: 1, summary: "Broke" });
+	const paused = (id: string) => ({ ...base, id, success: false, state: "paused", summary: "Paused" });
+	const stopped = (id: string) => ({ ...base, id, success: false, stopped: true, summary: "Stopped" });
+	const statuses = (sent: Array<{ message: unknown }>) => sent.map(({ message }) => (message as { details: { runs: Array<{ status: string }> } }).details.runs[0]!.status);
+
+	it('sends every background notice by default and with "all"', async () => {
+		for (const options of [{}, { notifyMode: "all" as const }]) {
+			const { notifier, sent, dispose } = createPi("session-1", options);
+			assert.equal(await notifier.deliver(succeeded("all-ok")), true);
+			assert.equal(await notifier.deliver(failed("all-fail")), true);
+			assert.deepEqual(statuses(sent), ["completed", "failed"]);
+			dispose();
+		}
+	});
+
+	it('"failures" accepts successful background runs without a message and keeps failed, paused and stopped notices with their wake', async () => {
+		const { notifier, sent, dispose } = createPi("session-1", { notifyMode: "failures" });
+		assert.equal(await notifier.deliver(succeeded("failures-ok")), true, "accepted so the result is marked delivered and not retried");
+		assert.equal(notifier.hasPendingDelivery(), false);
+		assert.equal(sent.length, 0);
+		await notifier.deliver(failed("failures-fail"));
+		await notifier.deliver(paused("failures-paused"));
+		await notifier.deliver(stopped("failures-stopped"));
+		assert.deepEqual(statuses(sent), ["failed", "paused", "stopped"]);
+		assert.ok(sent.every(({ options }) => (options as { triggerTurn: boolean }).triggerTurn === true));
+		dispose();
+	});
+
+	it('"off" accepts every background completion without a message', async () => {
+		const { notifier, sent, dispose } = createPi("session-1", { notifyMode: "off" });
+		for (const result of [succeeded("off-ok"), failed("off-fail"), paused("off-paused"), stopped("off-stopped")]) {
+			assert.equal(await notifier.deliver(result), true);
+		}
+		assert.equal(sent.length, 0);
+		assert.equal(notifier.hasPendingDelivery(), false);
+		dispose();
+	});
+
+	it("never suppresses a detached foreground run, whose notice answers the parent's tool call", async () => {
+		const { notifier, sent, dispose } = createPi("session-1", { notifyMode: "off" });
+		assert.equal(await notifier.deliver({ ...succeeded("foreground-off:0"), runId: "foreground-off", source: "foreground" }), true);
+		assert.equal(sent.length, 1);
+		dispose();
+	});
+});

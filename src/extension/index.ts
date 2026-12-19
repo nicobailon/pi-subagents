@@ -356,6 +356,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	const resultDeliveryOwnership = createResultDeliveryOwnership(state);
 	const completionNotifier = registerSubagentNotify(wakingPi, state, {
 		batchConfig: config.completionBatch,
+		notifyMode: config.completionNotify?.mode,
 		ownership: resultDeliveryOwnership,
 	});
 	// Ended async runs whose result has not reached the notifier yet.

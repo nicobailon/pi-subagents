@@ -342,6 +342,8 @@ Async completions belong only to the originating session. The result watcher emi
 
 Successful sibling completions are held briefly and delivered as a quiet grouped completion when they finish within a short window (see `completionBatch` in [configuration.md](configuration.md)), avoiding unread markers on inactive tabs. Failed and paused completions remain visible and fire immediately.
 
+`completionNotify.mode` (see [configuration.md](configuration.md)) can limit notices to failed, paused and stopped runs, or turn them off. A run without a notice still appears in status and FleetView, and `subagent:async-complete` is still emitted.
+
 ## Events
 
 Async events:
