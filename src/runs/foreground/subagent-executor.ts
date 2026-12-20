@@ -5649,12 +5649,6 @@ function workflowProgressUpdate(
 }
 
 function createScheduledOwnerState(source: SubagentState, ownerSessionId: string, ctx: ExtensionContext): SubagentState {
-	const ownerSpawns = source.subagentSpawns?.sessionId === ownerSessionId
-		? {
-			...source.subagentSpawns,
-			grantHistory: [...(source.subagentSpawns.grantHistory ?? [])],
-		}
-		: undefined;
 	const ownerParentModel = source.currentSessionId === ownerSessionId ? source.lastParentModel : undefined;
 	return {
 		...source,
@@ -5663,7 +5657,7 @@ function createScheduledOwnerState(source: SubagentState, ownerSessionId: string
 		lastParentModel: ownerParentModel,
 		parentSessionFile: ctx.sessionManager.getSessionFile() ?? null,
 		subagentInProgress: false,
-		...(ownerSpawns ? { subagentSpawns: ownerSpawns } : { subagentSpawns: undefined }),
+		subagentSpawns: undefined,
 		herdrProjectPanes: new Map(),
 		asyncJobs: new Map(),
 		fleetJobs: new Map(),
@@ -8832,6 +8826,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			owner = { state, executor: createSubagentExecutor({ ...deps, state }) };
 			ownerExecutors.set(ownerSessionId, owner);
 		}
+		// A scheduled launch for the live session counts against that session's own counters. The live counters
+		// are replaced when a session starts, so share them again on every launch rather than once.
+		if (deps.state.subagentSpawns?.sessionId === ownerSessionId) owner.state.subagentSpawns = deps.state.subagentSpawns;
 		return owner.executor.executePublic(id, params, signal, undefined, ctx);
 	};
 
