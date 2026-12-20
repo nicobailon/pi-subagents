@@ -11,7 +11,8 @@ import { completionArchivePath } from "../../src/runs/background/completion-repl
 import { createRunFanoutBudget } from "../../src/runs/shared/run-fanout-budget.ts";
 import { waitForSubagents, type SubagentWaitDeps } from "../../src/runs/background/subagent-wait.ts";
 import { recordWaitCompletion } from "../../src/runs/background/wait-completions.ts";
-import type { AsyncStatus, SubagentState } from "../../src/shared/types.ts";
+import { createWaitExecute } from "../../src/runs/background/wait-tool.ts";
+import { DIRS, type AsyncStatus, type SubagentState } from "../../src/shared/types.ts";
 import { recoveryDescriptorPath } from "../../src/runs/shared/run-launch-folder.ts";
 import { writeFileCreatingDir } from "../support/helpers.ts";
 
@@ -469,6 +470,31 @@ describe("subagent wait action", () => {
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
+	});
+
+	it("carries a finished run's usage only on the first subagent_wait that returns it", async () => {
+		const runId = `run-usage-once-${randomUUID()}`;
+		writeStatus(DIRS.async, runId, "complete", { sessionId: "sess-1" });
+		fs.mkdirSync(DIRS.results, { recursive: true });
+		fs.writeFileSync(path.join(DIRS.results, `${runId}.json`), JSON.stringify({
+			id: runId,
+			runId,
+			sessionId: "sess-1",
+			mode: "single",
+			state: "complete",
+			success: true,
+			results: [{ agent: "worker", success: true, usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1 } }],
+		}), "utf-8");
+		const pi = { events: { on: () => () => {} }, on: () => {} } as never;
+		const wait = createWaitExecute(pi, makeState("sess-1"));
+
+		const first = await wait("call-1", { id: runId }, undefined, undefined, undefined);
+		const repeated = await wait("call-2", { id: runId }, undefined, undefined, undefined);
+
+		assert.equal(first.usage?.totalTokens, 150);
+		assert.match(textOf(repeated), /is terminal/);
+		assert.equal(repeated.details.completions?.[0]?.runId, runId);
+		assert.equal(repeated.usage, undefined);
 	});
 
 	it("surfaces bounded recovery guidance for a failed completion", async () => {

@@ -16,6 +16,7 @@ export function createWaitExecute(
 ): WaitExecute {
 	// Messages typed while the agent is busy (steer or follow-up) end open waits so they reach the model.
 	const userInputWaits = new Set<AbortController>();
+	const usageDeliveredRunIds = new Set<string>();
 	pi.on("input", (event) => {
 		if (event.source === "extension" || !event.streamingBehavior) return;
 		for (const controller of userInputWaits) controller.abort();
@@ -30,6 +31,7 @@ export function createWaitExecute(
 				events: pi.events,
 				hasPendingSupervisorRequest,
 				userInputSignal: userInput.signal,
+				usageDeliveredRunIds,
 				onUpdate,
 				...(subscriptions && ctx?.hasUI ? { subscribe: (input) => subscriptions.arm(input) } : {}),
 			}));
