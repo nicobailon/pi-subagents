@@ -281,7 +281,7 @@ function firstErrorLine(error: unknown): string | undefined {
 	return line ? boundedSafeText(line, ERROR_LINE_MAX_BYTES) : undefined;
 }
 
-function childInlinePreview(child: CompletionChild, filed: { text: boolean; structured: boolean } = { text: false, structured: false }): { preview?: string; truncated?: boolean; unavailableReason?: string } {
+function childInlinePreview(child: CompletionChild, textInFile = false): { preview?: string; truncated?: boolean; unavailableReason?: string } {
 	const output = typeof child.output === "string" ? child.output : "";
 	const outputReference = childSavedOutputPath(child);
 	const referenceOnly = Boolean(outputReference && output.trim().startsWith("Output saved to:"));
@@ -293,8 +293,7 @@ function childInlinePreview(child: CompletionChild, filed: { text: boolean; stru
 	}
 	const safe = safeTerminalText(raw);
 	if (!safe.trim()) return { unavailableReason: "no safe inline output" };
-	const inFile = structuredText !== undefined ? filed.structured : filed.text;
-	const bounded = truncateUtf8Head(safe, inFile ? FILED_CHILD_OUTPUT_PREVIEW_MAX_BYTES : CHILD_OUTPUT_PREVIEW_MAX_BYTES);
+	const bounded = truncateUtf8Head(safe, textInFile && structuredText === undefined ? FILED_CHILD_OUTPUT_PREVIEW_MAX_BYTES : CHILD_OUTPUT_PREVIEW_MAX_BYTES);
 	return { preview: bounded.text, ...(bounded.truncated ? { truncated: true } : {}) };
 }
 
@@ -823,11 +822,7 @@ export function buildCompletionDetails(result: CompletionNotification): Subagent
 				? { status: "unavailable" as const }
 				: retainedChildPath(child.structuredOutputPath, child.structuredOutput !== undefined);
 			const status = childStatus(child, result.state);
-			const completed = status === "completed";
-			const inline = childInlinePreview(child, {
-				text: completed && (savedOutputPath !== undefined || outputArtifact.status === "verified"),
-				structured: completed && structuredOutput.status === "verified",
-			});
+			const inline = childInlinePreview(child, status === "completed" && (savedOutputPath !== undefined || outputArtifact.status === "verified"));
 			const error = status === "completed" || status === "running" ? undefined : firstErrorLine(child.error);
 			return {
 				...(workflowKey ? { workflowKey } : {}),
