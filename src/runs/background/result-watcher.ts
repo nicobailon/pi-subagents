@@ -24,7 +24,7 @@ import { resolveWatchPath } from "../../shared/utils.ts";
 import { FileLeaseBusyError } from "../../shared/file-lease.ts";
 import { recordWaitCompletion } from "./wait-completions.ts";
 import { syncMissionFromAsyncCompletion } from "../../missions/lifecycle.ts";
-import { acknowledgeMissionObserverSnapshot, missionObserverIndexPath, missionObserverResultCandidateFiles, promotePendingResultFile, readResultPayload, resultCandidateFilesForSession, resultPayloadPathForIndexedRun, resultPayloadPathForMissionObserverRun, resultPayloadPathForSessionRun, resultSnapshotReplaced, retireResultSnapshot, withResultRunLease, writeAsyncResultFile, writeResultIndexForData, type ResultSnapshot } from "./result-files.ts";
+import { acknowledgeMissionObserverSnapshot, missionObserverIndexPath, missionObserverResultCandidateFiles, promotePendingResultFile, readResultPayload, resultCandidateFilesForSession, resultPayloadPathForIndexedRun, resultPayloadPathForMissionObserverRun, resultPayloadPathForSessionRun, resultSnapshotPresent, resultSnapshotReplaced, retireResultSnapshot, withResultRunLease, writeAsyncResultFile, writeResultIndexForData, type ResultSnapshot } from "./result-files.ts";
 import type { CompletionNotifier, CompletionNotification } from "./notify.ts";
 import type { ResultDeliveryOwnership } from "./result-delivery-ownership.ts";
 import { reportSessionWarning } from "../../shared/session-warnings.ts";
@@ -197,10 +197,13 @@ function hasDeliveredNotification(data: ResultFileData): boolean {
 	return typeof data.notificationDeliveredAt === "number" && Number.isFinite(data.notificationDeliveredAt);
 }
 
-/** Replaces the payload the consumer read with `next`, unless a newer payload replaced it (then returns undefined). */
-function rewriteResultSnapshot(resultPath: string, next: ResultFileData, read: ResultSnapshot): { data: ResultFileData; read: ResultSnapshot } | undefined {
+/**
+ * Replaces the payload the consumer read with `next`, unless a newer payload replaced it or another consumer
+ * already retired it (then returns undefined): writing over a retired payload would publish the result again.
+ */
+function rewriteResultSnapshot(resultPath: string, next: ResultFileData, read: ResultSnapshot, payloadPath: string): { data: ResultFileData; read: ResultSnapshot } | undefined {
 	return withResultRunLease(path.dirname(resultPath), read.runId, () => {
-		if (resultSnapshotReplaced(resultPath, read)) return undefined;
+		if (resultSnapshotReplaced(resultPath, read) || !resultSnapshotPresent(resultPath, read, payloadPath)) return undefined;
 		const { state } = writeAsyncResultFile(resultPath, next);
 		// writeAsyncResultFile writes JSON.stringify(payload, null, 2). A denied promotion leaves the
 		// older public payload in place.
@@ -568,7 +571,7 @@ export function createResultWatcher(
 			// only if this process dies too.
 			if (completionOwnerId === OWNING_SESSION_COMPLETION_OWNER && state.completionOwnerId) {
 				try {
-					const adopted = rewriteResultSnapshot(publicResultPath(file), { ...data, runId, completionOwnerId: state.completionOwnerId, completionOwnerProcess: currentRecordedPid() }, read);
+					const adopted = rewriteResultSnapshot(publicResultPath(file), { ...data, runId, completionOwnerId: state.completionOwnerId, completionOwnerProcess: currentRecordedPid() }, read, resultPath);
 					identityCache.delete(file);
 					if (!adopted) {
 						rereadReplacedPayload = true;
@@ -633,7 +636,7 @@ export function createResultWatcher(
 			if (markReplacedPayload()) return;
 			deps.onResultDelivered?.(runId);
 			try {
-				const marked = rewriteResultSnapshot(publicResultPath(file), { ...data, runId: read.runId, notificationDeliveredAt: Date.now() }, read);
+				const marked = rewriteResultSnapshot(publicResultPath(file), { ...data, runId: read.runId, notificationDeliveredAt: Date.now() }, read, resultPath);
 				identityCache.delete(file);
 				if (!marked) {
 					rereadReplacedPayload = true;
