@@ -1417,6 +1417,71 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 	return parsedSettings;
 }
 
+export interface SubagentWorktreeSetupSettings {
+	worktreeSetupHook?: string;
+	worktreeSetupHookTimeoutMs?: number;
+}
+
+// Reads only the worktree keys, so a malformed unrelated setting in the same file
+// cannot break a launch that never asked for a worktree hook.
+function readWorktreeSetupSettingsFile(filePath: string | null): SubagentWorktreeSetupSettings {
+	if (!filePath) return {};
+	let settings: Record<string, unknown>;
+	try {
+		settings = readSettingsFileStrict(filePath);
+	} catch {
+		return {};
+	}
+	const subagents = settings.subagents;
+	if (!subagents || typeof subagents !== "object" || Array.isArray(subagents)) return {};
+	const subagentsObject = subagents as Record<string, unknown>;
+	let worktreeSetupHook: string | undefined;
+	if ("worktreeSetupHook" in subagentsObject) {
+		if (typeof subagentsObject.worktreeSetupHook === "string" && subagentsObject.worktreeSetupHook.trim()) {
+			worktreeSetupHook = subagentsObject.worktreeSetupHook.trim();
+		} else {
+			throw new Error(`Subagent settings in '${filePath}' have invalid 'worktreeSetupHook'; expected a non-empty string.`);
+		}
+	}
+	let worktreeSetupHookTimeoutMs: number | undefined;
+	if ("worktreeSetupHookTimeoutMs" in subagentsObject) {
+		const timeoutMs = subagentsObject.worktreeSetupHookTimeoutMs;
+		if (typeof timeoutMs === "number" && Number.isInteger(timeoutMs) && timeoutMs > 0) {
+			worktreeSetupHookTimeoutMs = timeoutMs;
+		} else {
+			throw new Error(`Subagent settings in '${filePath}' have invalid 'worktreeSetupHookTimeoutMs'; expected a positive integer.`);
+		}
+	}
+	return {
+		...(worktreeSetupHook !== undefined ? { worktreeSetupHook } : {}),
+		...(worktreeSetupHookTimeoutMs !== undefined ? { worktreeSetupHookTimeoutMs } : {}),
+	};
+}
+
+/**
+ * Worktree setup hook overrides from Pi settings files. Each key resolves
+ * independently: trusted project settings, then user settings. The global
+ * `extensions/subagent/config.json` value stays the caller's fallback.
+ */
+export function resolveSubagentWorktreeSetupSettings(cwd: string, projectTrusted: boolean | undefined): SubagentWorktreeSetupSettings {
+	const userSettings = readWorktreeSetupSettingsFile(getUserAgentSettingsPath());
+	let projectSettingsPath: string | null = null;
+	if (projectTrusted !== false) {
+		try {
+			projectSettingsPath = getProjectAgentSettingsPath(path.resolve(cwd));
+		} catch {
+			projectSettingsPath = null;
+		}
+	}
+	const projectSettings = readWorktreeSetupSettingsFile(projectSettingsPath);
+	const worktreeSetupHook = projectSettings.worktreeSetupHook ?? userSettings.worktreeSetupHook;
+	const worktreeSetupHookTimeoutMs = projectSettings.worktreeSetupHookTimeoutMs ?? userSettings.worktreeSetupHookTimeoutMs;
+	return {
+		...(worktreeSetupHook !== undefined ? { worktreeSetupHook } : {}),
+		...(worktreeSetupHookTimeoutMs !== undefined ? { worktreeSetupHookTimeoutMs } : {}),
+	};
+}
+
 function selectProviderOverrides(settings: SubagentSettings, provider: string | undefined): SubagentSettings {
 	if (!provider) return settings;
 	const selected = settings.providerOverrides[provider];
