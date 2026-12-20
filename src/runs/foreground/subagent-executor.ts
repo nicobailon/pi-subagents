@@ -8217,6 +8217,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				}, { liveWorkflowRunIds: new Set(deps.state.workflowControllers?.keys() ?? []), abandonedSlotReleaseAfterMs: resolveAbandonedSlotReleaseAfterMs(deps.config.capacity?.abandonedSlotReleaseAfterMs) });
 				deps.state.activeAsyncCapacity = getActiveAsyncCapacitySnapshot(requestSessionId, activeLimit, { liveWorkflowRunIds: new Set(deps.state.workflowControllers?.keys() ?? []), abandonedSlotReleaseAfterMs: resolveAbandonedSlotReleaseAfterMs(deps.config.capacity?.abandonedSlotReleaseAfterMs) });
 			} catch (error) {
+				// The snapshot after a successful acquire can fail on I/O; give the new slot back before reporting it.
+				activeAsyncCapacity?.rollback();
 				if (error instanceof ActiveAsyncCapacityError) {
 					deps.state.activeAsyncCapacity = error.snapshot;
 					return { content: [{ type: "text", text: error.message }], isError: true, details: { mode: foregroundMode, results: [], activeAsyncCapacity: error.snapshot } };
@@ -8238,7 +8240,13 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			return buildRequestedModeError(effectiveParams, error instanceof Error ? error.message : String(error));
 		}
 		// Key the route by the id status.json records, so status lookups find nested children.
-		const nestedRoute = inheritedNestedRouteValue ?? createNestedRoute(effectiveAsync ? asyncRunId : runId);
+		let nestedRoute: NestedRoute;
+		try {
+			nestedRoute = inheritedNestedRouteValue ?? createNestedRoute(effectiveAsync ? asyncRunId : runId);
+		} catch (error) {
+			activeAsyncCapacity?.rollback();
+			return toExecutionErrorResult(effectiveParams, error, contextPolicy.contextSummary);
+		}
 
 		const artifactConfig: ArtifactConfig = omitUndefinedProperties({
 			...DEFAULT_ARTIFACT_CONFIG,
