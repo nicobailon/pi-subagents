@@ -222,6 +222,8 @@ interface SubagentSettings {
 	disableBuiltins?: boolean;
 	disableThinking?: boolean;
 	modelScope?: ModelScopeConfig;
+	worktreeSetupHook?: string;
+	worktreeSetupHookTimeoutMs?: number;
 }
 
 const EMPTY_SUBAGENT_SETTINGS: SubagentSettings = { overrides: {}, providerOverrides: {} };
@@ -1371,6 +1373,20 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 		agentExcludeDirs = subagentsObject.agentExcludeDirs.map((item) => item.trim());
 	}
 	const modelScope = parseModelScopeConfig(subagentsObject.modelScope, { filePath });
+	let worktreeSetupHook: string | undefined;
+	if ("worktreeSetupHook" in subagentsObject) {
+		if (typeof subagentsObject.worktreeSetupHook === "string" && subagentsObject.worktreeSetupHook.trim()) {
+			worktreeSetupHook = subagentsObject.worktreeSetupHook.trim();
+		} else {
+			throw new Error(`Subagent settings in '${filePath}' have invalid 'worktreeSetupHook'; expected a non-empty string.`);
+		}
+	}
+	let worktreeSetupHookTimeoutMs: number | undefined;
+	if ("worktreeSetupHookTimeoutMs" in subagentsObject) {
+		const timeoutMs = subagentsObject.worktreeSetupHookTimeoutMs;
+		if (typeof timeoutMs === "number" && Number.isInteger(timeoutMs) && timeoutMs > 0) worktreeSetupHookTimeoutMs = timeoutMs;
+		else throw new Error(`Subagent settings in '${filePath}' have invalid 'worktreeSetupHookTimeoutMs'; expected a positive integer.`);
+	}
 
 	const parsed: Record<string, BuiltinAgentOverrideConfig> = {};
 	const providerOverrides: Record<string, Record<string, BuiltinAgentOverrideConfig>> = {};
@@ -1391,6 +1407,8 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 		...(disableBuiltins !== undefined ? { disableBuiltins } : {}),
 		...(disableThinking !== undefined ? { disableThinking } : {}),
 		...(modelScope !== undefined ? { modelScope } : {}),
+		...(worktreeSetupHook !== undefined ? { worktreeSetupHook } : {}),
+		...(worktreeSetupHookTimeoutMs !== undefined ? { worktreeSetupHookTimeoutMs } : {}),
 	};
 	if (agentOverrides && typeof agentOverrides === "object" && !Array.isArray(agentOverrides)) {
 		for (const [name, value] of Object.entries(agentOverrides)) {
@@ -1420,72 +1438,24 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 export interface SubagentWorktreeSetupSettings {
 	worktreeSetupHook?: string;
 	worktreeSetupHookTimeoutMs?: number;
-}
-
-function isMalformedSettingsFileError(error: unknown): boolean {
-	if (!(error instanceof Error)) return false;
-	return error.message.startsWith("Failed to parse settings file ") || /^Settings file '.*' must contain a JSON object\.$/u.test(error.message);
-}
-
-// Reads only the worktree keys, so a malformed unrelated setting in the same file
-// cannot break a launch that never asked for a worktree hook.
-function readWorktreeSetupSettingsFile(filePath: string | null): SubagentWorktreeSetupSettings {
-	if (!filePath) return {};
-	let settings: Record<string, unknown>;
-	try {
-		settings = readSettingsFileStrict(filePath);
-	} catch (error) {
-		if (isMalformedSettingsFileError(error)) return {};
-		throw error;
-	}
-	const subagents = settings.subagents;
-	if (!subagents || typeof subagents !== "object" || Array.isArray(subagents)) return {};
-	const subagentsObject = subagents as Record<string, unknown>;
-	let worktreeSetupHook: string | undefined;
-	if ("worktreeSetupHook" in subagentsObject) {
-		if (typeof subagentsObject.worktreeSetupHook === "string" && subagentsObject.worktreeSetupHook.trim()) {
-			worktreeSetupHook = subagentsObject.worktreeSetupHook.trim();
-		} else {
-			throw new Error(`Subagent settings in '${filePath}' have invalid 'worktreeSetupHook'; expected a non-empty string.`);
-		}
-	}
-	let worktreeSetupHookTimeoutMs: number | undefined;
-	if ("worktreeSetupHookTimeoutMs" in subagentsObject) {
-		const timeoutMs = subagentsObject.worktreeSetupHookTimeoutMs;
-		if (typeof timeoutMs === "number" && Number.isInteger(timeoutMs) && timeoutMs > 0) {
-			worktreeSetupHookTimeoutMs = timeoutMs;
-		} else {
-			throw new Error(`Subagent settings in '${filePath}' have invalid 'worktreeSetupHookTimeoutMs'; expected a positive integer.`);
-		}
-	}
-	return {
-		...(worktreeSetupHook !== undefined ? { worktreeSetupHook } : {}),
-		...(worktreeSetupHookTimeoutMs !== undefined ? { worktreeSetupHookTimeoutMs } : {}),
-	};
+	/** Set when the hook path came from project settings, which a repository commits and so must keep inside itself. */
+	worktreeSetupHookFromProject?: true;
 }
 
 /**
- * Worktree setup hook overrides from Pi settings files. Each key resolves
- * independently: trusted project settings, then user settings. The global
- * `extensions/subagent/config.json` value stays the caller's fallback.
+ * Worktree setup hook overrides from Pi settings files, read with the same scope
+ * and trust rules as agent discovery. Each key resolves independently: project
+ * settings, then user settings. `extensions/subagent/config.json` stays the caller's fallback.
  */
-export function resolveSubagentWorktreeSetupSettings(cwd: string, projectTrusted: boolean | undefined): SubagentWorktreeSetupSettings {
-	const userSettings = readWorktreeSetupSettingsFile(getUserAgentSettingsPath());
-	let projectSettingsPath: string | null = null;
-	if (projectTrusted !== false) {
-		try {
-			projectSettingsPath = getProjectAgentSettingsPath(path.resolve(cwd));
-		} catch (error) {
-			if (!isMalformedSettingsFileError(error)) throw error;
-			projectSettingsPath = null;
-		}
-	}
-	const projectSettings = readWorktreeSetupSettingsFile(projectSettingsPath);
+export function resolveSubagentWorktreeSetupSettings(cwd: string, scope: AgentScope, projectTrusted: boolean | undefined): SubagentWorktreeSetupSettings {
+	const userSettings = scope === "project" ? EMPTY_SUBAGENT_SETTINGS : readSubagentSettings(getUserAgentSettingsPath());
+	const projectSettings = scope === "user" || projectTrusted === false ? EMPTY_SUBAGENT_SETTINGS : readSubagentSettings(getProjectAgentSettingsPath(path.resolve(cwd)));
 	const worktreeSetupHook = projectSettings.worktreeSetupHook ?? userSettings.worktreeSetupHook;
 	const worktreeSetupHookTimeoutMs = projectSettings.worktreeSetupHookTimeoutMs ?? userSettings.worktreeSetupHookTimeoutMs;
 	return {
 		...(worktreeSetupHook !== undefined ? { worktreeSetupHook } : {}),
 		...(worktreeSetupHookTimeoutMs !== undefined ? { worktreeSetupHookTimeoutMs } : {}),
+		...(projectSettings.worktreeSetupHook !== undefined ? { worktreeSetupHookFromProject: true as const } : {}),
 	};
 }
 

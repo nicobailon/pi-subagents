@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { agentRunDescription, discoverAgents, discoverAgentsAll, findBlockingAgentDiagnostic, formatAvailableAgentLines, formatUnknownAgentError, resolveAgentName, resolveSubagentWorktreeSetupSettings, suggestAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
+import { agentRunDescription, discoverAgents, discoverAgentsAll, findBlockingAgentDiagnostic, formatAvailableAgentLines, formatUnknownAgentError, resolveAgentName, resolveSubagentWorktreeSetupSettings, suggestAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type SubagentWorktreeSetupSettings, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
 import { getArtifactsDir, getProjectArtifactPackagingWarning, getProjectSubagentsDir, missingForkCopyNote } from "../../shared/artifacts.ts";
 import { createAtomicJsonWriter, writeAtomicJson } from "../../shared/atomic-json.ts";
 import { createCapacityResilientJsonWriter } from "../../shared/capacity-resilient-json.ts";
@@ -709,13 +709,10 @@ function sessionProjectTrust(ctx: ExtensionContext): boolean | undefined {
 }
 
 /** Pi settings (project, then user) override the global config.json worktree setup hook. */
-function worktreeSetupForLaunch(deps: ExecutorDeps, cwd: string, projectTrusted: boolean | undefined): Pick<ExtensionConfig, "worktreeSetupHook" | "worktreeSetupHookTimeoutMs"> {
-	const settings = resolveSubagentWorktreeSetupSettings(cwd, projectTrusted);
-	const worktreeSetupHook = settings.worktreeSetupHook ?? deps.config.worktreeSetupHook;
-	const worktreeSetupHookTimeoutMs = settings.worktreeSetupHookTimeoutMs ?? deps.config.worktreeSetupHookTimeoutMs;
+function worktreeSetupForLaunch(deps: ExecutorDeps, cwd: string, scope: AgentScope, projectTrusted: boolean | undefined): SubagentWorktreeSetupSettings {
 	return {
-		...(worktreeSetupHook !== undefined ? { worktreeSetupHook } : {}),
-		...(worktreeSetupHookTimeoutMs !== undefined ? { worktreeSetupHookTimeoutMs } : {}),
+		...omitUndefinedProperties({ worktreeSetupHook: deps.config.worktreeSetupHook, worktreeSetupHookTimeoutMs: deps.config.worktreeSetupHookTimeoutMs }),
+		...resolveSubagentWorktreeSetupSettings(cwd, scope, projectTrusted),
 	};
 }
 
@@ -1986,7 +1983,6 @@ async function resumeExternalJobFollowUp(input: {
 	const requested = input.requestedTimeout.timeoutMs === undefined && input.requestedTimeout.maxRuntimeMs === undefined ? { timeoutMs: input.baseAgentConfig.defaultTimeoutMs } : input.requestedTimeout;
 	const followUpTimeout = input.absoluteDeadlineAt !== undefined ? {} : resolveSingleAgentLaunchTimeout(requested, true, resolveConfigDefaultTimeoutMs(input.deps.config.timeoutMs), input.ctx.hasUI === true);
 	if (followUpTimeout.error) return { content: [{ type: "text", text: followUpTimeout.error }], isError: true, details: { mode: "management", results: [] } };
-	const worktreeSetupConfig = worktreeSetupForLaunch(input.deps, input.effectiveCwd, sessionProjectTrust(input.ctx));
 	let activeAsyncCapacity: ActiveAsyncCapacityHandle | undefined;
 	try {
 		activeAsyncCapacity = topLevelResume ? acquireActiveAsyncCapacity({
@@ -2038,7 +2034,8 @@ async function resumeExternalJobFollowUp(input: {
 		shareEnabled: false,
 		...(input.parentSessionFile ? { sessionRoot: input.deps.getSubagentSessionRoot(input.parentSessionFile) } : {}),
 		maxSubagentDepth: resolveCurrentMaxSubagentDepth(input.deps.config.maxSubagentDepth, input.deps.childRuntime),
-		...worktreeSetupConfig,
+		worktreeSetupHook: input.deps.config.worktreeSetupHook,
+		worktreeSetupHookTimeoutMs: input.deps.config.worktreeSetupHookTimeoutMs,
 		worktreeBaseDir: input.deps.config.worktreeBaseDir,
 		worktreeProvider: input.deps.config.worktreeProvider,
 		worktreeBranchPrefix: input.deps.config.worktreeBranchPrefix,
@@ -2309,7 +2306,7 @@ async function resumeAsyncRun(input: {
 		}
 		const runId = randomUUID();
 		const topLevelResume = depth === 0 && !inheritedNestedRoute(input.deps) && !input.params.workflowParentRunId;
-		const worktreeSetupConfig = worktreeSetupForLaunch(input.deps, effectiveCwd, sessionProjectTrust(input.ctx));
+		const worktreeSetupConfig = worktreeSetupForLaunch(input.deps, effectiveCwd, scope, sessionProjectTrust(input.ctx));
 		let activeAsyncCapacity: ActiveAsyncCapacityHandle | undefined;
 		try {
 			activeAsyncCapacity = topLevelResume ? acquireActiveAsyncCapacity({
@@ -2595,7 +2592,7 @@ async function resumeAsyncRun(input: {
 		requiredExtensions: recoveryDescriptor?.requiredExtensions ?? (target as { requiredExtensions?: SteeringRecoveryDescriptor["requiredExtensions"] }).requiredExtensions,
 		outputBaseDir: revivalOutputBaseDir,
 		maxSubagentDepth: recoveryDescriptor?.maxSubagentDepth ?? resolveCurrentMaxSubagentDepth(input.deps.config.maxSubagentDepth, input.deps.childRuntime),
-		...worktreeSetupForLaunch(input.deps, effectiveCwd, sessionProjectTrust(input.ctx)),
+		...worktreeSetupForLaunch(input.deps, effectiveCwd, scope, sessionProjectTrust(input.ctx)),
 		worktreeBaseDir: input.deps.config.worktreeBaseDir,
 		baseRef: input.params.baseRef ?? recoveryDescriptor?.baseRef,
 		worktreeProvider: input.deps.config.worktreeProvider,
@@ -3941,8 +3938,7 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 			thinkingOverride: externalRunnerWithoutExplicitModel ? undefined : thinkingOverrideForTask(),
 			thinkingCeiling: a.maxThinking,
 			maxSubagentDepth,
-			...(params.worktree === true ? { worktree: true } : {}),
-			...worktreeSetupForLaunch(deps, effectiveCwd, sessionProjectTrust(ctx)),
+			...(params.worktree === true ? { worktree: true, ...worktreeSetupForLaunch(deps, effectiveCwd, resolveExecutionAgentScope(params.agentScope), sessionProjectTrust(ctx)) } : {}),
 			worktreeBaseDir: deps.config.worktreeBaseDir,
 			baseRef: params.baseRef,
 			worktreeProvider: deps.config.worktreeProvider,
@@ -3981,8 +3977,7 @@ async function createSingleWorktreeSetup(
 	cwd: string,
 	runId: string,
 	agent: string,
-	setupHook: ExtensionConfig["worktreeSetupHook"],
-	setupHookTimeoutMs: ExtensionConfig["worktreeSetupHookTimeoutMs"],
+	setupHook: SubagentWorktreeSetupSettings,
 	baseDir: ExtensionConfig["worktreeBaseDir"],
 	baseRef: string | undefined,
 	provider: ExtensionConfig["worktreeProvider"],
@@ -3997,8 +3992,8 @@ async function createSingleWorktreeSetup(
 		return {
 			setup: await createWorktrees(cwd, runId, 1, omitUndefinedProperties({
 				agents: [agent],
-				setupHook: setupHook
-					? { hookPath: setupHook, ...(setupHookTimeoutMs === undefined ? {} : { timeoutMs: setupHookTimeoutMs }) }
+				setupHook: setupHook.worktreeSetupHook
+					? omitUndefinedProperties({ hookPath: setupHook.worktreeSetupHook, timeoutMs: setupHook.worktreeSetupHookTimeoutMs, fromProjectSettings: setupHook.worktreeSetupHookFromProject })
 					: undefined,
 				baseDir,
 				baseRef,
@@ -4507,14 +4502,12 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 
 
 	const sourceCwd = foregroundMachine?.cwd ?? effectiveCwd;
-	const worktreeSetupConfig = worktreeSetupForLaunch(deps, sourceCwd, sessionProjectTrust(ctx));
 	let pendingHandoff: Details["parallelHandoff"];
 	const { setup: worktreeSetup, errorResult: worktreeSetupError } = params.worktree ? await createSingleWorktreeSetup(
 		sourceCwd,
 		runId,
 		params.agent!,
-		worktreeSetupConfig.worktreeSetupHook,
-		worktreeSetupConfig.worktreeSetupHookTimeoutMs,
+		worktreeSetupForLaunch(deps, sourceCwd, resolveExecutionAgentScope(params.agentScope), sessionProjectTrust(ctx)),
 		deps.config.worktreeBaseDir,
 		params.baseRef,
 		deps.config.worktreeProvider,

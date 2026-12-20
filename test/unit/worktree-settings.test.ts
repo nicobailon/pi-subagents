@@ -45,12 +45,12 @@ describe("subagents.worktreeSetupHook settings", () => {
 	});
 
 	it("returns nothing when no settings file sets the hook", () => {
-		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, true), {});
+		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, "both", true), {});
 	});
 
 	it("reads the hook and timeout from user settings", () => {
 		writeUserSettings({ subagents: { worktreeSetupHook: "./scripts/setup-worktree.mjs", worktreeSetupHookTimeoutMs: 45000 } });
-		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, true), {
+		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, "both", true), {
 			worktreeSetupHook: "./scripts/setup-worktree.mjs",
 			worktreeSetupHookTimeoutMs: 45000,
 		});
@@ -59,53 +59,56 @@ describe("subagents.worktreeSetupHook settings", () => {
 	it("prefers project settings over user settings", () => {
 		writeUserSettings({ subagents: { worktreeSetupHook: "./user-hook.mjs", worktreeSetupHookTimeoutMs: 45000 } });
 		writeProjectSettings({ subagents: { worktreeSetupHook: ".pi/worktree-setup.py", worktreeSetupHookTimeoutMs: 15000 } });
-		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, true), {
+		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, "both", true), {
 			worktreeSetupHook: ".pi/worktree-setup.py",
 			worktreeSetupHookTimeoutMs: 15000,
+			worktreeSetupHookFromProject: true,
 		});
 	});
 
 	it("resolves the hook and timeout independently", () => {
 		writeUserSettings({ subagents: { worktreeSetupHookTimeoutMs: 45000 } });
 		writeProjectSettings({ subagents: { worktreeSetupHook: ".pi/worktree-setup.py" } });
-		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, true), {
+		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, "both", true), {
 			worktreeSetupHook: ".pi/worktree-setup.py",
 			worktreeSetupHookTimeoutMs: 45000,
+			worktreeSetupHookFromProject: true,
 		});
 	});
 
 	it("ignores an untrusted project's hook", () => {
 		writeUserSettings({ subagents: { worktreeSetupHook: "./user-hook.mjs" } });
 		writeProjectSettings({ subagents: { worktreeSetupHook: ".pi/worktree-setup.py" } });
-		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, false), {
+		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, "both", false), {
 			worktreeSetupHook: "./user-hook.mjs",
 		});
 	});
 
-	it("reads the worktree keys when another subagent setting in the same file is invalid", () => {
-		writeUserSettings({ subagents: { disableBuiltins: "yes", worktreeSetupHook: "./scripts/setup-worktree.mjs" } });
-		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, true), {
-			worktreeSetupHook: "./scripts/setup-worktree.mjs",
-		});
+	it("reads only the settings the agent scope reads, like agent discovery", () => {
+		writeUserSettings({ subagents: { worktreeSetupHook: "./user-hook.mjs" } });
+		writeProjectSettings({ subagents: { worktreeSetupHook: ".pi/worktree-setup.py" } });
+		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, "user", true), { worktreeSetupHook: "./user-hook.mjs" });
+		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, "project", true), { worktreeSetupHook: ".pi/worktree-setup.py", worktreeSetupHookFromProject: true });
 	});
 
-	it("falls back to nothing when a settings file cannot be parsed", () => {
+	it("reports a settings file that cannot be parsed instead of using the next source's hook", () => {
+		writeUserSettings({ subagents: { worktreeSetupHook: "./user-hook.mjs" } });
 		fs.mkdirSync(path.join(tempProject, ".pi"), { recursive: true });
 		fs.writeFileSync(path.join(tempProject, ".pi", "settings.json"), "{ not json", "utf-8");
-		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, true), {});
+		assert.throws(() => resolveSubagentWorktreeSetupSettings(tempProject, "both", true), /Failed to parse settings file/);
 	});
 
 	it("reports an unreadable settings file instead of ignoring it", () => {
 		fs.mkdirSync(path.join(tempProject, ".pi", "settings.json"), { recursive: true });
-		assert.throws(() => resolveSubagentWorktreeSetupSettings(tempProject, true), /Failed to read settings file/);
+		assert.throws(() => resolveSubagentWorktreeSetupSettings(tempProject, "both", true), /Failed to read settings file/);
 	});
 
 	it("rejects invalid values in settings", () => {
 		writeUserSettings({ subagents: { worktreeSetupHook: "  " } });
-		assert.throws(() => resolveSubagentWorktreeSetupSettings(tempProject, true), /invalid 'worktreeSetupHook'; expected a non-empty string/);
+		assert.throws(() => resolveSubagentWorktreeSetupSettings(tempProject, "both", true), /invalid 'worktreeSetupHook'; expected a non-empty string/);
 		writeUserSettings({ subagents: { worktreeSetupHookTimeoutMs: 0 } });
-		assert.throws(() => resolveSubagentWorktreeSetupSettings(tempProject, true), /invalid 'worktreeSetupHookTimeoutMs'; expected a positive integer/);
+		assert.throws(() => resolveSubagentWorktreeSetupSettings(tempProject, "both", true), /invalid 'worktreeSetupHookTimeoutMs'; expected a positive integer/);
 		writeUserSettings({ subagents: { worktreeSetupHookTimeoutMs: 1.5 } });
-		assert.throws(() => resolveSubagentWorktreeSetupSettings(tempProject, true), /invalid 'worktreeSetupHookTimeoutMs'; expected a positive integer/);
+		assert.throws(() => resolveSubagentWorktreeSetupSettings(tempProject, "both", true), /invalid 'worktreeSetupHookTimeoutMs'; expected a positive integer/);
 	});
 });

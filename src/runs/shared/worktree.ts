@@ -109,6 +109,8 @@ interface WorktreeTaskCwdConflict {
 interface WorktreeSetupHookConfig {
 	hookPath: string;
 	timeoutMs?: number;
+	/** The path came from a repository's own `.pi/settings.json`, so it may only name a file inside that repository. */
+	fromProjectSettings?: boolean;
 }
 
 export interface CreateWorktreesOptions {
@@ -813,6 +815,9 @@ function resolveWorktreeSetupHook(
 	}
 
 	const expandedHookPath = hookPath.startsWith("~/") ? path.join(os.homedir(), hookPath.slice(2)) : hookPath;
+	if (config.fromProjectSettings && (hookPath.startsWith("~/") || path.isAbsolute(hookPath))) {
+		throw new Error(`worktree setup hook from project settings must be a repo-relative path, got: ${hookPath}`);
+	}
 	let resolvedPath: string;
 	if (path.isAbsolute(expandedHookPath)) {
 		resolvedPath = expandedHookPath;
@@ -827,6 +832,9 @@ function resolveWorktreeSetupHook(
 	}
 	if (fs.statSync(resolvedPath).isDirectory()) {
 		throw new Error(`worktree setup hook must be a file, got directory: ${resolvedPath}`);
+	}
+	if (config.fromProjectSettings && !isPathInside(fs.realpathSync(repoRoot), fs.realpathSync(resolvedPath))) {
+		throw new Error(`worktree setup hook from project settings must stay inside the repository root ${repoRoot}, got: ${resolvedPath}`);
 	}
 
 	return {
