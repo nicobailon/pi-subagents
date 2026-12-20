@@ -241,6 +241,34 @@ describe("session revival leases", () => {
 		}
 	});
 
+	it("does not reclaim a lease whose runner recorded a writer and exited after a contender read it", () => {
+		const { root, leases, sessionFile } = fixture("pi-session-lease-late-writer-");
+		try {
+			const lease = acquireSessionLease(request(sessionFile, "runner-owner"), { rootDir: leases, pid: 101, hostname: "host-a", processStartIdentity: "runner-start" });
+			let runnerGone = false;
+			assert.throws(
+				() => acquireSessionLease(request(sessionFile, "late-contender"), {
+					rootDir: leases,
+					pid: 303,
+					hostname: "host-a",
+					processStartIdentity: "contender-start",
+					isProcessAlive: (pid) => {
+						// The contender has read owner.json; before this probe the runner starts a writer and exits.
+						if (pid === 101 && !runnerGone) {
+							lease.updateWriter({ state: "spawning" });
+							runnerGone = true;
+						}
+						return pid !== 101;
+					},
+				}),
+				/already owned by run 'runner-owner'/,
+			);
+			assert.equal(fs.existsSync(`${lease.leaseDir}.stale-${lease.owner.token}`), false);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("does not reclaim unverifiable owners on another host", () => {
 		const { root, leases, sessionFile } = fixture("pi-session-lease-host-");
 		try {

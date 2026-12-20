@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import fsDefault, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
@@ -170,6 +171,30 @@ describe("run fan-out budget", () => {
 			assert.deepEqual((await Promise.all([launch("group-a"), launch("group-b")])).sort(), ["admitted", "rejected"], `iteration ${iteration}`);
 			assert.deepEqual(getRunFanoutBudgetSnapshot(descriptor), { used: 2, limit: 2, remaining: 0 });
 		}
+	});
+
+	it("rejects a path that finds every slot taken after the count saw room", (t) => {
+		const descriptor = budget(1);
+		const claimsDir = path.join(fs.realpathSync(descriptor.directory), "claims");
+		const readdirSync = fsDefault.readdirSync;
+		let raced = false;
+		t.mock.method(fsDefault, "readdirSync", ((directory: fs.PathLike, ...rest: unknown[]) => {
+			const entries = (readdirSync as (...args: unknown[]) => unknown)(directory, ...rest);
+			// Another admission takes the only slot right after this one counts the claims.
+			if (!raced && String(directory) === claimsDir) {
+				raced = true;
+				fsDefault.writeFileSync(path.join(claimsDir, "000000.json"), "{}\n");
+			}
+			return entries;
+		}) as typeof fsDefault.readdirSync);
+		syncBuiltinESMExports();
+		try {
+			assert.throws(() => claimRunFanoutBatch(descriptor, ["late"]), RunFanoutLimitError);
+		} finally {
+			t.mock.restoreAll();
+			syncBuiltinESMExports();
+		}
+		assert.deepEqual(getRunFanoutBudgetSnapshot(descriptor), { used: 1, limit: 1, remaining: 0 });
 	});
 
 	it("fails closed when descriptor identity or managed-root containment is invalid", () => {

@@ -293,6 +293,11 @@ export function acquireSessionLease(request: SessionLeaseRequest, options: Sessi
 		if (!existingOwner || !demonstrablyStale(existingOwner, staleOptions)) {
 			throw new SessionLeaseConflictError(conflictMessage(canonicalSessionFile, existingOwner), existingOwner);
 		}
+		// The owner may have recorded a writer and exited between that read and its pid probe, so judge
+		// what it wrote last: once its pid is gone it writes nothing more. A changed token is another
+		// lease, which the next attempt judges.
+		const lastOwner = readLeaseOwner(leaseDir);
+		if (lastOwner?.token !== existingOwner.token || !demonstrablyStale(lastOwner, staleOptions)) continue;
 		// The per-owner tombstone is retained. Every contender that observed this
 		// stale token targets the same occupied destination, so only the first can
 		// rename it and later contenders cannot move a successor lease by mistake.
