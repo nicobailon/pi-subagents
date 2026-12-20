@@ -1109,6 +1109,27 @@ describe("recurring schedule execution", () => {
 		assert.match(text(shown), /2030-01-01T01:00:00.000Z/);
 	});
 
+	it("retries a due one-shot soon when another session holds the schedule's lease", async () => {
+		const h = harness();
+		await h.manager.handleToolCall({ action: "schedule.create", id: "once", at: "+1h", workflowScript: "return runs.run('main', { agent: 'worker' })" }, h.ctx);
+		h.clock.now += 3_600_000;
+		const root = scheduledRunStorePath(h.ctx.cwd, undefined, path.join(h.root, "stores"));
+		const lease = path.join(fs.realpathSync.native(root), ".once.write-lock");
+		fs.mkdirSync(lease);
+		fs.writeFileSync(path.join(lease, "owner.json"), JSON.stringify({ token: "other-session", pid: process.pid, hostname: os.hostname() }));
+		try {
+			h.timers.fireAll();
+			await flush();
+		} finally {
+			fs.rmSync(lease, { recursive: true, force: true });
+		}
+		assert.equal(h.launches.length, 0);
+		assert.deepEqual([...h.timers.values.values()].map((timer) => timer.delay), [1_000], "the pending one-shot keeps a timer");
+		h.timers.fireAll();
+		await flush();
+		assert.equal(h.launches.length, 1);
+	});
+
 	it("run-due launches the latest missed occurrence while catchUp none records a miss", async () => {
 		const latest = harness();
 		await latest.manager.handleToolCall({ action: "schedule.create", id: "latest", every: "1h", catchUp: "latest", workflowScript: "return runs.run('main', { agent: 'worker' })" }, latest.ctx);

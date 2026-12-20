@@ -39,6 +39,8 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const DEFAULT_MAX_PENDING = 20;
 const MAX_HISTORY = 100;
 const STALE_LAUNCH_CLAIM_MS = 5 * 60_000;
+/** How soon a fire retries after another session held the schedule's lease for the whole wait. */
+const LEASE_BUSY_RETRY_MS = 1_000;
 const SCHEDULE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 type ScheduledRunTimers = Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
@@ -976,12 +978,24 @@ export class ScheduledRunManager {
 			// rejection here reaches the process as an uncaught exception and exits
 			// Pi. Contain every failure to this one schedule.
 			void this.fire(store, schedule.id).catch((error) => {
+				// Another session held the schedule's lease. fire decides again from disk, so retrying it soon is
+				// safe whether or not this attempt consumed the occurrence; a one-off would otherwise lose its timer.
+				if (error instanceof FileLeaseBusyError) return this.retryFireAfterBusyLease(store, schedule.id);
 				console.warn(`[pi-subagents] Scheduled run '${schedule.id}' failed to fire: ${error instanceof Error ? error.message : String(error)}`);
 				this.restoreAfterFireError(store, schedule.id);
 			});
 		}, Math.min(Math.max(0, next - this.now(), (notBefore ?? 0) - this.now()), MAX_TIMER_DELAY_MS));
 		timer.unref?.();
 		this.timers.set(this.timerKey(store, schedule.id), timer);
+	}
+
+	private retryFireAfterBusyLease(store: ScheduleStore, id: string): void {
+		try {
+			const schedule = store.find(id);
+			if (schedule) this.arm(schedule, store, this.now() + LEASE_BUSY_RETRY_MS);
+		} catch (error) {
+			console.warn(`[pi-subagents] Scheduled run '${id}' could not be re-armed after a busy schedule lease: ${error instanceof Error ? error.message : String(error)}`);
+		}
 	}
 
 	private restoreAfterFireError(store: ScheduleStore, id: string): void {
@@ -993,6 +1007,7 @@ export class ScheduledRunManager {
 			const notBefore = planned !== undefined && planned <= now ? Date.parse(nextAfter(schedule.trigger, planned, now).nextRunAt!) : undefined;
 			this.restoreOne(store, schedule, notBefore, schedule.trigger.kind !== "once");
 		} catch (error) {
+			if (error instanceof FileLeaseBusyError) return this.retryFireAfterBusyLease(store, id);
 			console.warn(`[pi-subagents] Scheduled run '${id}' could not be restored after fire failure: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
