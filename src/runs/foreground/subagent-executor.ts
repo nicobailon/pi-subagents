@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { agentRunDescription, discoverAgents, discoverAgentsAll, findBlockingAgentDiagnostic, formatAvailableAgentLines, formatUnknownAgentError, resolveAgentName, suggestAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
+import { agentRunDescription, discoverAgents, discoverAgentsAll, findBlockingAgentDiagnostic, formatAvailableAgentLines, formatUnknownAgentError, resolveAgentName, resolveSubagentWorktreeSetupSettings, suggestAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type SubagentWorktreeSetupSettings, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
 import { getArtifactsDir, getProjectArtifactPackagingWarning, getProjectSubagentsDir, missingForkCopyNote } from "../../shared/artifacts.ts";
 import { createAtomicJsonWriter, writeAtomicJson } from "../../shared/atomic-json.ts";
 import { createCapacityResilientJsonWriter } from "../../shared/capacity-resilient-json.ts";
@@ -706,6 +706,14 @@ function trustedSessionRoots(parentSessionFile: string | null, deps: ExecutorDep
 /** Children follow the launching session's trust; hosts older than Pi's trust concept keep Pi's default. */
 function sessionProjectTrust(ctx: ExtensionContext): boolean | undefined {
 	return typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : undefined;
+}
+
+/** Pi settings (project, then user) override the global config.json worktree setup hook. */
+function worktreeSetupForLaunch(deps: ExecutorDeps, cwd: string, scope: AgentScope, projectTrusted: boolean | undefined): SubagentWorktreeSetupSettings {
+	return {
+		...omitUndefinedProperties({ worktreeSetupHook: deps.config.worktreeSetupHook, worktreeSetupHookTimeoutMs: deps.config.worktreeSetupHookTimeoutMs }),
+		...resolveSubagentWorktreeSetupSettings(cwd, scope, projectTrusted),
+	};
 }
 
 /** Agent and settings discovery follows the launching session's trust, like the child itself. */
@@ -2298,6 +2306,7 @@ async function resumeAsyncRun(input: {
 		}
 		const runId = randomUUID();
 		const topLevelResume = depth === 0 && !inheritedNestedRoute(input.deps) && !input.params.workflowParentRunId;
+		const worktreeSetupConfig = worktreeSetupForLaunch(input.deps, effectiveCwd, scope, sessionProjectTrust(input.ctx));
 		let activeAsyncCapacity: ActiveAsyncCapacityHandle | undefined;
 		try {
 			activeAsyncCapacity = topLevelResume ? acquireActiveAsyncCapacity({
@@ -2364,9 +2373,8 @@ async function resumeAsyncRun(input: {
 			fast: input.params.fast,
 			dynamicFanoutMaxItems: input.deps.config.chain?.dynamicFanout?.maxItems,
 			maxSubagentDepth: resolveCurrentMaxSubagentDepth(input.deps.config.maxSubagentDepth, input.deps.childRuntime),
-			worktreeSetupHook: input.deps.config.worktreeSetupHook,
+			...worktreeSetupConfig,
 			configTimeoutMs: resolveConfigDefaultTimeoutMs(input.deps.config.timeoutMs),
-			worktreeSetupHookTimeoutMs: input.deps.config.worktreeSetupHookTimeoutMs,
 			worktreeBaseDir: input.deps.config.worktreeBaseDir,
 			baseRef: input.params.baseRef ?? target.recoveryDescriptor?.baseRef,
 			...(recoveryDescriptor?.requiredExtensions ? { requiredExtensions: recoveryDescriptor.requiredExtensions } : {}),
@@ -2584,8 +2592,7 @@ async function resumeAsyncRun(input: {
 		requiredExtensions: recoveryDescriptor?.requiredExtensions ?? (target as { requiredExtensions?: SteeringRecoveryDescriptor["requiredExtensions"] }).requiredExtensions,
 		outputBaseDir: revivalOutputBaseDir,
 		maxSubagentDepth: recoveryDescriptor?.maxSubagentDepth ?? resolveCurrentMaxSubagentDepth(input.deps.config.maxSubagentDepth, input.deps.childRuntime),
-		worktreeSetupHook: input.deps.config.worktreeSetupHook,
-		worktreeSetupHookTimeoutMs: input.deps.config.worktreeSetupHookTimeoutMs,
+		...worktreeSetupForLaunch(input.deps, effectiveCwd, scope, sessionProjectTrust(input.ctx)),
 		worktreeBaseDir: input.deps.config.worktreeBaseDir,
 		baseRef: input.params.baseRef ?? recoveryDescriptor?.baseRef,
 		worktreeProvider: input.deps.config.worktreeProvider,
@@ -3931,9 +3938,7 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 			thinkingOverride: externalRunnerWithoutExplicitModel ? undefined : thinkingOverrideForTask(),
 			thinkingCeiling: a.maxThinking,
 			maxSubagentDepth,
-			...(params.worktree === true ? { worktree: true } : {}),
-			worktreeSetupHook: deps.config.worktreeSetupHook,
-			worktreeSetupHookTimeoutMs: deps.config.worktreeSetupHookTimeoutMs,
+			...(params.worktree === true ? { worktree: true, ...worktreeSetupForLaunch(deps, effectiveCwd, resolveExecutionAgentScope(params.agentScope), sessionProjectTrust(ctx)) } : {}),
 			worktreeBaseDir: deps.config.worktreeBaseDir,
 			baseRef: params.baseRef,
 			worktreeProvider: deps.config.worktreeProvider,
@@ -3972,8 +3977,7 @@ async function createSingleWorktreeSetup(
 	cwd: string,
 	runId: string,
 	agent: string,
-	setupHook: ExtensionConfig["worktreeSetupHook"],
-	setupHookTimeoutMs: ExtensionConfig["worktreeSetupHookTimeoutMs"],
+	setupHook: SubagentWorktreeSetupSettings,
 	baseDir: ExtensionConfig["worktreeBaseDir"],
 	baseRef: string | undefined,
 	provider: ExtensionConfig["worktreeProvider"],
@@ -3988,8 +3992,8 @@ async function createSingleWorktreeSetup(
 		return {
 			setup: await createWorktrees(cwd, runId, 1, omitUndefinedProperties({
 				agents: [agent],
-				setupHook: setupHook
-					? { hookPath: setupHook, ...(setupHookTimeoutMs === undefined ? {} : { timeoutMs: setupHookTimeoutMs }) }
+				setupHook: setupHook.worktreeSetupHook
+					? omitUndefinedProperties({ hookPath: setupHook.worktreeSetupHook, timeoutMs: setupHook.worktreeSetupHookTimeoutMs, fromProjectSettings: setupHook.worktreeSetupHookFromProject })
 					: undefined,
 				baseDir,
 				baseRef,
@@ -4503,8 +4507,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 		sourceCwd,
 		runId,
 		params.agent!,
-		deps.config.worktreeSetupHook,
-		deps.config.worktreeSetupHookTimeoutMs,
+		worktreeSetupForLaunch(deps, sourceCwd, resolveExecutionAgentScope(params.agentScope), sessionProjectTrust(ctx)),
 		deps.config.worktreeBaseDir,
 		params.baseRef,
 		deps.config.worktreeProvider,

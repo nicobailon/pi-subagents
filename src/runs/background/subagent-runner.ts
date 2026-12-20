@@ -202,6 +202,7 @@ export interface SubagentRunConfig {
 	projectTrusted?: boolean;
 	worktreeSetupHook?: string;
 	worktreeSetupHookTimeoutMs?: number;
+	worktreeSetupHookFromProject?: true;
 	worktreeBaseDir?: string;
 	baseRef?: string;
 	worktreeProvider?: import("../../shared/types.ts").WorktreeProvider;
@@ -4171,7 +4172,7 @@ export async function runSubagent(
 						baseRef: config.baseRef,
 						branchPrefix: config.worktreeBranchPrefix,
 						setupHook: config.worktreeSetupHook
-							? omitUndefinedProperties({ hookPath: config.worktreeSetupHook, timeoutMs: config.worktreeSetupHookTimeoutMs })
+							? omitUndefinedProperties({ hookPath: config.worktreeSetupHook, timeoutMs: config.worktreeSetupHookTimeoutMs, fromProjectSettings: config.worktreeSetupHookFromProject })
 							: undefined,
 						baseDir: config.worktreeBaseDir,
 						onProgress: (progress) => {
@@ -4573,7 +4574,7 @@ export async function runSubagent(
 						baseRef: config.baseRef,
 						branchPrefix: config.worktreeBranchPrefix,
 						setupHook: config.worktreeSetupHook
-							? omitUndefinedProperties({ hookPath: config.worktreeSetupHook, timeoutMs: config.worktreeSetupHookTimeoutMs })
+							? omitUndefinedProperties({ hookPath: config.worktreeSetupHook, timeoutMs: config.worktreeSetupHookTimeoutMs, fromProjectSettings: config.worktreeSetupHookFromProject })
 							: undefined,
 						baseDir: config.worktreeBaseDir,
 						onProgress: (progress) => {

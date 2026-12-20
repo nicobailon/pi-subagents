@@ -243,6 +243,7 @@ interface AsyncChainParams {
 	maxSubagentDepth: number;
 	worktreeSetupHook?: string;
 	worktreeSetupHookTimeoutMs?: number;
+	worktreeSetupHookFromProject?: true;
 	worktreeBaseDir?: string;
 	baseRef?: string;
 	worktreeProvider?: import("../../shared/types.ts").WorktreeProvider;
@@ -323,6 +324,7 @@ interface AsyncSingleParams {
 	maxSubagentDepth: number;
 	worktreeSetupHook?: string;
 	worktreeSetupHookTimeoutMs?: number;
+	worktreeSetupHookFromProject?: true;
 	worktreeBaseDir?: string;
 	baseRef?: string;
 	worktreeProvider?: import("../../shared/types.ts").WorktreeProvider;
@@ -1597,6 +1599,7 @@ export function executeAsyncChain(
 		maxSubagentDepth,
 		worktreeSetupHook,
 		worktreeSetupHookTimeoutMs,
+		worktreeSetupHookFromProject,
 		worktreeBaseDir,
 		baseRef,
 		worktreeProvider,
@@ -1749,6 +1752,7 @@ export function executeAsyncChain(
 				projectTrusted: ctx.projectTrusted,
 				worktreeSetupHook,
 				worktreeSetupHookTimeoutMs,
+				worktreeSetupHookFromProject,
 				worktreeBaseDir,
 				baseRef,
 				worktreeProvider,
@@ -1954,6 +1958,7 @@ export function executeAsyncSingle(
 		maxSubagentDepth,
 		worktreeSetupHook,
 		worktreeSetupHookTimeoutMs,
+		worktreeSetupHookFromProject,
 		worktreeBaseDir,
 		baseRef,
 		worktreeProvider,
@@ -2415,6 +2420,7 @@ export function executeAsyncSingle(
 				inheritedChildRuntime: inheritedChildRuntime(ctx.childRuntime),
 				worktreeSetupHook,
 				worktreeSetupHookTimeoutMs,
+				worktreeSetupHookFromProject,
 				worktreeBaseDir,
 				baseRef,
 				worktreeProvider,
