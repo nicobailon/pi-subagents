@@ -28,7 +28,6 @@ import { attributeChildUsage, toAgentToolUsage, type ChildUsageRecorder } from "
 import { collectWaitCompletions } from "./wait-completions.ts";
 import { formatResumeFirstFailedRunsNote } from "./resume-guidance.ts";
 import { formatTimeoutRecoveryLines } from "../shared/mutation-evidence.ts";
-import { waitCall } from "../../shared/wait-call.ts";
 import { toolCall } from "../../shared/tool-call.ts";
 
 const ACTIVE_STATES: ReadonlyArray<AsyncRunSummary["state"]> = ["queued", "running"];
@@ -216,7 +215,7 @@ function foregroundChildrenNeedingAttention(run: ForegroundResumeRun, indices: S
 function formatForegroundAttention(run: ForegroundResumeRun, children: ReturnType<typeof foregroundChildrenNeedingAttention>, elapsedMs: number): AgentToolResult<Details> {
 	const childList = children.map((child) => `${child.agent}${child.index !== undefined ? `#${child.index}` : ""}`).join(", ");
 	return result(
-		`Waited ${formatDuration(elapsedMs)} for remembered detached foreground run "${run.runId}"; attention required. ${children.length} child run(s) need attention: ${childList}. Reply to any pending supervisor request, then call ${waitCall({ id: run.runId })} again or inspect status; do not resume or launch a replacement while it remains detached.`,
+		`Waited ${formatDuration(elapsedMs)} for remembered detached foreground run "${run.runId}"; attention required. ${children.length} child run(s) need attention: ${childList}. Reply to any pending supervisor request, then call ${toolCall("subagent_wait", { id: run.runId })} again or inspect status; do not resume or launch a replacement while it remains detached.`,
 	);
 }
 
@@ -576,7 +575,7 @@ async function waitForDetachedForegroundRun(
 		}
 		if (now() - startedAt >= timeoutMs) {
 			return windowElapsedResult(
-				`Wait window elapsed after ${formatDuration(timeoutMs)} with remembered foreground run "${run.runId}" still detached. Reply to any pending supervisor request, then call ${waitCall({ id: run.runId })} again or inspect status; do not resume or launch a replacement while it remains detached.`,
+				`Wait window elapsed after ${formatDuration(timeoutMs)} with remembered foreground run "${run.runId}" still detached. Reply to any pending supervisor request, then call ${toolCall("subagent_wait", { id: run.runId })} again or inspect status; do not resume or launch a replacement while it remains detached.`,
 				[run.runId],
 			);
 		}
@@ -759,7 +758,7 @@ export async function waitForSubagents(
 		}
 		if (now() - startedAt >= timeoutMs) {
 			return windowElapsedResult(
-				`Wait window elapsed after ${formatDuration(timeoutMs)} with ${activeInitialRuns.length} async run(s) and ${activeInitialProviderItems.length} provider item(s) still active: ${stillActive}. The work keeps going; call ${waitCall()} again or inspect ${toolCall("subagent_status")}.`,
+				`Wait window elapsed after ${formatDuration(timeoutMs)} with ${activeInitialRuns.length} async run(s) and ${activeInitialProviderItems.length} provider item(s) still active: ${stillActive}. The work keeps going; call ${toolCall("subagent_wait")} again or inspect ${toolCall("subagent_status")}.`,
 				activeInitialRuns.map((run) => run.id),
 				activeInitialProviderItems,
 			);
@@ -772,7 +771,7 @@ export async function waitForSubagents(
 			providerSnapshot = params.id ? providerSnapshot : backgroundWorkForSession(deps, now());
 			for (const provider of initialProviderNames) {
 				if (!providerSnapshot.providers.includes(provider)) {
-					return result(`Background-work provider '${provider}' disappeared while ${waitCall()} was tracking its active work; completion cannot be confirmed.`, true);
+					return result(`Background-work provider '${provider}' disappeared while ${toolCall("subagent_wait")} was tracking its active work; completion cannot be confirmed.`, true);
 				}
 			}
 			providerActive = providerSnapshot.items;
@@ -811,7 +810,7 @@ export async function waitForSubagents(
 	// Only when watchdog attention alone ended the wait: stopOnAttention: false would have kept blocking.
 	const keepWaitingHint = stopOnAttention && supervisorAttentionHint === ""
 		&& (waitForAll || finishedAsyncCount + providerFinishedCount === 0)
-		? ` These runs are still running and none is waiting on a supervisor reply. To keep waiting through this kind of attention, call ${waitCall({ stopOnAttention: false })} again; supervisor requests still end that wait.`
+		? ` These runs are still running and none is waiting on a supervisor reply. To keep waiting through this kind of attention, call ${toolCall("subagent_wait", { stopOnAttention: false })} again; supervisor requests still end that wait.`
 		: "";
 	const attentionNote = relevantAttention.length > 0
 		? ` ${relevantAttention.length} run(s) need attention: ${relevantAttention.map((run) => run.id).join(", ")} —${supervisorAttentionHint} inspect with ${toolCall("subagent_status")} then steer a top-level live async child, resume a paused/completed/failed child, or interrupt explicitly.${keepWaitingHint}`
@@ -848,7 +847,7 @@ export async function waitForSubagents(
 	const finishedCount = finishedAsyncCount + providerFinishedCount;
 	const subject = initialProviderIds.size === 0 ? "run(s)" : "item(s)";
 	const remainder = stillRunning > 0
-		? ` ${stillRunning} ${subject} still in flight — call ${waitCall()} again to catch the next one.`
+		? ` ${stillRunning} ${subject} still in flight — call ${toolCall("subagent_wait")} again to catch the next one.`
 		: relevantAttention.length > 0
 			? " No other work is waitable until attention is handled."
 			: initialProviderIds.size === 0 ? " No runs remain in flight." : " No work remains in flight.";

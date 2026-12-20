@@ -103,29 +103,24 @@ function readGuideFiles(topic: string, files: string[], root: string): string[] 
 
 /** Docs-backed topics return their intro and table of contents; `topic/section` returns one section. */
 export function readSubagentGuide(topic = "overview", root = packageRoot): string {
-	return readSubagentGuideTopic(topic, root).text;
-}
-
-export function readSubagentGuideTopic(topic = "overview", root = packageRoot): { text: string } {
 	const separator = topic.indexOf("/");
 	const name = separator === -1 ? topic : topic.slice(0, separator);
 	const sectioned = isGuideTopic(name) && name !== "overview" && name !== "council";
 	if (!isGuideTopic(name) || (separator !== -1 && !sectioned)) {
-		return { text: `Unknown subagents guide topic '${topic}'. Valid topics: ${SUBAGENT_GUIDE_TOPICS.join(", ")}. No files were changed.` };
+		return `Unknown subagents guide topic '${topic}'. Valid topics: ${SUBAGENT_GUIDE_TOPICS.join(", ")}. No files were changed.`;
 	}
 	if (!sectioned) {
 		const files = name === "overview" ? ["README.md"] : COUNCIL_FILES;
 		const contents = readGuideFiles(name, files, root);
-		const text = files.length === 1 ? contents[0]! : contents.map((content, index) => `<!-- ${files[index]} -->\n\n${content}`).join("\n\n");
-		return { text };
+		return files.length === 1 ? contents[0]! : contents.map((content, index) => `<!-- ${files[index]} -->\n\n${content}`).join("\n\n");
 	}
 	const lines = readGuideFiles(name, [path.join("docs", `${name}.md`)], root)[0]!.split("\n");
 	const sections = parseSections(name, lines);
 	if (separator === -1) {
 		const intro = lines.slice(0, sections[0]?.start ?? lines.length).join("\n").trim();
-		return { text: `${intro}\n\n${tableOfContents(name, sections)}` };
+		return `${intro}\n\n${tableOfContents(name, sections)}`;
 	}
 	const section = sections.find((candidate) => candidate.address === topic);
-	if (!section) return { text: `Unknown section '${topic}'. No files were changed.\n\n${tableOfContents(name, sections)}` };
-	return { text: sectionText(lines, section) };
+	if (!section) return `Unknown section '${topic}'. No files were changed.\n\n${tableOfContents(name, sections)}`;
+	return sectionText(lines, section);
 }

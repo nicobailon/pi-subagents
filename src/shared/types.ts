@@ -1433,28 +1433,6 @@ export interface WaitCompletion {
 	workflowChildren?: WorkflowChildSummary;
 }
 
-export interface AgentCapabilitiesSnapshot {
-	agents: AgentCapabilityRow[];
-	restrictedCount: number;
-	capabilityCeilingSources?: string[];
-}
-
-export interface AgentCapabilityRow {
-	name: string;
-	description: string;
-	source: "builtin" | "package" | "user" | "project" | "runtime";
-	executable: boolean;
-	restrictionSources?: string[];
-	aliases?: string[];
-	runner: { type: "pi" } | { type: "external-cli"; adapter?: string; command: string; machine?: string; available: boolean; unavailableReason?: string; capabilities: ExternalCliCapabilities } | { type: "external-job"; provider: string; available?: boolean; capabilities: ExternalJobRunnerStatus["capabilities"] };
-	tools: { ambient: boolean; names: string[]; excludeTools?: string[]; mcpDirectTools: string[]; mutationTools?: string[] };
-	model?: { value?: string; thinking?: string | false; unavailable?: true };
-	execution?: { defaultAsync?: boolean; timeoutMs?: number };
-	acceptance?: { policy?: AcceptanceInput; role?: AcceptanceRole };
-	output?: { path?: string; mode?: OutputMode };
-	extensions?: { names?: string[]; subagentOnly?: string[]; skills?: string[] };
-}
-
 export interface Details {
 	commands?: import("../runs/shared/child-commands.ts").ChildCommandSnapshot[];
 	mode: SubagentResultMode | "management";
@@ -1521,7 +1499,6 @@ export interface Details {
 	runFanoutBudget?: RunFanoutBudgetSnapshot;
 	runFanoutRejection?: RunFanoutRejection;
 	activeAsyncCapacity?: ActiveAsyncCapacitySnapshot;
-	agentCapabilities?: AgentCapabilitiesSnapshot;
 	capabilityCeiling?: ResolvedSubagentCapabilityCeiling;
 	capabilityAudit?: SubagentCapabilityAudit;
 	parallelHandoff?: ParallelHandoffReference;
@@ -2753,7 +2730,8 @@ export interface ScheduledRunsConfig {
 export type FleetViewPlacement = "aboveEditor" | "belowEditor";
 export type AsyncWidgetLayout = "adaptive" | "rows";
 export type FastServiceTier = "priority" | "ultrafast";
-export type SessionSwitchAnswer = "take" | "leave" | "stay";
+export const SESSION_SWITCH_ANSWERS = ["take", "leave", "stay"] as const;
+export type SessionSwitchAnswer = typeof SESSION_SWITCH_ANSWERS[number];
 
 export const FLEET_KEYBINDING_ACTIONS = [
 	"close",

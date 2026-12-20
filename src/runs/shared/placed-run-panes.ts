@@ -17,7 +17,7 @@ export interface PlacedRunPaneRecord {
 }
 
 /** Which panes to find: those of a run, and those writing a transcript, whichever run opened them. */
-export interface PlacedRunPaneMatch {
+interface PlacedRunPaneMatch {
 	sourceRunId?: string;
 	sessionFile?: string;
 }

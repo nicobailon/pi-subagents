@@ -251,7 +251,7 @@ describe("configured switch answers", () => {
 		}
 	});
 
-	it("stays without a configured timeout, as before", async () => {
+	it("stays without a configured timeout", async () => {
 		const f = fixture();
 		f.writeRun("live");
 		f.choice = async () => undefined;

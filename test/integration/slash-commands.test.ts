@@ -655,8 +655,8 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 				{ type: "message", message: { role: "toolResult", toolName: "subagent", details: { mode: "single", runId: singleRunId, asyncId: singleRunId, results: [] } } },
 				{ type: "message", message: { role: "toolResult", toolName: "subagent", details: { mode: "chain", runId: chainRunId, asyncId: chainRunId, results: [] } } },
 				{ type: "message", message: { role: "toolResult", toolName: "subagent", details: { mode: "single", runId: runningRunId, asyncId: runningRunId, results: [] } } },
-				// The chain's bg_wait completion must not be counted again from artifacts.
-				{ type: "message", message: { role: "toolResult", toolName: "bg_wait", details: { mode: "single", results: [], completions: [{ runId: chainRunId, mode: "chain", results: [
+				// The chain's subagent_wait completion must not be counted again from artifacts.
+				{ type: "message", message: { role: "toolResult", toolName: "subagent_wait", details: { mode: "single", results: [], completions: [{ runId: chainRunId, mode: "chain", results: [
 					{ agent: "scout", usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, cost: 0.1, turns: 1 } },
 					{ agent: "worker", usage: { input: 40, output: 8, cacheRead: 0, cacheWrite: 0, cost: 0.4, turns: 3 } },
 				] }] } } },

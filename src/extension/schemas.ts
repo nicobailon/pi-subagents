@@ -1,5 +1,4 @@
 import { Type } from "typebox";
-import type { DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { RUNNER_LAUNCHER_NAME_PATTERN } from "../shared/types.ts";
 import { MAX_ARGS_BYTES, MAX_ARGS_DEPTH, MAX_ARGS_FIELDS, MAX_ARGS_ITEMS } from "../workflows/workflow-resources.ts";
 
@@ -126,16 +125,13 @@ const ControlOverrides = Type.Object({
 });
 
 const SubagentParamProperties = {
-	agent: Type.Optional(Type.String({ description: "One-child agent or management target." })),
+	agent: Type.Optional(Type.String({ description: "Agent name." })),
 	task: Type.Optional(Type.String({ description: "One-child task; requires agent." })),
 	extensionBindings: Type.Optional(Type.Unsafe({ type: "object", maxProperties: 16, additionalProperties: true, description: "Child-only plain JSON; package.name/1; depth 16, 256 props, 16 KiB." })),
 	// Management action (when present, tool operates in management mode)
-	action: Type.Optional(Type.String({ minLength: 1,
-		description: "Management/control only; omit for execution. validate accepts workflow: true or a script path. Actions: docs/tool-reference.md."
-	})),
-	capabilities: Type.Optional(Type.Boolean({ description: "list: compact capability rows/details without system prompts." })),
+	action: Type.Optional(Type.String({ minLength: 1 })),
 	search: Type.Optional(Type.String({ minLength: 1, description: "list: case-insensitive match on agent name, alias, or description." })),
-	name: Type.Optional(Type.String({ description: "schedule.create name." })),
+	name: Type.Optional(Type.String({ description: "create: the schedule's name." })),
 	id: Type.Optional(Type.String({
 		description: "Run id/prefix for status/control."
 	})),
@@ -145,12 +141,12 @@ const SubagentParamProperties = {
 	dir: Type.Optional(Type.String({
 		description: "Async directory for status/control."
 	})),
-	handoffPath: Type.Optional(Type.String({ description: "Existing manifest for worktree/lane actions." })),
+	handoffPath: Type.Optional(Type.String({ description: "Lane handoff manifest path." })),
 	repo: Type.Optional(Type.String({ description: "Cleanup repo; apply requires it." })),
 	planId: Type.Optional(Type.String({ description: "Reviewed cleanup plan for apply." })),
-	laneId: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Exact manifest run id for lane actions." })),
-	merge: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "lane.recordMerge evidence; read guide tool-reference." })),
-	supersession: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "lane.recordSupersession evidence; read guide tool-reference." })),
+	laneId: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "The lane's run id in the manifest." })),
+	merge: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true })),
+	supersession: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true })),
 	index: Type.Optional(Type.Integer({ minimum: 0, description: "Zero-based child/transcript index." })),
 	childId: Type.Optional(Type.String({ minLength: 1, maxLength: 256, description: "Child-scoped stop identity." })),
 	drain: Type.Optional(Type.Boolean({ description: "stop: a live async workflow starts no new children; started ones finish." })),
@@ -162,18 +158,18 @@ const SubagentParamProperties = {
 	lines: Type.Optional(Type.Integer({ minimum: 1, maximum: 500, description: "Transcript tail lines; default 80." })),
 	topic: Type.Optional(Type.String()),
 	message: Type.Optional(Type.String({ description: "resume/steer guidance or project.open prompt." })),
-	all: Type.Optional(Type.Boolean({ description: "wait: all work active at call time." })),
-	nonBlocking: Type.Optional(Type.Boolean({ description: "wait: subscribe to id's wake and return now; requires id, not with all." })),
-	stopOnAttention: Type.Optional(Type.Boolean({ description: "wait: false keeps waiting through all attention except child questions." })),
-	replyTo: Type.Optional(Type.String({ description: "reply: id of the pending child question." })),
-	to: Type.Optional(Type.String({ description: "reply: run id or agent of the child that asked." })),
+	all: Type.Optional(Type.Boolean()),
+	nonBlocking: Type.Optional(Type.Boolean()),
+	stopOnAttention: Type.Optional(Type.Boolean()),
+	replyTo: Type.Optional(Type.String()),
+	to: Type.Optional(Type.String()),
 	mode: Type.Optional(Type.String({ enum: ["steer", "follow_up", "auto", "plan", "apply"], description: "steer delivery; worktree.cleanup plan/apply (reviewed planId)." })),
 	steeringRecovery: Type.Optional(Type.Boolean({ description: "steer: pause/revive after missed acknowledgment; default true in direct steer mode, forced false by extension RPC for exact ownership." })),
 	additional: Type.Optional(Type.Integer({ minimum: 1, description: "grant-spawn-budget: root interactive parent + native user confirmation only; total grants capped at original configured cap." })),
-	scope: Type.Optional(Type.String({ enum: ["session", "user", "project"], description: "watchdog.configure scope; default session, persistent only if explicit." })),
-	target: Type.Optional(Type.String({ enum: ["main", "children", "child"], description: "Watchdog target." })),
-	focus: Type.Optional(Type.Boolean({ description: "Focus inspector.open/project.open pane." })),
-	thinking: Type.Optional(Type.Unsafe({ anyOf: [{ type: "string" }, { type: "boolean" }], description: "watchdog.configure only: off/minimal/low/medium/high/xhigh/max, inherit, false=off; true invalid. Dispatch ignores this; use model suffix." })),
+	scope: Type.Optional(Type.String({ enum: ["session", "user", "project"], description: "configure: session (default), or user/project to persist." })),
+	target: Type.Optional(Type.String({ enum: ["main", "children", "child"] })),
+	focus: Type.Optional(Type.Boolean({ description: "open: focus the new pane." })),
+	thinking: Type.Optional(Type.Unsafe({ anyOf: [{ type: "string" }, { type: "boolean" }], description: "configure: off/minimal/low/medium/high/xhigh/max, inherit, or false (off); true is invalid." })),
 	at: Type.Optional(Type.String({ description: "Delay/ISO or local HH:mm." })),
 	every: Type.Optional(Type.String({ description: "Duration or day/week." })),
 	sessionOnly: Type.Optional(Type.Boolean()),
@@ -182,9 +178,9 @@ const SubagentParamProperties = {
 	timezone: Type.Optional(Type.String({ description: "IANA/UTC." })),
 	overlap: Type.Optional(Type.String({ enum: ["skip"] })),
 	catchUp: Type.Optional(Type.String({ enum: ["none", "latest"], description: "Missed; default latest." })),
-	missionId: Type.Optional(Type.String({ description: "Existing mission to attach to a workflow or schedule.create; read guide missions for lifecycle and retention." })),
+	missionId: Type.Optional(Type.String()),
 	mission: Type.Optional(Type.Unsafe({ ...MissionLaunchOverride, description: "false disables; true invalid. Object: exactly one non-empty title or summary; objective/labels optional; goal only true, requires budget.tokens." })),
-	missionUpdate: Type.Optional(Type.Unsafe({ ...MissionUpdateOverride, description: "Mission patch; read guide missions." })),
+	missionUpdate: Type.Optional(MissionUpdateOverride),
 	missionStatus: Type.Optional(Type.String()),
 	missionScope: Type.Optional(Type.String({ description: "project (default) or global pointer index." })),
 	runMode: Type.Optional(Type.String({ description: "Attached run mode." })),
@@ -217,15 +213,15 @@ const SubagentParamProperties = {
 		description: "fresh/fork overrides every child; profile requires agent's declared defaultContext, ignoring config. Omitted: defaultSubagentContext wins over each agent defaultContext; implicit fork needs persisted parent + leaf, else fresh. forkContext may prune forks before spawn.",
 	})),
 	async: Type.Optional(Type.Boolean({ description: "Background; default asyncByDefault. false only to block parent." })),
-	timeoutMs: Type.Optional(Type.Integer({ minimum: 1, description: "Default: config timeoutMs, else 30m foreground; background runs get none with a UI (30-min check-ins) and 30m without; async composites have no default parent deadline. Alias maxRuntimeMs; must agree." })),
+	timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
 	maxRuntimeMs: Type.Optional(Type.Integer({ minimum: 1, description: "Alias timeoutMs (same defaults)." })),
 	checkpointBeforeDeadlineMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 2_147_483_647, description: "Async single-agent runs only: the runner requests that the child checkpoint and stop this many ms before the run deadline (best-effort; the deadline kill still applies)." })),
 	toolTimeoutMs: Type.Optional(Type.Integer({ minimum: 1, description: "Per-tool deadline (ms); fast builtins default 5m." })),
 	toolBudget: Type.Optional(ToolBudgetOverride),
 	usageBudget: Type.Optional(UsageBudgetOverride),
 	agentScope: Type.Optional(Type.String({ description: "user/project/both (default); project wins collisions." })),
-	cwd: Type.Optional(Type.String({ description: "Execution/project-pane directory." })),
-	machine: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Herdr saved machine id or label (runs an external CLI agent), a Rex host named in settings (runs a Pi child), or \"local\" (a Pi child in a new tab of the Herdr or Rex session this Pi runs in, or a headless Herdr Core terminal). On another machine, cwd is a directory there." })),
+	cwd: Type.Optional(Type.String({ description: "Folder the session opens in." })),
+	machine: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
 	requireLauncher: Type.Optional(Type.Object({
 		name: Type.String({ pattern: RUNNER_LAUNCHER_NAME_PATTERN.source }),
 		definitionDigest: Type.String({ pattern: "^[0-9a-f]{64}$" }),
@@ -249,7 +245,7 @@ const SubagentParamProperties = {
 	maxOutput: Type.Optional(Type.Object({ bytes: Type.Optional(Type.Integer({ minimum: 1 })), lines: Type.Optional(Type.Integer({ minimum: 1 })) }, { additionalProperties: false })),
 	skill: Type.Optional(SkillOverride),
 	model: Type.Optional(Type.String({ description: "Child model provider/id; bare id only if unique. Suffix :off/minimal/low/medium/high/xhigh/max overrides agent thinking default." })),
-	fast: Type.Optional(Type.Boolean({ description: "OpenAI service tier (see fastServiceTier); default false, may cost more/quota." })),
+	fast: Type.Optional(Type.Boolean()),
 	outputSchema: Type.Optional(OutputSchemaOverride),
 	agentContract: Type.Optional(AgentContractOverride),
 	acceptance: Type.Optional(AcceptanceOverride),
@@ -266,46 +262,22 @@ const SubagentParamProperties = {
 export const SubagentFlatParams = Type.Object(SubagentParamProperties);
 
 const { runId: _runId, maxRuntimeMs: _maxRuntimeMs, isolation: _isolation, ...ModelProperties } = SubagentParamProperties;
-const { agent, task, workflow, args, async, model, cwd, worktree, output, action, id, message, ...SubagentOptionProperties } = ModelProperties;
-
-export const SUBAGENT_OPTION_KEYS: readonly string[] = Object.keys(SubagentOptionProperties);
+const { agent: _agent, task: _task, workflow: _workflow, args: _args, async: _async, model: _model, cwd: _cwd, worktree: _worktree, output: _output, action: _action, id: _id, message: _message, ...SubagentOptionProperties } = ModelProperties;
 
 /** Values the model passes in `options`, checked with the same property schemas as flat callers. */
 export const SubagentOptionParams = Type.Object(SubagentOptionProperties, { additionalProperties: false });
 
 const launchLabel = Type.String({ minLength: 1, maxLength: 80 });
-const ModelTopLevelProperties = {
-	agent, task, workflow, args, async, model, cwd, worktree, output, action, id, message,
-	options: Type.Optional(Type.Unsafe<Record<string, unknown>>({ type: "object", additionalProperties: true, description: "Every field not listed here, such as acceptance, timeoutMs, context, view and index; docs/tool-reference.md." })),
-	label: Type.Optional({ ...launchLabel, description: "2-4 words on what it does; appears wherever the run is listed." }),
-};
-
-export const SubagentParams = Type.Object(ModelTopLevelProperties);
-
-// Replaces workflow scripts when disabledFeatures lists "workflow-scripts"; the executor validates step shapes and placeholders strictly.
+// tasks and chain replace workflow scripts when disabledFeatures lists "workflow-scripts"; the executor validates step shapes and placeholders strictly.
 const StructuredTask = { type: "object", properties: { agent: { type: "string", minLength: 1 }, task: { type: "string" }, cwd: { type: "string" }, model: { type: "string" } }, required: ["agent", "task"], additionalProperties: false };
-const StructuredWorkflowProperties = {
-	action: Type.Optional(Type.String({ minLength: 1, description: "Management/control only; omit for execution. Actions: docs/tool-reference.md." })),
-	task: Type.Optional(Type.String({ description: "One-child task with agent, or the original request ({task}) with chain/tasks." })),
-	tasks: Type.Optional(Type.Unsafe({ type: "array", minItems: 1, items: { ...StructuredTask, properties: { ...StructuredTask.properties, label: launchLabel } } })),
-	// Flattened step: {agent, task?, as?} or {parallel}; no object-shape union for provider converters.
-	chain: Type.Optional(Type.Unsafe({
+
+/** Fields the typed tools send beyond the flat ones. */
+export const SubagentExtraFields = {
+	label: launchLabel,
+	tasks: Type.Unsafe({ type: "array", minItems: 1, items: { ...StructuredTask, properties: { ...StructuredTask.properties, label: launchLabel } } }),
+	chain: Type.Unsafe({
 		type: "array",
 		minItems: 1,
 		items: { type: "object", properties: { agent: { type: "string", minLength: 1 }, task: { type: "string" }, as: { type: "string" }, cwd: { type: "string" }, model: { type: "string" }, parallel: { type: "array", minItems: 1, items: StructuredTask } }, additionalProperties: false },
-		description: "Sequential steps: {agent,task?,as?,cwd?,model?} or {parallel:[{agent,task,cwd?,model?}]}.",
-	})),
+	}),
 };
-
-export function createSubagentParamsSchema(disabled?: DisabledFeatureSurface): typeof SubagentParams {
-	if (!disabled || disabled.params.size === 0) return SubagentParams;
-	const structured = disabled.features.has("workflow-scripts");
-	const enabledProperties = Object.fromEntries(Object.entries(ModelTopLevelProperties).flatMap(([name, schema]) => {
-		if (disabled.params.has(name)) return [];
-		if (structured && name === "action") return [[name, StructuredWorkflowProperties.action]];
-		if (structured && name === "task") return [[name, StructuredWorkflowProperties.task], ["tasks", StructuredWorkflowProperties.tasks], ["chain", StructuredWorkflowProperties.chain]];
-		return [[name, schema]];
-	}));
-	// SAFETY: only optional properties are dropped or added; the executor rejects disabled options and admits chain/tasks at runtime.
-	return Type.Object(enabledProperties) as typeof SubagentParams;
-}

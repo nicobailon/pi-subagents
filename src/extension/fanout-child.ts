@@ -18,7 +18,7 @@ import { resolveDisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { flattenSubagentToolOptions } from "./subagent-options.ts";
 import { coreFronts, launchFacts, scriptOnlyLoadout } from "./core-tools.ts";
 import { registerFronts } from "./typed-tools.ts";
-import { isSubagentToolName } from "../shared/subagent-tool-names.ts";
+import { isSubagentToolName } from "../shared/tool-call.ts";
 import { loadConfig, resolveAsyncByDefault } from "./config.ts";
 import { SUBAGENT_ASYNC_STARTED_EVENT, type AsyncStartedEvent, type SubagentState } from "../shared/types.ts";
 import { createChildExternalJobBridgeSweeper } from "../runs/shared/external-job-bridge.ts";
@@ -220,7 +220,7 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		flatten: (params) => flattenSubagentToolOptions(params, disabledFeatures),
 		authorityPolicy: config.authorityPolicy,
 		run: (id, request, _nested, signal, onUpdate, ctx) => executor.executePublic(id, request, signal ?? new AbortController().signal, onUpdate, ctx),
-		facts: (tool, request, result) => tool === "subagent" ? launchFacts(request, result, { child: true }) : [],
+		facts: (tool, _request, result) => tool === "subagent" ? launchFacts(result, { child: true }) : [],
 	});
 	const bridgeSweeper = createChildExternalJobBridgeSweeper();
 	const unsubscribeBridgeStarted = pi.events.on(SUBAGENT_ASYNC_STARTED_EVENT, (payload: unknown) => {

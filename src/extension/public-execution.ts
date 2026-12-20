@@ -107,7 +107,7 @@ export function normalizePublicSubagentExecution<T extends PublicSubagentExecuti
 		return { ok: false, error: "workflow must be true (the ```js workflow block in this reply), a script path containing '/', or a named workflow resource.", mode: "workflow" };
 	}
 	const hasNamedWorkflow = typeof workflow === "string" && !isWorkflowScriptPath(workflow);
-	// workflowScript is the internal script carrier; model tool calls set it only through options.script.
+	// workflowScript is the internal script carrier; model tool calls set it only through a script field.
 	if (workflow !== undefined && params.workflowScript !== undefined) {
 		return { ok: false, error: "workflow cannot be combined with an internal workflowScript.", mode: "workflow" };
 	}

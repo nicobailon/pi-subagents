@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
-import { SUBAGENT_OPTION_KEYS, createSubagentParamsSchema } from "../../src/extension/schemas.ts";
+import { SubagentOptionParams } from "../../src/extension/schemas.ts";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { coreFronts } from "../../src/extension/core-tools.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
@@ -16,7 +16,7 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 
 // One valid value per management/control field the model passes inside options.
 const OPTION_SAMPLES: Record<string, unknown> = {
-	extensionBindings: { "pkg/1": {} }, capabilities: true, search: "review", name: "nightly", dir: "/tmp/run", handoffPath: "handoff.json",
+	extensionBindings: { "pkg/1": {} }, search: "review", name: "nightly", dir: "/tmp/run", handoffPath: "handoff.json",
 	repo: "/repo", planId: "plan-1", laneId: "lane-1", merge: {}, supersession: {}, index: 0, childId: "child-1", drain: true,
 	toolCallId: "call-1", view: "transcript", lines: 5, topic: "workflows", all: true, nonBlocking: false, stopOnAttention: false,
 	replyTo: "request-1", to: "run-1", mode: "follow_up", steeringRecovery: false,
@@ -34,7 +34,7 @@ const OPTION_SAMPLES: Record<string, unknown> = {
 
 describe("subagent tool options", () => {
 	it("lowers every options field to the flat params the executor reads", () => {
-		assert.deepEqual(Object.keys(OPTION_SAMPLES).sort(), [...SUBAGENT_OPTION_KEYS].sort());
+		assert.deepEqual(Object.keys(OPTION_SAMPLES).sort(), Object.keys(SubagentOptionParams.properties).sort());
 		assert.deepEqual(flattenSubagentToolOptions({ action: "status", options: OPTION_SAMPLES }), { action: "status", ...OPTION_SAMPLES });
 		assert.deepEqual(flattenSubagentToolOptions({ agent: "worker", task: "scan" }), { agent: "worker", task: "scan" });
 	});
@@ -52,11 +52,11 @@ describe("subagent tool options", () => {
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { requireLauncher: { name: "net", definitionDigest: "ABC" } } }), /options\.requireLauncher\.definitionDigest must match pattern/);
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { requireLauncher: { name: "-net", definitionDigest: "a".repeat(64) } } }), /options\.requireLauncher\.name must match pattern/);
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { requireLauncher: { name: "net" } } }), /options\.requireLauncher must have required properties definitionDigest/);
-		assert.equal(JSON.stringify(createSubagentParamsSchema()).includes("requireLauncher"), false);
+		assert.equal(JSON.stringify(coreFronts().find((front) => front.name === "subagent")!.parameters).includes("requireLauncher"), false);
 	});
 
 	it("converts option scalars a provider sent as strings to their declared types", () => {
-		assert.deepEqual(flattenSubagentToolOptions({ action: "list", options: { capabilities: "true" } }), { action: "list", capabilities: true });
+		assert.deepEqual(flattenSubagentToolOptions({ action: "status", options: { includeProgress: "true" } }), { action: "status", includeProgress: true });
 		assert.deepEqual(flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { timeoutMs: "120000", toolBudget: { hard: "3" } } }), { agent: "worker", task: "scan", timeoutMs: 120000, toolBudget: { hard: 3 } });
 		assert.deepEqual(flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { skill: "false", thinking: "false" } }), { agent: "worker", task: "scan", skill: "false", thinking: "false" });
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { timeoutMs: "soon" } }), /options\.timeoutMs must be integer/);
@@ -94,7 +94,7 @@ describe("subagent tool options", () => {
 	});
 
 	it("rejects an unknown or wrongly typed top-level field with the fix", () => {
-		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", contxt: "fork" }), { message: /^subagent: unknown field 'contxt'\. Did you mean 'context'\? Launch fields: agent, task, cwd, context, model, output, label, worktree\./ });
+		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", contxt: "fork" }), { message: "subagent: unknown field(s) 'contxt'" });
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", worktree: "yes" }), { message: /^subagent: 'worktree' must be boolean \(got "yes"\)\.$/ });
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", context: "forked" }), { message: /^subagent: 'context' must be equal to one of the allowed values/ });
 	});

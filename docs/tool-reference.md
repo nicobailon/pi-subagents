@@ -18,7 +18,7 @@ Every session declares these, plus `contact_supervisor`, except one that starts 
 | Tool | Description |
 |------|-------------|
 | [`subagent`](#subagent) | Start child agents: one with agent and task, several in parallel with tasks. A background run wakes you when it finishes. |
-| [`subagent_agents`](#subagent_agents) | List the agents you can launch, or describe one. Schedules, missions, worktree cleanup, agent files, lanes, watchdog, panes, spawn budgets, child commands and dismissing runs have tools of their own: find them with tool_search if not listed. |
+| [`subagent_agents`](#subagent_agents) | List the agents you can launch, or describe one. Schedules, missions, worktrees, lanes, agent files, watchdog, panes, spawn budgets, child commands and dismissing runs have their own tools; tool_search finds them if not listed. |
 | [`subagent_status`](#subagent_status) | Show runs and child questions, or one run by id or prefix. |
 | [`subagent_steer`](#subagent_steer) | Redirect a running run; a finished run takes subagent_resume. |
 | [`subagent_resume`](#subagent_resume) | Continue a finished or paused run; use the new id it returns from then on. Without message it relaunches a stopped workflow. |
@@ -111,7 +111,7 @@ A codemode script gets `{ runIds: string[], background: boolean, text: string }`
 
 `subagent` refuses calls in 0.90's shape before anything runs:
 
-- With `action`: `subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have tools of their own, such as subagent_schedule. If they are not in your tool list, find them with tool_search, by what you want to do (for example "schedule").` The text is the same whether or not Pi has tool search.
+- With `action`: `subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have their own subagent_* tools; if one is not in your tool list, find it with tool_search by what you want to do ("schedule").` The text is the same whether or not Pi has tool search.
 - With `workflow` or `args`: `subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.` When workflow scripts are turned off, `subagent_workflow` is not there, so the text ends `…pass tasks:[{agent, task}], or steps in order as options.chain.` instead.
 - Any other unknown field gets Pi's own validation error.
 

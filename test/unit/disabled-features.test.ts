@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { SUBAGENT_FEATURES, resolveDisabledFeatureSurface, validateDisabledFeatures, type SubagentFeature } from "../../src/shared/disabled-features.ts";
-import { SUBAGENT_OPTION_KEYS, SubagentParams, createSubagentParamsSchema } from "../../src/extension/schemas.ts";
+import { SubagentFlatParams } from "../../src/extension/schemas.ts";
 import { SUBAGENT_RPC_PROTOCOL_VERSION, SUBAGENT_RPC_REQUEST_EVENT, registerSubagentRpcBridge, subagentRpcReplyEvent } from "../../src/extension/rpc.ts";
 import { readSubagentGuide, SUBAGENT_GUIDE_TOPICS } from "../../src/extension/subagent-guide.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
@@ -44,10 +44,6 @@ const GROUPS: Array<{ name: string; config: ExtensionConfig; setting: string; pa
 	},
 ];
 
-function schemaKeys(config: ExtensionConfig): string[] {
-	return Object.keys(createSubagentParamsSchema(resolveDisabledFeatureSurface(config)).properties);
-}
-
 function createExecutor(config: ExtensionConfig) {
 	return createSubagentExecutor({
 		pi: { events: { emit() {}, on() { return () => {}; } }, getSessionName() { return "parent"; } } as never,
@@ -84,20 +80,9 @@ describe("disabledFeatures config", () => {
 });
 
 describe("disabled feature groups", () => {
-	const fullKeys = schemaKeys({});
-
-	it("keeps the registered schema object when nothing is disabled", () => {
-		assert.equal(createSubagentParamsSchema(resolveDisabledFeatureSurface({})), SubagentParams);
-		assert.equal(createSubagentParamsSchema(resolveDisabledFeatureSurface({ scheduledRuns: { enabled: true } })), SubagentParams);
-	});
-
 	for (const group of GROUPS) {
-		it(`${group.name}: removes exactly its top-level parameters from the schema`, () => {
-			// Options fields are opaque in the provider schema; the executor rejects disabled ones.
-			for (const param of group.params) assert.ok(fullKeys.includes(param) || SUBAGENT_OPTION_KEYS.includes(param), `${param} is not a subagent parameter`);
-			// workflow-scripts replaces the removed script parameters with chain/tasks after task.
-			const added = group.name === "workflow-scripts" ? ["tasks", "chain"] : [];
-			assert.deepEqual(schemaKeys(group.config), fullKeys.filter((key) => !group.params.includes(key)).flatMap((key) => key === "task" ? [key, ...added] : [key]));
+		it(`${group.name}: names only subagent parameters`, () => {
+			for (const param of group.params) assert.ok(Object.hasOwn(SubagentFlatParams.properties, param), `${param} is not a subagent parameter`);
 		});
 
 		it(`${group.name}: rejects its actions and parameters with the setting name`, async () => {
@@ -191,7 +176,7 @@ describe("disabled feature discovery", () => {
 		assert.equal(resultText(enabled), guide);
 		const executor = createExecutor({ disabledFeatures: ["workflow-scripts"] });
 		const section = resultText(await executor.executePublic("guide", request, new AbortController().signal, undefined, ctx()));
-		assert.match(section, /^Some options and actions are disabled by config[^\n]*Instead, use tasks, or chain for steps in order \(on subagent: options\.chain\)\.\n\n/);
+		assert.match(section, /^Some tools and options are disabled by config[^\n]*Instead, use tasks, or chain for steps in order \(on subagent: options\.chain\)\.\n\n/);
 		const topic = resultText(await executor.executePublic("guide", { action: "guide", topic: "workflows" }, new AbortController().signal, undefined, ctx()));
 		assert.match(topic, /^Disabled by config[^\n]*\n- disabledFeatures "workflow-scripts": options workflow, [^\n]*\. Instead, use tasks, or chain for steps in order \(on subagent: options\.chain\)\.\n\n/);
 	});
@@ -205,7 +190,7 @@ describe("disabled feature discovery", () => {
 			assert.match(toc, /^Disabled by config/, topic);
 			for (const [, section] of toc.matchAll(/^\s*([a-z-]+\/\S+) — /gm)) {
 				const text = await read(section!);
-				assert.match(text, /^Some options and actions are disabled by config/, section);
+				assert.match(text, /^Some tools and options are disabled by config/, section);
 				assert.ok(text.length <= 8_000, `${section}: ${text.length}`);
 				checked++;
 			}

@@ -5,7 +5,7 @@ import { formatContextUsage, formatDuration, formatTokens, formatTokenUsage } fr
  * The facts a run surface states, in the one order every surface states them. A surface may know fewer
  * facts; it never reorders or renames the ones it knows.
  */
-export interface RunFacts {
+interface RunFacts {
 	turns?: number;
 	tools?: number;
 	tokens?: TokenUsage | number;

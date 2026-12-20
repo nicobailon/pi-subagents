@@ -1,14 +1,15 @@
+/** The nine tools a session uses to launch and manage child agents. */
+const CORE_TOOL_NAMES = ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"] as const;
+
+export const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set(CORE_TOOL_NAMES);
+
+export function isSubagentToolName(name: unknown): boolean {
+	return typeof name === "string" && SUBAGENT_TOOL_NAMES.has(name);
+}
+
 /** Tools a reply, notice, error or hint can tell the model to call. */
-export type SubagentToolCallName =
-	| "subagent"
-	| "subagent_agents"
-	| "subagent_status"
-	| "subagent_steer"
-	| "subagent_resume"
-	| "subagent_stop"
-	| "subagent_wait"
-	| "subagent_reply"
-	| "subagent_workflow"
+type SubagentToolCallName =
+	| typeof CORE_TOOL_NAMES[number]
 	| "subagent_schedule"
 	| "subagent_mission"
 	| "subagent_lane"

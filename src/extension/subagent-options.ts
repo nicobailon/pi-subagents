@@ -4,12 +4,11 @@ import { Compile } from "typebox/compile";
 import { Value } from "typebox/value";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import type { DisabledFeatureSurface } from "../shared/disabled-features.ts";
-import { closestMatch } from "../shared/edit-distance.ts";
-import { SubagentFlatParams, SubagentOptionParams, createSubagentParamsSchema } from "./schemas.ts";
+import { SubagentExtraFields, SubagentFlatParams, SubagentOptionParams } from "./schemas.ts";
 
 const optionsValidator = Compile(SubagentOptionParams);
 const FLAT_FIELDS: Record<string, TSchema> = SubagentFlatParams.properties;
-const LAUNCH_FIELDS = "agent, task, cwd, context, model, output, label, worktree";
+const EXTRA_FIELDS: Record<string, TSchema> = SubagentExtraFields;
 const fieldValidators = new Map<TSchema, ReturnType<typeof Compile>>();
 const fieldValidator = (schema: TSchema) => {
 	let validator = fieldValidators.get(schema);
@@ -17,19 +16,11 @@ const fieldValidator = (schema: TSchema) => {
 	return validator;
 };
 
-function checkTopLevelFields(params: Record<string, unknown>, disabled: DisabledFeatureSurface | undefined): void {
-	const modelFields: Record<string, TSchema> = createSubagentParamsSchema(disabled).properties;
-	const known = (key: string) => Object.hasOwn(modelFields, key) || Object.hasOwn(FLAT_FIELDS, key);
-	const unknown = Object.keys(params).filter((key) => !known(key));
-	if (unknown.length > 0) {
-		const hints = unknown.map((key) => {
-			const suggestion = closestMatch(key, [...new Set([...Object.keys(modelFields), ...Object.keys(FLAT_FIELDS)])]);
-			return `unknown field '${key}'.${suggestion ? ` Did you mean '${suggestion}'?` : ""}`;
-		});
-		throw new Error(`subagent: ${hints.join(" ")} Launch fields: ${LAUNCH_FIELDS}. Every field: docs/tool-reference.md.`);
-	}
-	const errors = Object.entries(params).filter(([key]) => key !== "action").flatMap(([key, value]) => {
-		const validator = fieldValidator(modelFields[key] ?? FLAT_FIELDS[key]!);
+function checkTopLevelFields(params: Record<string, unknown>): void {
+	const unknown = Object.keys(params).filter((key) => !Object.hasOwn(EXTRA_FIELDS, key) && !Object.hasOwn(FLAT_FIELDS, key));
+	if (unknown.length > 0) throw new Error(`subagent: unknown field(s) ${unknown.map((key) => `'${key}'`).join(", ")}`);
+	const errors = Object.entries(params).flatMap(([key, value]) => {
+		const validator = fieldValidator(EXTRA_FIELDS[key] ?? FLAT_FIELDS[key]!);
 		if (validator.Check(value)) return [];
 		const error = [...validator.Errors(value)][0];
 		return [`'${key}${error?.instancePath.replaceAll("/", ".") ?? ""}' ${error?.message ?? "is invalid"} (got ${JSON.stringify(value)?.slice(0, 80)})`];
@@ -43,7 +34,7 @@ function checkTopLevelFields(params: Record<string, unknown>, disabled: Disabled
  */
 export function flattenSubagentToolOptions(params: Record<string, unknown>, disabled?: DisabledFeatureSurface): SubagentParamsLike {
 	const { options, ...topLevel } = params;
-	checkTopLevelFields(topLevel, disabled);
+	checkTopLevelFields(topLevel);
 	if (options === undefined) return topLevel;
 	if (!options || typeof options !== "object" || Array.isArray(options)) throw new Error("subagent: options must be an object.");
 	const entries = Object.entries(options);

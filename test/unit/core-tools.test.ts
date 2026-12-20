@@ -8,7 +8,7 @@ import { createToolSearchExtension, DefaultResourceLoader, ModelRuntime, Session
 import { Value } from "typebox/value";
 import { Type } from "typebox";
 import registerSubagentExtension from "../../src/extension/index.ts";
-import { CHILD_LAUNCH_FACT, coreFronts, forkedReviewer, launchFacts, waitFront, type CoreToolOptions } from "../../src/extension/core-tools.ts";
+import { CHILD_LAUNCH_FACT, coreFronts, forkedReviewer, launchFacts, WAIT_FRONT, type CoreToolOptions } from "../../src/extension/core-tools.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
 import { registerFronts } from "../../src/extension/typed-tools.ts";
 import { resolveDisabledFeatureSurface } from "../../src/shared/disabled-features.ts";
@@ -144,18 +144,18 @@ describe("each core tool", () => {
 
 describe("launch reply facts", () => {
 	it("name how to continue a finished or paused foreground run", () => {
-		assert.deepEqual(launchFacts({ agent: "scout", task: "t" }, reply({ runId: "1234567890ab", results: [{ agent: "scout" } as never] }), {}), ['Run 12345678 is done. To continue it: subagent_resume({id:"12345678", message})']);
-		assert.deepEqual(launchFacts({ agent: "scout", task: "t" }, reply({ runId: "1234567890ab", results: [{ agent: "scout", interrupted: true } as never] }), {}), ['Run 12345678 is paused. To continue it: subagent_resume({id:"12345678", message})']);
+		assert.deepEqual(launchFacts(reply({ runId: "1234567890ab", results: [{ agent: "scout" } as never] }), {}), ['Run 12345678 is done. To continue it: subagent_resume({id:"12345678", message})']);
+		assert.deepEqual(launchFacts(reply({ runId: "1234567890ab", results: [{ agent: "scout", interrupted: true } as never] }), {}), ['Run 12345678 is paused. To continue it: subagent_resume({id:"12345678", message})']);
 	});
 
 	it("tell a fanout child that its background launch does not wake it", () => {
-		assert.deepEqual(launchFacts({ agent: "scout", task: "t" }, reply({ asyncId: "abcdef12-run" }), { child: true }), [CHILD_LAUNCH_FACT]);
+		assert.deepEqual(launchFacts(reply({ asyncId: "abcdef12-run" }), { child: true }), [CHILD_LAUNCH_FACT]);
 		assert.equal(CHILD_LAUNCH_FACT, "Its result does not wake you: collect it with subagent_wait before you finish.");
-		assert.deepEqual(launchFacts({ agent: "scout", task: "t" }, reply({ asyncId: "abcdef12-run" }), {}), [], "a parent's background launch needs no fact: its result wakes the parent");
+		assert.deepEqual(launchFacts(reply({ asyncId: "abcdef12-run" }), {}), [], "a parent's background launch needs no fact: its result wakes the parent");
 	});
 
-	it("list a fork's size, other live runs in the folder and a capped writer, and nothing for errors or management calls", () => {
-		const facts = launchFacts({ agent: "worker", task: "t" }, reply({ asyncId: "abcdef12-run" }), {
+	it("list a fork's size, other live runs in the folder and a capped writer", () => {
+		const facts = launchFacts(reply({ asyncId: "abcdef12-run" }), {
 			fork: { sessionBytes: 2048, folder: "/sessions/forks" },
 			liveRunsInCwd: { cwd: "/repo", runs: [{ label: "worker", id: "aaaa1111" }] },
 			cappedWriter: "worker",
@@ -164,8 +164,6 @@ describe("launch reply facts", () => {
 		assert.equal(facts[1], "⚠ Also running from /repo: worker aaaa1111.");
 		assert.match(facts[2]!, /^⚠ worker is a writer \(acceptanceRole: writer\) with a toolBudget/);
 		assert.equal(facts.some((fact) => /One writer per folder/.test(fact)), false, "the rule lives in worktree's description now");
-		assert.deepEqual(launchFacts({ agent: "worker", task: "t" }, reply({}, true), { child: true }), []);
-		assert.deepEqual(launchFacts({ action: "status" }, reply({}), { child: true }), []);
 	});
 
 	it("tell a reviewer launched with context fork that it works better fresh, and say nothing for a forked worker, a fresh reviewer or a fork the config chose", () => {
@@ -180,7 +178,7 @@ describe("launch reply facts", () => {
 		const factsFor = (request: Record<string, unknown>, details: Partial<Details> = {}) => {
 			const result = reply({ asyncId: "abcdef12-run", ...details });
 			const reviewer = forkedReviewer(request, find);
-			return launchFacts(request, result, { fork, ...(reviewer ? { forkedReviewer: reviewer } : {}) });
+			return launchFacts(result, { fork, ...(reviewer ? { forkedReviewer: reviewer } : {}) });
 		};
 		for (const request of [
 			{ agent: "reviewer", task: "t", context: "fork" },
@@ -203,7 +201,7 @@ describe("launch reply facts", () => {
 			assert.match(facts[0]!, /^Fork: /);
 		}
 		assert.equal(forkedReviewer({ agent: "reviewer", task: "t", context: "fresh" }, find), undefined);
-		assert.deepEqual(launchFacts({ agent: "reviewer", task: "t" }, reply({ asyncId: "abcdef12-run" }), {}), [], "a fresh launch gets no fact");
+		assert.deepEqual(launchFacts(reply({ asyncId: "abcdef12-run" }), {}), [], "a fresh launch gets no fact");
 	});
 
 	it("end the error reply of a background launch that could not start with what to do, and leave refused calls and foreground failures as they were", async () => {
@@ -235,7 +233,7 @@ describe("core tool definitions", () => {
 	it("are the same for parent and children: children that cannot launch get the same subagent_wait", () => {
 		const parent = coreFronts();
 		assert.deepEqual(parent.map((front) => front.name), ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"]);
-		assert.equal(parent.find((front) => front.name === "subagent_wait"), waitFront());
+		assert.equal(parent.find((front) => front.name === "subagent_wait"), WAIT_FRONT);
 		assert.equal(JSON.stringify(coreFronts().map(({ name, description, parameters }) => ({ name, description, parameters }))), JSON.stringify(parent.map(({ name, description, parameters }) => ({ name, description, parameters }))));
 	});
 });
@@ -321,7 +319,7 @@ describe("the parent session's subagent tools", () => {
 		await withSearch.prompt("go");
 		const [unknown, action, rare, packed, workflow] = results(withSearch);
 		assert.match(unknown!.text, /bogus/);
-		assert.equal(action!.text, 'subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have tools of their own, such as subagent_schedule. If they are not in your tool list, find them with tool_search, by what you want to do (for example "schedule").');
+		assert.equal(action!.text, 'subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have their own subagent_* tools; if one is not in your tool list, find it with tool_search by what you want to do ("schedule").');
 		for (const reply of [rare!, packed!]) assert.equal(reply.text, action!.text, "a rare action gets the same text as any other");
 		assert.equal(workflow!.text, "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.");
 		assert.ok([unknown, action, rare, packed, workflow].every((reply) => reply!.isError));

@@ -25,7 +25,7 @@ export function readReplyWorkflowScript(sessionManager: Pick<ExtensionContext["s
 		if (!message.content.some((block) => block.type === "toolCall" && block.id === toolCallId)) continue;
 		return scriptFromReply(message.content, () => earlierTurnHasJsBlock(branch, index));
 	}
-	return { error: "workflow: true only works from a model subagent tool call whose assistant message contains the ```js workflow block; other callers must pass a script path such as workflow: \"./script.js\"." };
+	return { error: "workflow: true only works from a model tool call whose assistant message contains the ```js workflow block; other callers must pass a script path such as workflow: \"./script.js\"." };
 }
 
 /** Whether an assistant message earlier in this turn (after the last user message) holds a js block. */

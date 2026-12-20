@@ -59,7 +59,7 @@ export interface ResolveHerdrMachinePlacementInput {
 	runner?: HerdrCoreRunnerCheck;
 }
 
-export interface HerdrCoreRunnerCheck { agentName: string; runnerType?: string; worktree?: boolean }
+interface HerdrCoreRunnerCheck { agentName: string; runnerType?: string; worktree?: boolean }
 
 /** Herdr Core machines run native Pi only, without managed worktrees. */
 function herdrCoreRunnerUnsupported(machine: string, runner: HerdrCoreRunnerCheck): string | undefined {

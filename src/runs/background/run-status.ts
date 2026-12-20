@@ -39,7 +39,6 @@ import { capSummaryOutputs } from "../shared/single-output.ts";
 import { formatParallelHandoffLines } from "../shared/kept-branch-text.ts";
 import { ownsRun } from "../shared/run-ownership.ts";
 import { foregroundChildStateLabel } from "../foreground/foreground-history.ts";
-import { waitForRunText } from "../../shared/wait-call.ts";
 import { toolCall } from "../../shared/tool-call.ts";
 
 /** A step whose structured output has a path line needs only a short inline preview. */
@@ -148,7 +147,7 @@ function formatResumeGuidance(runId: string | undefined, children: Array<{ agent
 	const resumableWorkflowChildren = workflowChildren.filter(({ child }) => !(child.status === "paused" && child.activityState === "needs_attention"));
 	if (workflowChildren.length > 0) {
 		return [
-			...supervisorDetachedWorkflowChildren.map(({ child }) => `Recovery workflow child${typeof child.workflowKey === "string" && child.workflowKey.trim() ? ` '${child.workflowKey}'` : ""}: reply to the supervisor request first, then ${waitForRunText(String(child.runId))}. Use ${toolCall("subagent_status", { id: String(child.runId) })} to recover the result; do not resume or launch a replacement while it remains detached.`),
+			...supervisorDetachedWorkflowChildren.map(({ child }) => `Recovery workflow child${typeof child.workflowKey === "string" && child.workflowKey.trim() ? ` '${child.workflowKey}'` : ""}: reply to the supervisor request first, then wait with ${toolCall("subagent_wait", { id: String(child.runId) })}. Use ${toolCall("subagent_status", { id: String(child.runId) })} to recover the result; do not resume or launch a replacement while it remains detached.`),
 			...resumableWorkflowChildren.map(({ child }) => `Revive workflow child${typeof child.workflowKey === "string" && child.workflowKey.trim() ? ` '${child.workflowKey}'` : ""}: ${toolCall("subagent_resume", { id: String(child.runId), message: "..." })}`),
 		].join("\n");
 	}
@@ -248,7 +247,7 @@ function formatRememberedForegroundStatus(run: ForegroundResumeRun): string {
 	const detached = run.children.some((child) => child.status === "detached");
 	const resumable = run.children.find((child) => hasExistingSessionFile(child.sessionFile));
 	if (detached) {
-		lines.push(`Recovery: reply to the supervisor request first, then ${waitForRunText(run.runId)}; do not resume or launch a replacement while any child remains detached.`);
+		lines.push(`Recovery: reply to the supervisor request first, then wait with ${toolCall("subagent_wait", { id: run.runId })}; do not resume or launch a replacement while any child remains detached.`);
 	} else if (resumable) {
 		lines.push(run.children.length === 1
 			? `Revive: ${toolCall("subagent_resume", { id: run.runId, message: "..." })}`
@@ -366,7 +365,7 @@ function formatNestedExactStatus(rootRunId: string, run: NestedRunSummary): stri
 
 function formatMissedStatusTarget(requestedId: string | undefined, deps: RunStatusDeps): string {
 	if (!requestedId) return "Async run not found. Provide id or dir.";
-	const missed = `Async run not found for '${requestedId}'. No run matches that id or prefix.`;
+	const missed = `No run matches '${requestedId}' as an id or prefix.`;
 	const sessionId = deps.state?.currentSessionId;
 	if (deps.nested || !sessionId) return `${missed} Use the run id from the launch reply.`;
 	try {

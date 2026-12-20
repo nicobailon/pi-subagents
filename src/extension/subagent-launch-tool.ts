@@ -37,7 +37,7 @@ export function registerSubagentLaunchTool(pi: ExtensionAPI): void {
 		exposure: "deferred",
 		// Pi hands execute the input after every tool_call handler ran, so a handler's change to agent or task arrives here.
 		async execute(_toolCallId, params) {
-			if (!pendingOffers.has(offerKey(params))) throw new Error(`${SUBAGENT_LAUNCH_TOOL}: only pi-subagents calls this tool, to offer a workflow child's start to tool_call handlers; a direct call is refused and starts nothing. Launch children with subagent or subagent_workflow.`);
+			if (!pendingOffers.has(offerKey(params))) throw new Error(`${SUBAGENT_LAUNCH_TOOL}: only pi-subagents calls this tool; a direct call is refused and starts nothing. Launch children with subagent or subagent_workflow.`);
 			return { content: [{ type: "text", text: "Records approval for a workflow child launch; it starts nothing itself." }], details: { agent: params.agent, task: params.task } };
 		},
 	});

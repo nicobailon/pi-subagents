@@ -129,7 +129,7 @@ export function subagentToolCallFields(tool: string, args: Record<string, unknow
 	return [text(args.op), ...(CALL_ROW_FIELDS[tool]?.(args) ?? [])].filter((field): field is string => field !== undefined);
 }
 
-export function expandKeyHint(action: string): string {
+function expandKeyHint(action: string): string {
 	// keyText is empty wherever Pi's app keybindings are not loaded (RPC, print mode), even when the key is bound.
 	return `Press ${keyText("app.tools.expand") || "the expand key"} ${action}`;
 }

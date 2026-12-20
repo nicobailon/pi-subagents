@@ -19,30 +19,25 @@ export async function showUpgradeNotice(
 ): Promise<void> {
 	try {
 		if (!ctx.hasUI) return;
-	} catch (error) {
-		if (isStaleExtensionContextError(error)) return;
-		throw error;
-	}
-	const statePath = path.join(stateDir, "last-seen-version.json");
-	const lastSeen = await fs.promises.readFile(statePath, "utf-8").then((raw) => JSON.parse(raw).version).catch(() => undefined);
-	const previous = versionNumber(lastSeen);
-	const current = versionNumber(version);
-	if (current === undefined || previous === current) return;
-	try {
-		writeAtomicJson(statePath, { version });
-	} catch {
-		// Read-only installs cannot record the seen version. Without it the notice would repeat on every start, so skip it.
-		return;
-	}
-	if (previous === undefined || previous > current) return;
+		const statePath = path.join(stateDir, "last-seen-version.json");
+		const lastSeen = await fs.promises.readFile(statePath, "utf-8").then((raw) => JSON.parse(raw).version).catch(() => undefined);
+		const previous = versionNumber(lastSeen);
+		const current = versionNumber(version);
+		if (current === undefined || previous === current) return;
+		try {
+			writeAtomicJson(statePath, { version });
+		} catch {
+			// Read-only installs cannot record the seen version. Without it the notice would repeat on every start, so skip it.
+			return;
+		}
+		if (previous === undefined || previous > current) return;
 
-	const bullets = (await fs.promises.readFile(changelogPath, "utf-8")).split(/^## /m).flatMap((section) => {
-		const released = versionNumber(/^\[([^\]]+)\]/.exec(section)?.[1]);
-		if (released === undefined || released <= previous || released > current) return [];
-		const highlights = section.split(/^### /m).find((part) => part.startsWith("Highlights")) ?? "";
-		return (highlights.match(/^- .*/gm) ?? []).map((bullet) => bullet.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim());
-	});
-	try {
+		const bullets = (await fs.promises.readFile(changelogPath, "utf-8")).split(/^## /m).flatMap((section) => {
+			const released = versionNumber(/^\[([^\]]+)\]/.exec(section)?.[1]);
+			if (released === undefined || released <= previous || released > current) return [];
+			const highlights = section.split(/^### /m).find((part) => part.startsWith("Highlights")) ?? "";
+			return (highlights.match(/^- .*/gm) ?? []).map((bullet) => bullet.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim());
+		});
 		ctx.ui.notify([
 			`pi-subagents updated from ${lastSeen} to ${version}`,
 			...bullets.slice(0, 5),
