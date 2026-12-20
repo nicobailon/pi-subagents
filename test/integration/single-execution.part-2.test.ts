@@ -1647,6 +1647,33 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.deepEqual(result.usage, { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 } });
 	});
 
+	it("records foreground child usage per provider/model and keeps only unattributed usage on the tool result", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+		mockPi.onCall({ output: "attributed", matchArgIncludes: "task-known" });
+		mockPi.onCall({ output: "unattributed", matchArgIncludes: "task-bare", reportedModel: "bare-model" });
+		const records: Array<{ kind: string; provider: string; model: string; usage: { input: number; output: number; cost: { total: number } }; note?: string }> = [];
+		const executor = createSubagentExecutor!({
+			pi: { events: createEventBus(), getSessionName: () => undefined, appendUsage: (record: (typeof records)[number]) => records.push(record) },
+			state: { baseCwd: tempDir, currentSessionId: null, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null },
+			config: {},
+			asyncByDefault: false,
+			tempArtifactsDir: tempDir,
+			getSubagentSessionRoot: () => path.join(tempDir, ".pi/subagents", "sessions"),
+			expandTilde: (value: string) => value,
+			discoverAgents: () => ({ agents: [makeAgent("echo")] }),
+		});
+
+		const result = await executor.execute("per-model-usage", {
+			workflowScript: `return await runs.all([{ key: "known", agent: "echo", task: "task-known", async: false }, { key: "bare", agent: "echo", task: "task-bare", async: false }]);`,
+			async: false,
+		}, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+
+		assert.equal(result.isError, undefined, result.content[0]?.text);
+		assert.deepEqual(records.map(({ kind, provider, model, usage }) => ({ kind, provider, model, input: usage.input, output: usage.output, cost: usage.cost.total })), [{ kind: "subagent", provider: "mock", model: "test-model", input: 100, output: 50, cost: 0.001 }]);
+		assert.match(records[0]!.note ?? "", /^echo /);
+		assert.deepEqual(result.usage, { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 } });
+		assert.deepEqual(result.details.results.map((child) => child.usage.input), [100, 100]);
+	});
+
 	it("ignores stale foreground control notification contexts after reload", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		mockPi.onCall({
 			jsonl: [

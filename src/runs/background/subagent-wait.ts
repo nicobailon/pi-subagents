@@ -24,7 +24,7 @@ import {
 } from "../../shared/types.ts";
 import { nestedRunScope } from "../shared/nested-events.ts";
 import { formatDuration, shortenPath } from "../../shared/formatters.ts";
-import { toAgentToolUsage } from "../../shared/utils.ts";
+import { attributeChildUsage, toAgentToolUsage, type ChildUsageRecorder } from "../../shared/utils.ts";
 import { collectWaitCompletions } from "./wait-completions.ts";
 import { formatResumeFirstFailedRunsNote } from "./resume-guidance.ts";
 import { formatTimeoutRecoveryLines } from "../shared/mutation-evidence.ts";
@@ -77,10 +77,12 @@ export interface SubagentWaitDeps {
 	failOnFailedRuns?: boolean;
 	/** Internal auto-drain mode surfaces actionable attention as an error. */
 	failOnAttention?: boolean;
+	/** Records collected children's usage per model in the parent session; auto-drain discards its results and omits it. */
+	usageRecorder?: ChildUsageRecorder;
 	/** Durable owned supervisor-request barrier used by headless auto-drain. */
 	hasPendingSupervisorRequest?: () => boolean;
 	/**
-	 * Child usage earlier wait results already carried, per run id. Pi adds every tool
+	 * Child usage earlier wait results already carried, per run id and child position (`<runId>#<index>`), so per-model records can carry each child's own remainder. Pi adds every tool
 	 * result's usage to the session totals, so a later wait on the same run carries only
 	 * what its result adds, such as a final result after an interrupt's paused one.
 	 * Auto-drain omits it: its results never reach the session.
@@ -308,27 +310,29 @@ function summarizeTerminalRuns(runs: AsyncRunSummary[], providerFinishedCount = 
 
 const USAGE_FIELDS = ["input", "output", "cacheRead", "cacheWrite", "cost", "turns"] as const;
 
-function completionUsage(completions: WaitCompletion[] | undefined, usageDelivered: Map<string, Usage> | undefined): Usage | undefined {
+function completionUsage(completions: WaitCompletion[] | undefined, deps: Pick<SubagentWaitDeps, "usageDelivered" | "usageRecorder"> | undefined): Usage | undefined {
 	if (!completions?.length) return undefined;
-	const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
-	for (const completion of completions) {
-		const run: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
-		for (const child of completion.results ?? []) {
-			for (const field of USAGE_FIELDS) run[field] += child.usage?.[field] ?? 0;
-		}
-		const prior = usageDelivered?.get(completion.runId);
+	// Each child's undelivered part is computed before attribution, so per-model records never repeat usage an earlier wait carried.
+	const undelivered = completions.flatMap((completion) => (completion.results ?? []).map((child, index) => {
+		const key = `${completion.runId}#${index}`;
+		const prior = deps?.usageDelivered?.get(key);
+		const delta: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
+		const seen: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
 		for (const field of USAGE_FIELDS) {
+			const now = child.usage?.[field] ?? 0;
 			const before = prior?.[field] ?? 0;
-			usage[field] += Math.max(0, run[field] - before);
-			run[field] = Math.max(run[field], before);
+			delta[field] = Math.max(0, now - before);
+			seen[field] = Math.max(now, before);
 		}
-		if (usageDelivered && USAGE_FIELDS.some((field) => run[field] > 0)) usageDelivered.set(completion.runId, run);
-	}
+		if (deps?.usageDelivered && USAGE_FIELDS.some((field) => seen[field] > 0)) deps.usageDelivered.set(key, seen);
+		return { ...child, runId: child.runId ?? completion.runId, usage: delta };
+	}));
+	const usage = attributeChildUsage(undelivered, deps?.usageRecorder);
 	return USAGE_FIELDS.some((field) => usage[field] > 0) ? usage : undefined;
 }
 
-function result(text: string, isError = false, completions?: WaitCompletion[], usageDelivered?: Map<string, Usage>): AgentToolResult<Details> {
-	const usage = completionUsage(completions, usageDelivered);
+function result(text: string, isError = false, completions?: WaitCompletion[], deps?: Pick<SubagentWaitDeps, "usageDelivered" | "usageRecorder">): AgentToolResult<Details> {
+	const usage = completionUsage(completions, deps);
 	for (const completion of completions ?? []) {
 		if (completion.workflowReceiptPath) text += `\nWorkflow receipt [${completion.runId}]: ${completion.workflowReceiptPath}`;
 	}
@@ -671,7 +675,7 @@ export async function waitForSubagents(
 				const completions = collectScopedCompletions([selected.run], deps, references);
 				return result(
 					`Run "${selected.id}" is terminal. Outcome: ${summarizeTerminalRuns([selected.run])}.${formatCompletionRecovery(completions)}${references.length ? `\n${references.join("\n")}` : ""}`,
-					deps.failOnFailedRuns === true && (selected.run.state === "failed" || selected.run.state === "partial"), completions, deps.usageDelivered,
+					deps.failOnFailedRuns === true && (selected.run.state === "failed" || selected.run.state === "partial"), completions, deps,
 				);
 			} catch (error) {
 				return result(error instanceof Error ? error.message : String(error), true);
@@ -837,7 +841,7 @@ export async function waitForSubagents(
 			`Waited ${elapsed} for ${scope}; ${status}.${outcome}${recoveryNote}${resumeGuidance}${attentionNote}${foregroundNote} Completion/control events have been observed; inspect status if a notification is not visible yet.`,
 			(deps.failOnFailedRuns === true && failedAsyncCount > 0) || (deps.failOnAttention === true && relevantAttention.length > 0),
 			completions,
-			deps.usageDelivered,
+			deps,
 		);
 	}
 
@@ -855,6 +859,6 @@ export async function waitForSubagents(
 		`Waited ${elapsed}; ${progress}.${outcome}${recoveryNote}${resumeGuidance}${attentionNote}${remainder} Relevant completion/control events have been observed; inspect status if a notification is not visible yet.`,
 		(deps.failOnFailedRuns === true && failedAsyncCount > 0) || (deps.failOnAttention === true && relevantAttention.length > 0),
 		completions,
-		deps.usageDelivered,
+		deps,
 	);
 }
