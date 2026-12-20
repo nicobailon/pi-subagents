@@ -497,6 +497,36 @@ describe("subagent wait action", () => {
 		assert.equal(repeated.usage, undefined);
 	});
 
+	it("carries usage that a later result of the same run adds after an earlier wait returned it without usage", async () => {
+		const runId = `run-usage-later-${randomUUID()}`;
+		const publish = (state: AsyncStatus["state"], usage?: object): void => {
+			writeStatus(DIRS.async, runId, state, { sessionId: "sess-1" });
+			fs.mkdirSync(DIRS.results, { recursive: true });
+			fs.writeFileSync(path.join(DIRS.results, `${runId}.json`), JSON.stringify({
+				id: runId,
+				runId,
+				sessionId: "sess-1",
+				mode: "single",
+				state,
+				success: state === "complete",
+				results: [{ agent: "worker", success: state === "complete", ...(usage ? { usage } : {}) }],
+			}), "utf-8");
+		};
+		const pi = { events: { on: () => () => {} }, on: () => {} } as never;
+		const wait = createWaitExecute(pi, makeState("sess-1"));
+
+		// An interrupt publishes a paused result before the children report their usage.
+		publish("paused");
+		const paused = await wait("call-1", { id: runId }, undefined, undefined, undefined);
+		publish("complete", { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1 });
+		const final = await wait("call-2", { id: runId }, undefined, undefined, undefined);
+		const repeated = await wait("call-3", { id: runId }, undefined, undefined, undefined);
+
+		assert.equal(paused.usage, undefined);
+		assert.equal(final.usage?.totalTokens, 150);
+		assert.equal(repeated.usage, undefined);
+	});
+
 	it("surfaces bounded recovery guidance for a failed completion", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-recovery-completion-"));
 		try {

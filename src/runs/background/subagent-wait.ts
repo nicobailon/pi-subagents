@@ -80,11 +80,12 @@ export interface SubagentWaitDeps {
 	/** Durable owned supervisor-request barrier used by headless auto-drain. */
 	hasPendingSupervisorRequest?: () => boolean;
 	/**
-	 * Run ids whose child usage an earlier wait result already carried. Pi adds every
-	 * tool result's usage to the session totals, so a repeated wait on a finished run
-	 * must not carry it again. Auto-drain omits it: its results never reach the session.
+	 * Child usage earlier wait results already carried, per run id. Pi adds every tool
+	 * result's usage to the session totals, so a later wait on the same run carries only
+	 * what its result adds, such as a final result after an interrupt's paused one.
+	 * Auto-drain omits it: its results never reach the session.
 	 */
-	usageDeliveredRunIds?: Set<string>;
+	usageDelivered?: Map<string, Usage>;
 	/** Aborted when the user sends a message; the wait then yields without an error. */
 	userInputSignal?: AbortSignal;
 	/** Arm a durable exact-target wait subscription in a long-lived interactive runtime. */
@@ -305,29 +306,29 @@ function summarizeTerminalRuns(runs: AsyncRunSummary[], providerFinishedCount = 
 	return parts.join(", ");
 }
 
-function completionUsage(completions: WaitCompletion[] | undefined, usageDeliveredRunIds: Set<string> | undefined): Usage | undefined {
+const USAGE_FIELDS = ["input", "output", "cacheRead", "cacheWrite", "cost", "turns"] as const;
+
+function completionUsage(completions: WaitCompletion[] | undefined, usageDelivered: Map<string, Usage> | undefined): Usage | undefined {
 	if (!completions?.length) return undefined;
 	const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
-	let projected = false;
 	for (const completion of completions) {
-		if (usageDeliveredRunIds?.has(completion.runId)) continue;
-		usageDeliveredRunIds?.add(completion.runId);
+		const run: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
 		for (const child of completion.results ?? []) {
-			if (!child.usage || (child.usage.input === 0 && child.usage.output === 0 && child.usage.cacheRead === 0 && child.usage.cacheWrite === 0 && child.usage.cost === 0 && child.usage.turns === 0)) continue;
-			projected = true;
-			usage.input += child.usage.input;
-			usage.output += child.usage.output;
-			usage.cacheRead += child.usage.cacheRead;
-			usage.cacheWrite += child.usage.cacheWrite;
-			usage.cost += child.usage.cost;
-			usage.turns += child.usage.turns;
+			for (const field of USAGE_FIELDS) run[field] += child.usage?.[field] ?? 0;
 		}
+		const prior = usageDelivered?.get(completion.runId);
+		for (const field of USAGE_FIELDS) {
+			const before = prior?.[field] ?? 0;
+			usage[field] += Math.max(0, run[field] - before);
+			run[field] = Math.max(run[field], before);
+		}
+		if (usageDelivered && USAGE_FIELDS.some((field) => run[field] > 0)) usageDelivered.set(completion.runId, run);
 	}
-	return projected ? usage : undefined;
+	return USAGE_FIELDS.some((field) => usage[field] > 0) ? usage : undefined;
 }
 
-function result(text: string, isError = false, completions?: WaitCompletion[], usageDeliveredRunIds?: Set<string>): AgentToolResult<Details> {
-	const usage = completionUsage(completions, usageDeliveredRunIds);
+function result(text: string, isError = false, completions?: WaitCompletion[], usageDelivered?: Map<string, Usage>): AgentToolResult<Details> {
+	const usage = completionUsage(completions, usageDelivered);
 	for (const completion of completions ?? []) {
 		if (completion.workflowReceiptPath) text += `\nWorkflow receipt [${completion.runId}]: ${completion.workflowReceiptPath}`;
 	}
@@ -670,7 +671,7 @@ export async function waitForSubagents(
 				const completions = collectScopedCompletions([selected.run], deps, references);
 				return result(
 					`Run "${selected.id}" is terminal. Outcome: ${summarizeTerminalRuns([selected.run])}.${formatCompletionRecovery(completions)}${references.length ? `\n${references.join("\n")}` : ""}`,
-					deps.failOnFailedRuns === true && (selected.run.state === "failed" || selected.run.state === "partial"), completions, deps.usageDeliveredRunIds,
+					deps.failOnFailedRuns === true && (selected.run.state === "failed" || selected.run.state === "partial"), completions, deps.usageDelivered,
 				);
 			} catch (error) {
 				return result(error instanceof Error ? error.message : String(error), true);
@@ -836,7 +837,7 @@ export async function waitForSubagents(
 			`Waited ${elapsed} for ${scope}; ${status}.${outcome}${recoveryNote}${resumeGuidance}${attentionNote}${foregroundNote} Completion/control events have been observed; inspect status if a notification is not visible yet.`,
 			(deps.failOnFailedRuns === true && failedAsyncCount > 0) || (deps.failOnAttention === true && relevantAttention.length > 0),
 			completions,
-			deps.usageDeliveredRunIds,
+			deps.usageDelivered,
 		);
 	}
 
@@ -854,6 +855,6 @@ export async function waitForSubagents(
 		`Waited ${elapsed}; ${progress}.${outcome}${recoveryNote}${resumeGuidance}${attentionNote}${remainder} Relevant completion/control events have been observed; inspect status if a notification is not visible yet.`,
 		(deps.failOnFailedRuns === true && failedAsyncCount > 0) || (deps.failOnAttention === true && relevantAttention.length > 0),
 		completions,
-		deps.usageDeliveredRunIds,
+		deps.usageDelivered,
 	);
 }
