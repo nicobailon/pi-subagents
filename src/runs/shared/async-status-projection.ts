@@ -623,9 +623,17 @@ export function workflowChildOwners(jobs: Iterable<AsyncJobState>): Map<string, 
 	return owners;
 }
 
-/** The workflow run a delegated run belongs to: the run that lists it, else the id it was launched under. */
-export function workflowOwnerRunId(runId: string, parentWorkflowRunId: string | undefined, owners: ReadonlyMap<string, string>): string | undefined {
-	return owners.get(runId) ?? parentWorkflowRunId;
+/** Each workflow run's delegated runs; a run belongs to the run that lists it (`owners`), else the id it was launched under. */
+export function workflowChildrenByOwner(jobs: Iterable<AsyncJobState>, owners: ReadonlyMap<string, string>): Map<string, AsyncJobState[]> {
+	const childrenByOwner = new Map<string, AsyncJobState[]>();
+	for (const job of jobs) {
+		const owner = owners.get(job.asyncId) ?? job.parentWorkflowRunId;
+		if (!owner) continue;
+		const children = childrenByOwner.get(owner) ?? [];
+		children.push(job);
+		childrenByOwner.set(owner, children);
+	}
+	return childrenByOwner;
 }
 
 /** Project authoritative workflow facts into compact rows, annotated by preflight hints. */

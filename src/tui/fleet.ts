@@ -442,7 +442,7 @@ function foregroundActiveDetail(item: Extract<FleetItem, { kind: "foreground-act
 		live.turnCount !== undefined ? `Turns: ${live.turnCount}` : undefined,
 		live.toolCount !== undefined ? `Tools: ${live.toolCount}` : undefined,
 		live.tokens !== undefined
-			? `Tokens: ${formatTokenUsage({ input: live.inputTokens ?? 0, output: live.outputTokens ?? 0, total: live.tokens, ...(live.window !== undefined ? { window: live.window } : {}), ...(live.windowPeak !== undefined ? { windowPeak: live.windowPeak } : {}) }, "tokens")}`
+			? `Tokens: ${formatTokenUsage({ total: live.tokens, window: live.window }, "tokens")}`
 			: undefined,
 		promptAuditCount > 0 ? `Prompt audit: ${promptAuditCount} live · 3 views · p opens` : undefined,
 		"",
@@ -571,7 +571,6 @@ function workflowProgressLines(steps: AsyncJobStep[] | undefined): string[] {
 		}
 		const activity = workflowStepActivity(row.step);
 		const context = contextModeLabel(row.step.context);
-		// Canonical fact order: context badge, state, then turns, tool uses, tokens, duration, and what it is doing last.
 		const facts = runFactParts({ turns: row.step.turnCount, tools: row.step.toolCount, tokens: row.step.tokens, contextLimit: row.step.contextLimit, durationMs: row.step.durationMs });
 		const details = [context, row.step.status, ...facts, activity].filter(Boolean).join(" · ");
 		lines.push(`  ${row.index + 1}. ${workflowStepLabel(row.step, row.index)}${details ? ` — ${details}` : ""}`);
@@ -734,31 +733,27 @@ function itemSource(item: FleetItem): string {
 
 function itemStats(item: FleetItem): string[] {
 	let model: string | undefined;
-	let tokens: number | undefined;
-	let tokenUsage: AsyncJobStep["tokens"];
+	let tokens: { total: number; window?: number; windowPeak?: number } | undefined;
 	let tools: number | undefined;
 	let turns: number | undefined;
 	let durationMs: number | undefined;
 	if (item.kind === "foreground-active") {
 		const live = item.activeChild ?? item.control;
 		model = formatModelThinking(live.model, live.thinking) || undefined;
-		tokens = live.tokens;
-		if (tokens !== undefined) tokenUsage = { input: live.inputTokens ?? 0, output: live.outputTokens ?? 0, total: tokens, ...(live.window !== undefined ? { window: live.window } : {}), ...(live.windowPeak !== undefined ? { windowPeak: live.windowPeak } : {}) };
+		if (live.tokens !== undefined) tokens = { total: live.tokens, window: live.window, windowPeak: live.windowPeak };
 		tools = live.toolCount;
 		turns = live.turnCount;
 		durationMs = Math.max(0, Date.now() - live.startedAt);
 	} else if (item.kind === "foreground-recent") {
 		model = formatModelThinking(item.child.model, item.child.thinking) || undefined;
-		tokens = item.child.tokens;
-		if (tokens !== undefined) tokenUsage = { input: 0, output: 0, total: tokens, ...(item.child.window !== undefined ? { window: item.child.window } : {}), ...(item.child.windowPeak !== undefined ? { windowPeak: item.child.windowPeak } : {}) };
+		if (item.child.tokens !== undefined) tokens = { total: item.child.tokens, window: item.child.window, windowPeak: item.child.windowPeak };
 		tools = item.child.toolCount;
 		turns = item.child.turnCount;
 	} else if (item.kind === "external") {
 		durationMs = Math.max(0, externalElapsedEnd(item.run) - item.run.startedAt);
 	} else {
 		model = formatModelThinking(item.step?.model, item.step?.thinking) || undefined;
-		tokenUsage = item.step?.tokens ?? (item.index === undefined ? item.run.totalTokens : undefined);
-		tokens = tokenUsage?.total;
+		tokens = item.step?.tokens ?? (item.index === undefined ? item.run.totalTokens : undefined);
 		tools = item.step?.toolCount ?? (item.index === undefined ? item.run.toolCount : undefined);
 		// The run-level count is the busiest child's, not a total, so a run row states no turns.
 		turns = item.step?.turnCount;
@@ -768,12 +763,7 @@ function itemStats(item: FleetItem): string[] {
 	}
 	return [
 		model,
-		...runFactParts({
-			turns,
-			tools,
-			tokens: tokenUsage ?? tokens,
-			durationMs,
-		}),
+		...runFactParts({ turns, tools, tokens, durationMs }),
 	].filter((value): value is string => Boolean(value));
 }
 
