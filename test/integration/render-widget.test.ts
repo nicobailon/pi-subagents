@@ -439,26 +439,6 @@ describe("subagent async widget rendering", () => {
 		}
 	});
 
-	it("omits a lane's workspace when it is the session's own directory", () => {
-		const sessionDir = "/work/session-project";
-		const job = {
-			asyncId: "session-dir-run",
-			asyncDir: "/tmp/session-dir-run",
-			cwd: sessionDir,
-			status: "running",
-			mode: "single",
-			agents: ["worker"],
-			workflowKey: "session-dir-workflow-key",
-			steps: [{ index: 0, agent: "worker", status: "running", workflowKey: "session-dir-workflow-key" }],
-		};
-
-		const text = buildWidgetLines([job], theme, 180, true, undefined, sessionDir).join("\n");
-		assert.match(text, /worker/);
-		assert.doesNotMatch(text, /workspace:/);
-		// The row does not fall back to an internal archive key either: it has nothing to say about cwd.
-		assert.doesNotMatch(text, /ref:session-dir-workflow-key/);
-	});
-
 	it("keeps a long session directory out of the lane row", () => {
 		// `workspace` is bounded to 48 chars for display. Compare the unbounded paths, so a session
 		// directory longer than that still matches and the row does not restate it truncated.

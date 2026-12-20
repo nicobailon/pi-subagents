@@ -33,11 +33,10 @@ describe("subagent guide", () => {
 		assert.ok(SUBAGENT_ACTIONS.includes("guide"));
 	});
 
-	it("serves the council protocol and its reference without loaded skills", () => {
+	it("serves the council protocol without loaded skills", () => {
 		const guide = readSubagentGuide("council");
 
-		assert.match(guide, /# Council Mode/);
-		assert.match(guide, /skills\/council-mode\/references\/pass-contracts\.md -->/);
+		assert.match(guide, /## Protocol[\s\S]*pass1OutputSchema[\s\S]*pass2OutputSchema/);
 	});
 
 	it("documents external CLI runner limits in packaged guide topics", () => {
@@ -47,7 +46,6 @@ describe("subagent guide", () => {
 
 	it("documents failed-lane recovery boundaries in packaged guide topics", () => {
 		const workflows = readSubagentGuide("workflows/failed-lane-recovery-and-execution-mode-boundaries");
-		const toolReference = readSubagentGuide("tool-reference/failed-lane-recovery-and-execution-mode-boundaries");
 		assert.match(workflows, /subagent workflow[\s\S]*child launch[\s\S]*prompt runtime[\s\S]*extension loading[\s\S]*child tooling setup[\s\S]*lane infrastructure blocker/);
 		assert.match(workflows, /exact failure[\s\S]*run\/status[\s\S]*(?:repo|repository)\/cwd\/worktree\/branch\/ref/);
 		assert.match(workflows, /clean[\s\S]*partial diff/);
@@ -55,7 +53,6 @@ describe("subagent guide", () => {
 		assert.match(workflows, /asking the owner/);
 		assert.match(workflows, /external\/foreground\/CLI fallback requires explicit owner approval/);
 		assert.match(workflows, /Pi core[\s\S]*pi -ne[\s\S]*out-of-repo hint[\s\S]*not protocol-approved fallback/);
-		assert.match(toolReference, /lane infrastructure blocker[\s\S]*external\/foreground\/CLI fallback requires explicit owner approval[\s\S]*interactive_shell[\s\S]*pi -ne/);
 	});
 
 	it("keeps advanced workflow details in the packaged guide", () => {

@@ -7,8 +7,8 @@ Rules that hold for every tool:
 - Each tool declares every field it takes, with a fixed description, so every model sees the same fields and the declarations never change during a session. Pi refuses a field a tool doesn't declare.
 - A reply is the result of the call, plus the facts listed under each tool. Replies carry no tips.
 - The tools act on runs this Pi session started. They don't send messages to another Pi session that is already open; use a messaging tool for that.
-- Codemode scripts can call every tool except `subagent_wait`. A launch from a script always runs in the background, and `async: false` is refused. Any call whose [`authorityPolicy`](configuration.md#authoritypolicy) decision is `"confirm"` is refused from scripts too, because it would wait for the user. So is `subagent_refine`, because it waits for a foreground reviewer child.
-- When codemode is active at a session's first request, the session declares only `subagent` and `subagent_wait` of the nine; scripts call the others, and `subagent_wait`'s description ends with a sentence that says so. The rarely used tools and `tool_search` are unchanged. This is chosen at the session's first request, and a resumed or reloaded session keeps the choice its earlier requests show; [the subagent tools](configuration.md#the-subagent-tools) has the details.
+- Codemode scripts can call every tool except `subagent_wait`. A launch from a script always runs in the background, even for an agent whose frontmatter sets `async: false`, and `async: false` is refused. Any call whose [`authorityPolicy`](configuration.md#authoritypolicy) decision is `"confirm"` is refused from scripts too, because it would wait for the user. So is `subagent_refine`, because it waits for a foreground reviewer child.
+- When codemode is active at a session's first request, the session declares only `subagent` and `subagent_wait` of the nine; scripts call the others, and `subagent_wait`'s description ends with a sentence that says so. The rarely used tools and `tool_search` are unchanged. This is chosen at the session's first request, and a resumed or reloaded session keeps the choice its earlier requests show; [the subagent tools](configuration.md#the-subagent-tools) has the details. Pi's `codemode.mode: "only"` setting hides the tools scripts can call from the model and lists them in codemode instead; `subagent_wait` stays a model tool.
 - Which tools a child gets, and how `disabledFeatures` removes tools, is in [the subagent tools](configuration.md#the-subagent-tools).
 
 ## The nine tools
@@ -205,10 +205,10 @@ subagent_resume({ id: "<stopped-workflow-id>" })
 - The run's child must have a saved session file. Nested runs can be resumed by nested id when their route or saved session is known. A nested run that is still running gets the message as it is and refuses every option.
 - A resume keeps its agent, model and tool contract, and keeps the agent's `timeoutMs`. For a run launched in the background, its other settings, such as skills, artifacts, sharing and its tool and usage budgets, carry over unless `options` sets them, including to later resumes. A run launched with `async: false` keeps only its output, output mode, `outputSchema`, `acceptance` and `agentContract`; without `options`, it gets the agent's current skills, artifacts on, no sharing and no usage budget.
 - A completed external-job run continues its provider conversation when the provider supports follow-ups; a running one is refused until it finishes. The follow-up applies `timeoutMs`, `artifacts`, `output`, `outputMode`, `maxOutput`, `control`, `lane` and `agentScope`, and refuses the other options, since its provider runs it, not a Pi child. That includes `usageBudget`: an external job reports no token usage to limit.
-- A Pi child placed in a pane on this machine (`machine: "local"`) resumes in the background with its transcript. A pane it left open is closed first, so two Pis never write one session file. A child placed on another machine cannot be resumed.
+- A Pi child placed in a pane on this machine (`machine: "local"`) resumes in the background with its transcript, or in a new pane when `options.machine` is `"local"`. A pane it left open is closed first, so two Pis never write one session file. A child placed on another machine cannot be resumed.
 - Only one resume of a session runs at a time; a second attempt fails and names the run that holds it.
 - Without `message`, a background workflow that stopped because its session was replaced or its Pi process exited relaunches once from the launch it saved, reusing its finished children: `Resumed workflow '<id>' as <new id>.` It takes no `options`, since it restarts from that saved launch; any option is refused. A run that cannot be resumed is refused with `Cannot resume workflow '<id>': <reason>.` The owning session also does this on its own when reopened, unless [`autoResume`](configuration.md#autoresume) is off.
-- Without its own `output`, a resume saves the new report next to the original as `<name>.<first 8 characters of the new run id><ext>`, so the earlier report is kept.
+- Without its own `output`, a resume saves the new report next to the original as `<name>.<first 8 characters of the new run id><ext>`, so the earlier report is kept, unless `options.output` sets the path.
 
 ### `subagent_stop`
 
@@ -403,30 +403,7 @@ Field: `ids`. Closes the pane a finished pane-placed child left open (the run st
 
 ## Workflow scripts
 
-Steps that run in order, in parallel, or both are a workflow script run by [`subagent_workflow`](#subagent_workflow). Write the script as one ```` ```js workflow ```` fenced block in the reply and call `subagent_workflow({})` in the same reply, or pass the source as `script` or a path as `file`.
-
-Use `await runs.run(...)` for sequential steps and `await runs.all([{ key, agent, task }, ...])` for ordinary parallel fanout. `runs.all` resolves to an ordered array, not a key map, so use indexes, destructuring, or `.map(...)`, not `results.<key>`. Do not read `.output` from an unawaited `runs.run` launch. Stored `runs.run` promises are only for the advanced rolling fanout pattern under [Workflow steering](#workflow-steering), where every promise is later observed with direct `await`, `Promise.race`, or `Promise.all`. Several children at once without a script is `subagent`'s `tasks`; with `disabledFeatures: ["workflow-scripts"]`, `subagent` also takes `options.chain` (see [configuration](configuration.md#chain-and-tasks-without-workflow-scripts)). Helper functions must be plain functions or explicit Promise chains. Nested `async function` helpers, async arrows, and async methods are rejected so child-launch tracking stays portable across Node and Bun. For permission-sensitive host calls, use a named workflow such as `subagent_workflow({ name: "run-ci", args: { command: "npm test" } })`; raw scripts (a reply block, `script` or `file`) have unknown resource provenance and cannot call `runs.host`. A resolved resource may internally use `runs.host(key, { kind: "command", command, timeoutMs, output?, role?, provider? })` within its authority ceiling; there is no per-step `cwd`, and commands and relative output paths use the workflow `cwd`. Set `cwd` on the `subagent_workflow` call instead, or put a trusted directory change in the command (for example, `cd /path/to/worktree && npm test`).
-
-`validate: true` checks statically decidable syntax and structure without launching children. It returns `{ ok, errors }` and fails the tool call when `ok` is false. Literal child `baseRef` values are checked against the runtime ref policy. Dynamic keys and values remain subject to runtime checks; static validation does not guess them.
-
-`file: "./path/to/script.js"` loads the same JavaScript statement body from a file. Relative paths resolve against the request `cwd`, and absolute paths pass through. The host reads the file before validation, scheduling, or sandbox execution. The workflow sandbox still has no filesystem access. Missing, unreadable, and empty files fail as file input errors.
-
-Raw scripts accept bounded plain-JSON `args`, including with `validate` and in `subagent_schedule`. Omitted raw args become `{}`; supplied args are deeply frozen in the sandbox. Normalized args persist in run and schedule evidence for diagnosis and exact replay, so never include secrets. Args are data only and do not grant `runs.host` authority.
-
-For permission-extension interoperability, use one of the package-owned named workflows with bounded `args` instead of caller-supplied workflow text:
-
-```ts
-subagent_workflow({ name: "review", args: { task: "Review the auth flow" } })
-subagent_workflow({ name: "run-ci", args: { command: "npm test" } })
-```
-
-The host resolves the script and authority internally and records bounded provenance in workflow details and receipts. User and project registries of named workflows are not supported yet.
-
-```ts
-subagent_workflow({ file: "./workflows/review.js", args: { target: "src/workflows" }, cwd: "/path/to/project" })
-subagent_workflow({ file: "./workflows/review.js", args: { target: "src/workflows" }, validate: true })
-subagent_schedule({ op: "create", file: "./workflows/review.js", args: { target: "src/workflows" }, every: "6h" })
-```
+`subagent_workflow` runs a JavaScript statement body: `await runs.run(key, { agent, task })` for a step, `await runs.all([{ key, agent, task }, …])` for a parallel batch (an ordered array), and `runs.lanes(…)` for parallel staged lanes. Script sources, `validate`, `args`, named workflows, `runs.host`, lanes and the sandbox rules are in [Scripted workflows](workflows.md#scripted-workflows).
 
 Each script below is the ```` ```js workflow ```` block of a reply that then calls `subagent_workflow({})`:
 
@@ -450,16 +427,6 @@ const results = await runs.all([
 return results.map(result => result.output);
 ```
 
-### Parallel sequential lanes
-
-Use `runs.lanes(lanes)` inside a workflow script when several independent lanes each have ordered stages. This helper composes the existing workflow child runner; it does not add a top-level `lanes` parameter or a second persistence/cleanup system.
-
-See the [staged-lane example](workflows.md#parallel-sequential-lanes) (guide topic `workflows`).
-
-The first stage of each lane is launched by one existing `runs.all(...)` batch. Later stages run in lane order. Set `resume: "previous"` on a later stage to continue the preceding retained child; the helper requires that child’s returned `runId` and delegates to the existing resume checks. Stage keys are local to the lane, and generated child keys are `<lane>.<stage>`.
-
-The complete plain-JSON inventory is validated before the first launch (maximum 32 lanes, 16 stages per lane, 64 total stages, and 64 KiB canonical JSON). A failed, stopped, or detached stage blocks only its lane and marks later stages `skipped`; an explicit `structuredOutput.verdict === "blocked"` has the same effect. Reviewer prose is not parsed. The bounded board returns lane/stage keys, state, `ok`, run ids, explicit output references, bounded errors, and optional verdicts, not transcripts. Use raw `runs.run(...)`/`runs.all(...)` for conditional or rolling workflows.
-
 ## Launch details
 
 More about some of `subagent`'s fields and options, and about results that workflow scripts and later runs read.
@@ -468,7 +435,7 @@ More about some of `subagent`'s fields and options, and about results that workf
 
 As a conservative orchestration policy, do not set a hard `toolBudget` or tight `usageBudget` on implementation workers, fix workers, reviewers with edit authority, or other mutation-capable children. A default tool budget blocks read/search tools rather than mutation tools, and reported usage has no reservation model, so neither tool-call counts nor token/cost totals measure whether a delivery slice is buildable or safe to hand off. Hard caps remain appropriate for explicitly read-only scouts, reviewers, and validators.
 
-Bound writer work with a narrow task and an outer `timeoutMs` or `maxRuntimeMs` that leaves enough margin for the slice. An elapsed timeout is not a mutation-safe boundary and may still signal a child during tool work. Request a checkpoint after the current tool returns that records changed files, build/test state, and commit or PR state; for async single-agent runs, set `checkpointBeforeDeadlineMs`, otherwise steer by hand.
+Bound writer work with a narrow task and an outer `timeoutMs` that leaves enough margin for the slice. An elapsed timeout is not a mutation-safe boundary and may still signal a child during tool work. Request a checkpoint after the current tool returns that records changed files, build/test state, and commit or PR state; for async single-agent runs, set `checkpointBeforeDeadlineMs`, otherwise steer by hand.
 
 ### Fork context details
 
@@ -490,24 +457,7 @@ In workflow runs that omit `context`, each `runs.run` child follows the global `
 
 ### Workflow steering
 
-`runs.steer(key, message, options?)` targets a stable key already launched by `runs.run` or `runs.all`. It does not accept a raw run id. Options are `mode?: "steer" | "follow_up" | "auto"`, `index?: number`, and `ackTimeoutMs?: number`. The promise returns `{ key, state, requestId?, deliveryStatus?, targets?, error? }`, where `state` is `queued`, `delivered`, `missed`, or `failed`.
-
-The workflow trace records the attempt and receipt. Always await, return, or include the promise in an awaited standard Promise combinator. Unawaited steering calls reject workflow completion after the side effect settles. `Promise.race` remains the rolling primitive. Foreground children are steered through their in-process session (`steer` and `auto` report `delivered` when that transport accepts the input; `follow_up` reports `queued` when accepted into Pi's queue). Async children use the file control inbox and report correlated consumption by the child, not merely inbox acceptance. Steering recovery is disabled in both cases.
-
-For advanced rolling fanout, keep the launched `runs.run` promises in ordinary JavaScript data only when every promise is later observed with direct `await`, `Promise.race`, or `Promise.all`. `Promise.race` gives the next completed child, `runs.steer` can challenge a still-running keyed sibling, and `Promise.all` collects the rest. No separate `runs.start`, `runs.next`, or `runs.collect` API is exposed.
-
-```js workflow
-let pending = [
-  { key: "writer", promise: runs.run("writer", { agent: "worker", task: "Draft the fix" }).then((result) => ({ key: "writer", result })) },
-  { key: "reviewer", promise: runs.run("reviewer", { agent: "reviewer", task: "Review likely risks" }).then((result) => ({ key: "reviewer", result })) }
-];
-const first = await Promise.race(pending.map((child) => child.promise));
-pending = pending.filter((child) => child.key !== first.key);
-const target = pending[0];
-const receipt = await runs.steer(target.key, "Use this early review:\n" + first.result.output, { mode: "auto" });
-const rest = await Promise.all(pending.map((child) => child.promise));
-return { first: first.key, rest: rest.map((child) => child.key), receipt };
-```
+`runs.steer(key, message, options?)` steers a keyed child from a script; see [Steering a workflow child](workflows.md#steering-a-workflow-child) and [Advanced rolling child runs](workflows.md#advanced-rolling-child-runs).
 
 ### Output mode details
 
@@ -521,7 +471,7 @@ Workflows get `await state.get(key)` and `await state.set(key, value)` through t
 
 ### Retained children
 
-Completed workflow children from the current parent session stay addressable as retained children. `subagent_status({ view: "children" })` lists up to the last 10 with their run ids and explicit `resumable` or `not resumable` state. This workflow-only roster is not an exhaustive list of direct native children. Resume only rows reported `resumable`. When the exact run id of an intended direct child is known, inspect it with `subagent_status({ id: "<run-id>" })`; if status identifies the candidate, attempt `subagent_resume({ id: "<run-id>", message: "..." })`. Resume performs the authoritative eligibility check and may reject the attempt. Start a same-role fallback challenge, labeled as fallback, only when no known candidate exists or resume rejects eligibility. A later workflow continues a resumable child by passing `resume` instead of `agent`:
+Completed workflow children from the current parent session stay addressable as retained children. `subagent_status({ view: "children" })` lists up to the last 10 with their run ids and explicit `resumable` or `not resumable` state. This workflow-only roster is not an exhaustive list of direct native children. Resume only rows reported `resumable`. When the exact run id of an intended direct child is known, inspect it with `subagent_status({ id: "<run-id>" })`; if status identifies the candidate, attempt `subagent_resume({ id: "<run-id>", message: "..." })`. Resume checks eligibility and may refuse. Start a same-role fallback challenge, labeled as fallback, only when no known candidate exists or resume refuses. A later workflow continues a resumable child by passing `resume` instead of `agent`:
 
 ```js workflow
 let writer = await runs.run("implement", { agent: "worker", task: "Implement the accepted contract" });
@@ -534,9 +484,9 @@ return writer;
 
 Each workflow key identifies one result lane. Use a new stable workflow key for every distinct retained resume pass; same-key calls are reused only when launch parameters are identical, and incompatible parameters are rejected.
 
-Inside a workflow script, `await runs.run(key, { resume, task })` waits for the revived child to finish and returns its completed output and new `runId`. Each resume can return a new retained run id, so loops must continue from the latest returned `runId`. Without its own `output`, a workflow resume of a run that saved a report writes to `<key>.md` in the workflow's output directory (or `<name>.<key><ext>` next to the workflow's `output`), never over the resumed run's report, whether that run belongs to this workflow or not. If that name is the resumed run's own report, as when rerunning the same workflow and key, the first 8 characters of the workflow run id are added before the extension, so read the returned `savedOutputPath` instead of building the name. `subagent_resume` remains detached and returns a background-run receipt. Without its own `output`, it saves the revived report next to the original run's saved output as `<name>.<first 8 characters of the revived run id><ext>`, so the earlier report is kept; pass `options.output` to choose the path. When it revives a failed async workflow child (or a failed revival of one), the revived run becomes that key's latest run: workflow status adds `Revived → <run>: <state>` under the key, and keyed `resume: { workflowRunId, key, latest: true }` continues from it with lineage `[original, revived, ...]`. If the workflow was still running, the receipt it writes when it ends adds the revived runs to the key's lineage, and its completion notice keeps the child's failed result with the same `Revived →` line. The workflow's return value and state are not changed, notices already delivered are not rewritten, and a key accepts at most 16 chained revivals. Reviving a completed, paused, or stopped child does not change its key.
+Inside a workflow script, `await runs.run(key, { resume, task })` waits for the revived child to finish and returns its completed output and new `runId`. Each resume can return a new retained run id, so loops must continue from the latest returned `runId`. Without its own `output`, a workflow resume of a run that saved a report writes to `<key>.md` in the workflow's output directory (or `<name>.<key><ext>` next to the workflow's `output`), never over the resumed run's report, whether that run belongs to this workflow or not. If that name is the resumed run's own report, as when rerunning the same workflow and key, the first 8 characters of the workflow run id are added before the extension, so read the returned `savedOutputPath` instead of building the name. When `subagent_resume` revives a failed async workflow child (or a failed revival of one), the revived run becomes that key's latest run: workflow status adds `Revived → <run>: <state>` under the key, and keyed `resume: { workflowRunId, key, latest: true }` continues from it with lineage `[original, revived, ...]`. If the workflow was still running, the receipt it writes when it ends adds the revived runs to the key's lineage, and its completion notice keeps the child's failed result with the same `Revived →` line. The workflow's return value and state are not changed, notices already delivered are not rewritten, and a key accepts at most 16 chained revivals. Reviving a completed, paused, or stopped child does not change its key.
 
-For a simple implementation challenge outside a workflow script, send the challenge through `subagent_resume({ id: "<retained-writer-run>", message: "Reconsider the implementation and make any better current-scope change." })` when `subagent_status({ view: "children" })` reports that retained writer as `resumable`, or attempt it after exact-id status inspection identifies a known direct-child candidate. Status is advisory; resume authoritatively checks eligibility and may reject missing recovery requirements. If there is no known candidate or resume rejects eligibility, start a same-role fallback challenge and record why it is a fallback. Use workflow `runs.run({ resume })` only when the script must await the revived writer output before the next step. Do not use `subagent_steer` as the sole challenge action for a completed retained child; `subagent_steer` with `mode: "follow_up"` only queues text for the next resume.
+Outside a script, challenge a retained writer with `subagent_resume` the same way. `subagent_steer` alone cannot challenge a completed child: `mode: "follow_up"` only queues text for the next resume.
 
 `resume` and `agent` are mutually exclusive. The revived child keeps its stored agent, model, and tool contract. `gate` is rejected on retained resume items because resume uses the retained child contract.
 
@@ -575,12 +525,6 @@ subagent_lane({ op: "status", laneId: "<manifest-run-id>", handoffPath: "/path/t
 The manifest stores one of these fail-closed eligibility states: `active` (an owning child is still running), `terminal-eligible` (complete merge evidence and recorded post-merge checks), `terminal-blocked` with a reason, `superseded-eligible` (an explicit replacement attestation), or `unknown` (missing or malformed evidence/manifest). Each attestation stores a digest of the manifest facts it covered; later group, worktree, or patch changes downgrade that evidence to `terminal-blocked` until it is recorded again. A terminal update recomputes a previously stored `active` state from the current child statuses and evidence. Conflicting reviewed heads and mismatched lane ids are rejected as stale. Existing workflow receipts remain immutable.
 
 `op: "status"` renders the stored state and a copy-pasteable `subagent_worktree` cleanup plan call. It never runs that call. All cleanup planning, apply, and apply-time Git and ownership checks belong to `subagent_worktree` with `op: "cleanup"`; remote branch deletion and extension-side GitHub verification remain out of scope.
-
-## Failed lane recovery and execution-mode boundaries
-
-A failure in the subagent workflow, child launch, prompt runtime, extension loading, or child tooling setup is a lane infrastructure blocker, not permission to silently change execution mode. Stop and report the exact failure, run/status, and repo/cwd/worktree/branch/ref state. Before a same-protocol retry or asking the owner, verify the worktree is clean or capture the partial diff. Retry or fix the `subagent` path only through a clear same-protocol action.
-
-For backlog lanes and other subagent-governed workflows, external/foreground/CLI fallback requires explicit owner approval. Do not silently switch to `interactive_shell`, `pi -ne`, Codex/Claude/Cursor CLI, a foreground agent, or another external mode. `interactive_shell` remains valid when the user explicitly requests visible foreground/CLI work or the task is outside the governed subagent protocol. Pi core may print a generic `pi -ne` extension-load hint; that out-of-repo hint is not protocol-approved fallback. A verified compaction abort may continue the retained child once on its already resolved model; it never selects another model.
 
 ## Command controls
 

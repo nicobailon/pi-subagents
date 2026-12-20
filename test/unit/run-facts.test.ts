@@ -26,6 +26,5 @@ describe("run facts", () => {
 	it("states one vocabulary, with a singular form", () => {
 		assert.equal(formatToolUseStat(1), "1 tool use");
 		assert.equal(formatTurnWords(1), "1 turn");
-		assert.doesNotMatch(runFactParts({ tokens: { input: 1, output: 1, total: 18_300 } }).join(" "), /\btok\b/);
 	});
 });

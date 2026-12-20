@@ -472,31 +472,6 @@ describe("subagent wait action", () => {
 		}
 	});
 
-	it("carries a finished run's usage only on the first subagent_wait that returns it", async () => {
-		const runId = `run-usage-once-${randomUUID()}`;
-		writeStatus(DIRS.async, runId, "complete", { sessionId: "sess-1" });
-		fs.mkdirSync(DIRS.results, { recursive: true });
-		fs.writeFileSync(path.join(DIRS.results, `${runId}.json`), JSON.stringify({
-			id: runId,
-			runId,
-			sessionId: "sess-1",
-			mode: "single",
-			state: "complete",
-			success: true,
-			results: [{ agent: "worker", success: true, usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1 } }],
-		}), "utf-8");
-		const pi = { events: { on: () => () => {} }, on: () => {} } as never;
-		const wait = createWaitExecute(pi, makeState("sess-1"));
-
-		const first = await wait({ id: runId }, undefined, undefined, undefined);
-		const repeated = await wait({ id: runId }, undefined, undefined, undefined);
-
-		assert.equal(first.usage?.totalTokens, 150);
-		assert.match(textOf(repeated), /is terminal/);
-		assert.equal(repeated.details.completions?.[0]?.runId, runId);
-		assert.equal(repeated.usage, undefined);
-	});
-
 	it("carries usage that a later result of the same run adds after an earlier wait returned it without usage", async () => {
 		const runId = `run-usage-later-${randomUUID()}`;
 		const publish = (state: AsyncStatus["state"], usage?: object): void => {
@@ -524,6 +499,7 @@ describe("subagent wait action", () => {
 
 		assert.equal(paused.usage, undefined);
 		assert.equal(final.usage?.totalTokens, 150);
+		assert.match(textOf(repeated), /is terminal/);
 		assert.equal(repeated.usage, undefined);
 	});
 

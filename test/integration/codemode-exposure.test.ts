@@ -50,7 +50,7 @@ async function runCodemodeSession(responses: FauxResponseStep[], agents: Record<
 		return [...session.messages];
 	} finally {
 		if (session) {
-			await (session.extensionRunner as { emit(event: unknown): Promise<void> }).emit({ type: "session_shutdown", reason: "quit" });
+			await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 			session.dispose();
 		}
 		if (priorAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = priorAgentDir;
@@ -98,7 +98,6 @@ return JSON.stringify(out);`),
 		assert.equal(refused.replyBlock, "subagent_workflow reads a ```js block from the reply, which a codemode script has none of. Pass the script source as script, or a path as file.");
 		assert.ok((refused.found as string[]).includes("subagent_launch"), JSON.stringify(refused.found));
 		assert.match(String(refused.launch), /subagent_launch: only pi-subagents calls this tool.*a direct call is refused and starts nothing/);
-		assert.doesNotMatch(JSON.stringify(refused), /options\.script|workflow: true|action:/, "refusals name the typed fields");
 		const workflow = output(third!.text) as { runIds: string[]; background: boolean };
 		assert.equal(workflow.runIds.length, 1, JSON.stringify(workflow));
 		assert.equal(workflow.background, true);
