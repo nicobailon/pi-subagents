@@ -122,4 +122,18 @@ describe("spawn budget", () => {
 		assert.equal(newSession.granted, 0);
 		assert.equal(newSession.limit, 4);
 	});
+
+	it("refuses a launch from the previous session that reserves after a session switch", () => {
+		const state = makeState("session-a");
+		reserveSpawnBudget(state, capped, "session-a", 4);
+		// The parent switches sessions while a session-a launch waits; session start resets the counters.
+		state.currentSessionId = "session-b";
+		state.subagentSpawns = { sessionId: "session-b", count: 0, configuredLimit: 4, granted: 0, grantHistory: [] };
+		reserveSpawnBudget(state, capped, "session-b", 1);
+
+		assert.match(reserveSpawnBudget(state, capped, "session-a", 1).error ?? "", /parent session changed/);
+		assert.match(grantSpawnBudget(state, capped, "session-a", 1).error ?? "", /parent session changed/);
+		assert.equal(getSpawnBudgetSnapshot(state, capped, "session-b").used, 1);
+		assert.equal(getSpawnBudgetSnapshot(state, capped, "session-b").granted, 0);
+	});
 });
