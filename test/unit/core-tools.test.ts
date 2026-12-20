@@ -355,18 +355,6 @@ describe("the parent session's subagent tools", () => {
 		assert.equal(mockPi.callCount(), 1);
 	});
 
-	it("end the turn when the same call is refused again before Pi validates it", { timeout: 60_000 }, async () => {
-		mockPi.reset();
-		const status: Call = ["subagent", { action: "status" }];
-		let requests = 0;
-		const session = await startParent([status, status, "unreached"], { onRequest: () => { requests++; } });
-		await session.prompt("go");
-		const [first, repeated] = results(session);
-		assert.ok(first!.text.startsWith("subagent: action was replaced by tools of its own"), first!.text);
-		assert.equal(repeated!.text, `${first!.text}\nThis turn stopped: subagent was refused the same call twice in a row, so nothing ran: {"action":"status"}. Fix the call as the error says before calling again.`);
-		assert.equal(requests, 2, "no model request after the repeat");
-	});
-
 	it("start the count again when another extension's tool runs between two refused calls", { timeout: 60_000 }, async () => {
 		mockPi.reset();
 		const empty: Call = ["subagent", { options: {} }];
