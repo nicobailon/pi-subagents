@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -91,14 +92,17 @@ it("resends a pending notice that only another branch of the session carries", a
 	}
 });
 
-it("records nothing for a notice Pi started or an idle parent appended", async () => {
+it("leaves nothing to resend for a notice Pi started or an idle parent appended", async () => {
 	const started = session();
 	const busy = processOn(started);
 	busy.bind();
 	await busy.deliver();
-	busy.notifier.messageStarted({ ...busy.sent[0]!.message, role: "custom" });
+	const { message } = busy.sent[0]!;
+	busy.notifier.messageStarted({ ...message, role: "custom" });
+	// Pi appends the notice when its message ends.
+	started.entries.push({ type: "custom_message", customType: message.customType, content: message.content });
 	busy.quit();
-	assert.equal(started.entries.filter((entry) => entry.customType === PENDING_NOTICE_ENTRY).length, 0);
+	assert.equal(unreplayedPendingNotices(started.entries).length, 0);
 
 	const idle = session();
 	const host = processOn(idle, true);
@@ -115,7 +119,6 @@ it("keeps a queued notice through reload and records it when the session later q
 	await first.deliver();
 	first.notifier.sessionShutdown("reload");
 	first.notifier.dispose();
-	assert.equal(unreplayedPendingNotices(file.entries).length, 0, "reload keeps Pi\x27s queue, so nothing is recorded");
 	const reloaded = processOn(file, false, first.manager);
 	reloaded.bind();
 	await tick();
@@ -124,4 +127,62 @@ it("keeps a queued notice through reload and records it when the session later q
 	const [pending] = unreplayedPendingNotices(file.entries);
 	assert.equal(pending?.content, first.sent[0]!.message.content);
 	assert.deepEqual(pending?.details, first.sent[0]!.message.details);
+});
+
+it("resends a notice Pi only queued when the Pi process that queued it crashed", async () => {
+	const file = session();
+	const first = processOn(file);
+	first.bind();
+	assert.equal(await first.deliver(), true);
+	// A crash: no session_shutdown, and Pi's queue ends with the process.
+	const second = processOn(file, true);
+	second.bind();
+	await tick();
+	try {
+		assert.equal(second.sent.length, 1);
+		assert.equal(second.sent[0]!.message.content, first.sent[0]!.message.content);
+	} finally {
+		second.quit();
+	}
+});
+
+it("leaves a recorded notice to the live Pi process that still queues it", async () => {
+	const file = session();
+	const notice = (content: string, pid: number) => ({ type: "custom", customType: PENDING_NOTICE_ENTRY, data: { message: { customType: "subagent-notify", content, display: true, details: { runs: [] } }, owner: { pid } } });
+	file.entries.push(notice("queued by a live window", process.ppid), notice("queued by an exited window", spawnSync(process.execPath, ["-e", ""]).pid));
+	const opened = processOn(file, true);
+	opened.bind();
+	await tick();
+	try {
+		assert.deepEqual(opened.sent.map(({ message }) => message.content), ["queued by an exited window"]);
+	} finally {
+		opened.quit();
+	}
+});
+
+it("resends a recorded notice when a reload lands before the resend ran, and only once", async () => {
+	const file = session();
+	const first = processOn(file);
+	first.bind();
+	await first.deliver();
+	first.quit();
+	const second = processOn(file, true);
+	second.bind();
+	second.notifier.sessionShutdown("reload");
+	second.notifier.dispose();
+	const reloaded = processOn(file, true, second.manager);
+	reloaded.bind();
+	await tick();
+	assert.equal(second.sent.length, 0);
+	assert.deepEqual(reloaded.sent.map(({ message }) => message.content), [first.sent[0]!.message.content]);
+	reloaded.notifier.sessionShutdown("reload");
+	reloaded.notifier.dispose();
+	const again = processOn(file, true, second.manager);
+	again.bind();
+	await tick();
+	try {
+		assert.equal(again.sent.length, 0, "a later reload does not resend it");
+	} finally {
+		again.quit();
+	}
 });

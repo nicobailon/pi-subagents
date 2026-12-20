@@ -358,6 +358,43 @@ describe("result watcher", () => {
 		}
 	});
 
+	it("delivers a result once when two Pi windows reopen the session of the exited Pi that launched it", async () => {
+		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-result-watcher-two-windows-"));
+		try {
+			const delivered: string[] = [];
+			let releaseFirst!: (accepted: boolean) => void;
+			// The first window's notice is still in its batch hold when the second window reads the result.
+			const window = (owner: string, deliver: () => Promise<boolean>) => {
+				const state = createState();
+				state.currentSessionId = "session-shared";
+				state.completionOwnerId = owner;
+				return createResultWatcher({ events: { on: () => () => {}, emit() {} } }, state, resultsDir, 60_000, {
+					deliverIntercomResults: false,
+					ownership: createResultDeliveryOwnership(state),
+					notifier: { deliver() { delivered.push(owner); return deliver(); } },
+				});
+			};
+			const first = window("owner-first", () => new Promise((resolve) => { releaseFirst = resolve; }));
+			const second = window("owner-second", async () => true);
+			const exitedPid = spawnSync(process.execPath, ["-e", ""]).pid;
+			writeAsyncResultFile(path.join(resultsDir, "run-1.json"), { id: "run-1", sessionId: "session-shared", success: true, summary: "done", completionOwnerId: "owner-exited-launcher", completionOwnerProcess: { pid: exitedPid } });
+			try {
+				const firstDelivery = first.deliverPendingResults();
+				assert.deepEqual(delivered, ["owner-first"]);
+				await second.deliverPendingResults();
+				releaseFirst(true);
+				await firstDelivery;
+				assert.deepEqual(delivered, ["owner-first"]);
+				assert.equal(fs.existsSync(path.join(resultsDir, "run-1.json")), false);
+			} finally {
+				first.stopResultWatcher();
+				second.stopResultWatcher();
+			}
+		} finally {
+			fs.rmSync(resultsDir, { recursive: true, force: true });
+		}
+	});
+
 	it("includes scheduled observer ids while priming current-session results", async () => {
 		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-result-watcher-current-prime-"));
 		try {

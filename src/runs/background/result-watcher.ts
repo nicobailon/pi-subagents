@@ -28,6 +28,8 @@ import { acknowledgeMissionObserverSnapshot, missionObserverIndexPath, missionOb
 import type { CompletionNotifier, CompletionNotification } from "./notify.ts";
 import type { ResultDeliveryOwnership } from "./result-delivery-ownership.ts";
 import { reportSessionWarning } from "../../shared/session-warnings.ts";
+import { OWNING_SESSION_COMPLETION_OWNER } from "../../shared/completion-owner.ts";
+import { currentRecordedPid } from "./boot-id.ts";
 
 const WATCHER_RESTART_DELAY_MS = 3000;
 const POLL_INTERVAL_MS = 3000;
@@ -195,17 +197,16 @@ function hasDeliveredNotification(data: ResultFileData): boolean {
 	return typeof data.notificationDeliveredAt === "number" && Number.isFinite(data.notificationDeliveredAt);
 }
 
-/** Marks the payload that was delivered, unless a newer payload replaced it (then returns undefined). */
-function markDeliveredNotification(resultPath: string, data: ResultFileData, read: ResultSnapshot, now: number): { data: ResultFileData; read: ResultSnapshot } | undefined {
-	const marked = { ...data, runId: read.runId, notificationDeliveredAt: now };
+/** Replaces the payload the consumer read with `next`, unless a newer payload replaced it (then returns undefined). */
+function rewriteResultSnapshot(resultPath: string, next: ResultFileData, read: ResultSnapshot): { data: ResultFileData; read: ResultSnapshot } | undefined {
 	return withResultRunLease(path.dirname(resultPath), read.runId, () => {
 		if (resultSnapshotReplaced(resultPath, read)) return undefined;
-		const { state } = writeAsyncResultFile(resultPath, marked);
+		const { state } = writeAsyncResultFile(resultPath, next);
 		// writeAsyncResultFile writes JSON.stringify(payload, null, 2). A denied promotion leaves the
 		// older public payload in place.
-		const snapshot = JSON.stringify(marked, null, 2);
+		const snapshot = JSON.stringify(next, null, 2);
 		const stalePublic = state === "pending" ? readResultPayload(resultPath) : undefined;
-		return { data: marked, read: { ...read, snapshot, stalePublic } };
+		return { data: next, read: { ...read, snapshot, stalePublic } };
 	});
 }
 
@@ -562,6 +563,24 @@ export function createResultWatcher(
 				return;
 			}
 
+			// Every Pi window open on the session owns a result whose own owner died. The first to adopt it
+			// names itself the owner, so the others read a live owner and leave it, and they take it over
+			// only if this process dies too.
+			if (completionOwnerId === OWNING_SESSION_COMPLETION_OWNER && state.completionOwnerId) {
+				try {
+					const adopted = rewriteResultSnapshot(publicResultPath(file), { ...data, runId, completionOwnerId: state.completionOwnerId, completionOwnerProcess: currentRecordedPid() }, read);
+					identityCache.delete(file);
+					if (!adopted) {
+						rereadReplacedPayload = true;
+						return;
+					}
+					({ data, read } = adopted);
+				} catch (error) {
+					if (!(error instanceof FileLeaseBusyError)) reportResultWatcherWarning(state, `Failed to claim subagent result '${resultPath}' for delivery; will retry`, error);
+					scheduleResult(file, triggerTurn, RETRY_DELAY_MS);
+					return;
+				}
+			}
 			const intercomTarget = data.intercomTarget?.trim();
 			let intercomDelivered = false;
 			if (deliverIntercomResults && intercomTarget && triggerTurn) {
@@ -614,7 +633,7 @@ export function createResultWatcher(
 			if (markReplacedPayload()) return;
 			deps.onResultDelivered?.(runId);
 			try {
-				const marked = markDeliveredNotification(publicResultPath(file), data, read, Date.now());
+				const marked = rewriteResultSnapshot(publicResultPath(file), { ...data, runId: read.runId, notificationDeliveredAt: Date.now() }, read);
 				identityCache.delete(file);
 				if (!marked) {
 					rereadReplacedPayload = true;
