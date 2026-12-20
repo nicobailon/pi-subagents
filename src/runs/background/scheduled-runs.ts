@@ -1165,14 +1165,15 @@ export class ScheduledRunManager {
 		run.state = success ? "completed" : "failed_run";
 		run.completedAt = timestamp(now);
 		if (!success && error) run.error = error;
+		const event = success ? "schedule.run.completed" : "schedule.run.failed";
 		// A completion still records the run's own outcome when a restore already recovered its claim.
 		if (!released) {
-			store.writeRun(schedule, run, success ? "schedule.run.completed" : "schedule.run.failed");
+			store.writeRun(schedule, run, event);
 			return undefined;
 		}
 		// The schedule is already released; a history.json timeout must not leave it unarmed.
 		try {
-			store.writeRun(released.schedule, run, success ? "schedule.run.completed" : "schedule.run.failed");
+			store.writeRun(released.schedule, run, event);
 			if (released.skipped) store.writeRun(released.schedule, released.skipped, "schedule.skipped_overlap");
 		} finally {
 			if (!releaseOnly) this.arm(released.schedule, store);

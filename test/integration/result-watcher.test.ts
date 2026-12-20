@@ -1043,7 +1043,8 @@ describe("result watcher", () => {
 			await manager.handleToolCall({ action: "schedule.create", id: "retained", every: "1h", workflowScript: "return runs.run('main', { agent: 'worker' })" }, ctx);
 			await manager.handleToolCall({ action: "schedule.run", id: "retained" }, ctx);
 			const scheduleDir = path.join(scheduledRunStorePath(project, undefined, path.join(root, "stores")), "retained");
-			assert.equal(fs.existsSync(path.join(scheduleDir, "active.lock")), true);
+			const activeRunId = () => JSON.parse(fs.readFileSync(path.join(scheduleDir, "schedule.json"), "utf-8")).activeRunId;
+			assert.ok(activeRunId());
 
 			const emitted: Array<{ event: string; data: unknown }> = [];
 			const state = createState();
@@ -1070,7 +1071,7 @@ describe("result watcher", () => {
 
 			assert.equal(state.currentSessionId, "session-b");
 			assert.equal(emitted.length, 0);
-			assert.equal(fs.existsSync(path.join(scheduleDir, "active.lock")), false);
+			assert.equal(activeRunId(), undefined);
 			assert.match(fs.readFileSync(path.join(scheduleDir, "history.json"), "utf-8"), /"state": "completed"/);
 			assert.equal(fs.existsSync(resultPath), true, "the owning session keeps delivery ownership of its result file");
 		} finally {
