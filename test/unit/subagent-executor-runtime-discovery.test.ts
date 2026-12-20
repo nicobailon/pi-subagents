@@ -55,6 +55,7 @@ test("executor doctor/status remain available when the selected SDK root is brok
 			const doctor = await executor.execute("doctor", { action: "doctor" }, undefined, undefined, ctx);
 			assert.equal(doctor.isError, undefined);
 			assert.match(doctor.content[0].text, /^Subagents doctor report/);
+			assert.match(doctor.content[0].text, /- async support: unavailable: .*ENOENT/);
 			const status = await executor.execute("status", { action: "status" }, undefined, undefined, ctx);
 			assert.equal(status.isError, undefined);
 			assert.match(status.content[0].text, /Run: visible-run/);

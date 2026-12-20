@@ -1528,6 +1528,42 @@ describe("completion notice output size", () => {
 		}
 	});
 
+	it("keeps a completed workflow child's preview to 500 bytes when a named file holds its whole output", () => {
+		const root = mkdtempSync(join(tmpdir(), "notify-filed-preview-"));
+		try {
+			const artifact = join(root, "worker_output.md");
+			const structured = join(root, "output.json");
+			writeFileSync(artifact, longOutput("filed"));
+			writeFileSync(structured, "{}");
+			const content = formatSingleCompletion(buildCompletionDetails({
+				id: "workflow-filed", runId: "workflow-filed", mode: "workflow", agent: "workflow", success: false, state: "failed",
+				summary: "Workflow failed after 5 child run(s).",
+				results: [
+					{ workflowKey: "artifact", runId: "c1", success: true, output: longOutput("filed"), artifactPaths: { outputPath: artifact } },
+					{ workflowKey: "saved", runId: "c2", success: true, output: longOutput("saved"), outputReference: join(root, "saved.md") },
+					{ workflowKey: "structured", runId: "c3", success: true, outputState: "absent", structuredOutput: { body: "s".repeat(1_000) }, structuredOutputPath: structured },
+					{ workflowKey: "unfiled", runId: "c4", success: true, output: longOutput("unfiled") },
+					{ workflowKey: "failed", runId: "c5", success: false, exitCode: 1, output: longOutput("failed"), artifactPaths: { outputPath: artifact } },
+					{ workflowKey: "structured-unfiled", runId: "c6", success: true, outputState: "absent", structuredOutput: { body: "u".repeat(3_000) }, artifactPaths: { outputPath: artifact } },
+				],
+			}));
+			const childBlock = (key: string) => content.split("\n- key=").find((part) => part.startsWith(`${key} `)) ?? "";
+			const previewBytes = (key: string) => {
+				const block = childBlock(key);
+				const lines = block.split("\n").filter((line) => line.startsWith("    | ")).map((line) => line.slice(6));
+				assert.ok(lines.length > 0, `${key} has a preview`);
+				return Buffer.byteLength(lines.join("\n"), "utf8");
+			};
+			for (const key of ["artifact", "saved"]) assert.ok(previewBytes(key) <= 500, `${key} preview is ${previewBytes(key)} bytes`);
+			for (const key of ["unfiled", "failed", "structured-unfiled"]) assert.ok(previewBytes(key) > 1_500, `${key} preview is ${previewBytes(key)} bytes`);
+			assert.ok(previewBytes("structured") > 1_000, "a structured preview is never cut to 500 bytes");
+			assert.doesNotMatch(childBlock("structured"), /preview truncated/);
+			for (const key of ["artifact", "saved", "structured", "failed", "structured-unfiled"]) assert.doesNotMatch(childBlock(key), /Full output unavailable/, key);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("reports the error of a failed child that produced output", () => {
 		const single = formatSingleCompletion(buildCompletionDetails({
 			agent: "scout", success: false, exitCode: 1, summary: "scout:\nRead the task and started.",

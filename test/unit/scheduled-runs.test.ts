@@ -472,7 +472,7 @@ describe("project schedule management", () => {
 			launch: async () => ({ content: [{ type: "text", text: "unused" }], details: { mode: "management", results: [] } }),
 		});
 
-		assert.throws(() => manager.bindSession(context(h.ctx.cwd, "session-b")), /removed legacy agent target.*schedule\.create and workflow: true or a workflow script path/i);
+		assert.throws(() => manager.bindSession(context(h.ctx.cwd, "session-b")), /removed legacy agent target; recreate it with subagent_schedule\(\{ op: "create" \}\) and a workflow script/);
 	});
 
 	it("supports workflowScript targets and rejects unsafe or deferred shapes", async () => {

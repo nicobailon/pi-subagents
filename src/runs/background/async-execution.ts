@@ -443,9 +443,71 @@ export function formatAsyncStartedMessage(headline: string, interactive: boolean
 	return [headline, "", ...guidance].join("\n");
 }
 
-/** Check whether detached async execution has a supported runtime. */
+/** Whether detached async execution has a supported runner runtime; host package and peer readiness are checked by resolveAsyncRunnerPreflight. */
 export function isAsyncAvailable(): boolean {
-	return resolveStandalonePiExecutable({ hostSdk }) !== undefined || supportsNativeRunner(resolveNodeExecutable()) || jitiCliPath !== undefined;
+	const runner = asyncRunnerSourcePath();
+	return fs.existsSync(runner) && (
+		resolveStandalonePiExecutable({ hostSdk }) !== undefined
+		|| path.extname(runner) === ".js"
+		|| supportsNativeRunner(resolveNodeExecutable())
+		|| jitiCliPath !== undefined
+	);
+}
+
+interface AsyncRunnerPreflight {
+	binaryHost: string | undefined;
+	command: string;
+	nativeRunnerSupported: boolean;
+	runner: string;
+	runnerIsJavaScript: boolean;
+	bootstrap: string;
+	hostPeerAliases: ReturnType<typeof resolveHostPeerAliases>;
+}
+
+/** Resolve the host/runtime prerequisites a detached runner launch needs; read-only so doctor can call it. */
+export function resolveAsyncRunnerPreflight(): AsyncRunnerPreflight | { error: string } {
+	// A standalone host exposes its SDK only through Pi's extension loader.
+	const binaryHost = resolveStandalonePiExecutable({ hostSdk });
+	if (!binaryHost && "error" in piPackageSelection) {
+		return { error: piPackageSelection.error instanceof Error ? piPackageSelection.error.message : String(piPackageSelection.error) };
+	}
+	const command = binaryHost ?? resolveNodeExecutable();
+	const nativeRunnerSupported = !binaryHost && supportsNativeRunner(command);
+	const runner = asyncRunnerSourcePath();
+	const runnerIsJavaScript = path.extname(runner) === ".js";
+	const bootstrap = resolveRuntimeModulePath(path.dirname(runner), "binary-bootstrap");
+	if (binaryHost && !fs.existsSync(bootstrap)) return { error: `Background runner bootstrap not found: ${bootstrap}` };
+	if (!fs.existsSync(runner)) return { error: `Background runner source not found: ${runner}` };
+	if (!binaryHost && !runnerIsJavaScript && !nativeRunnerSupported && !jitiCliPath) {
+		return { error: sourceUnderNodeModules()
+			? "Background runner source is installed under node_modules, so upstream jiti is required for TypeScript execution."
+			: "Background runner requires enabled native TypeScript with synchronous module hooks, or installed upstream jiti for TypeScript execution." };
+	}
+	if (!binaryHost && !piPackageRoot) {
+		// Loaded after an upgrade deleted the install Pi started from: no root resolves, and only a restart finds the new one.
+		const started = process.argv[1];
+		if (started && !fs.existsSync(started)) {
+			return { error: `Background children require the host npm package (${PI_CODING_AGENT_PACKAGE}), but ${started}, which Pi started from, no longer exists (was Pi upgraded or removed while it was running?); restart Pi.` };
+		}
+		return { error: `Background children require a supported standalone Pi host or the installed npm package (${PI_CODING_AGENT_PACKAGE}); neither is available.` };
+	}
+	// The root is resolved once at load, so an upgrade that removes it mid-session must not read as missing peers.
+	if (!binaryHost && piPackageRoot && !fs.existsSync(piPackageRoot)) {
+		const fix = process.env[PI_CODING_AGENT_PACKAGE_ROOT_ENV]?.trim() === piPackageRoot
+			? `${PI_CODING_AGENT_PACKAGE_ROOT_ENV} names it; point it at the current Pi install or unset it, then restart Pi`
+			: "restart Pi";
+		return { error: `Background children require the host npm package (${PI_CODING_AGENT_PACKAGE}), but its directory ${piPackageRoot} no longer exists; ${fix}.` };
+	}
+	let hostPeerAliases: ReturnType<typeof resolveHostPeerAliases>;
+	try {
+		hostPeerAliases = !binaryHost && piPackageRoot ? resolveHostPeerAliases(piPackageRoot) : { aliases: {}, missing: [] };
+	} catch (error) {
+		return { error: error instanceof Error ? error.message : String(error) };
+	}
+	if (hostPeerAliases.missing.length > 0) {
+		return { error: `Background children require the host npm package (${PI_CODING_AGENT_PACKAGE}) with its dependencies; ${piPackageRoot} does not provide ${hostPeerAliases.missing.join(", ")}.` };
+	}
+	return { binaryHost, command, nativeRunnerSupported, runner, runnerIsJavaScript, bootstrap, hostPeerAliases };
 }
 
 export function resolveAsyncRunnerLogPaths(cfg: object): { stdoutPath: string; stderrPath: string } | undefined {
@@ -469,6 +531,7 @@ function closeFd(fd: number | undefined): void {
 }
 
 const RUNNER_STARTUP_TIMEOUT_MS = 10_000;
+const RUNNER_SPAWN_FAILURE_TIMEOUT_MS = 1_000;
 type RunnerStartupState = "ready" | "acknowledged" | "confirmed" | "identified";
 
 type RunnerStartupWaitResult =
@@ -720,39 +783,9 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 		: (isDynamicRunnerGroup(step) ? step.parallel.parentSessionId : step.parentSessionId) !== launchParentSessionId);
 	if (inconsistentParent) return { error: "Background runner steps have inconsistent parent session identities." };
 
-	// A standalone host exposes its SDK only through Pi's extension loader.
-	const binaryHost = resolveStandalonePiExecutable({ hostSdk });
-	if (!binaryHost && "error" in piPackageSelection) throw piPackageSelection.error;
-	const command = binaryHost ?? resolveNodeExecutable();
-	const nativeRunnerSupported = !binaryHost && supportsNativeRunner(command);
-	const runner = asyncRunnerSourcePath();
-	const runnerIsJavaScript = path.extname(runner) === ".js";
-	const bootstrap = resolveRuntimeModulePath(path.dirname(runner), "binary-bootstrap");
-	if (binaryHost && !fs.existsSync(bootstrap)) return { error: `Background runner bootstrap not found: ${bootstrap}` };
-	if (!binaryHost && !runnerIsJavaScript && !nativeRunnerSupported && !jitiCliPath) {
-		return { error: sourceUnderNodeModules()
-			? "Background runner source is installed under node_modules, so upstream jiti is required for TypeScript execution."
-			: "Background runner requires enabled native TypeScript with synchronous module hooks, or installed upstream jiti for TypeScript execution." };
-	}
-	if (!binaryHost && !piPackageRoot) {
-		// Loaded after an upgrade deleted the install Pi started from: no root resolves, and only a restart finds the new one.
-		const started = process.argv[1];
-		if (started && !fs.existsSync(started)) {
-			return { error: `Background children require the host npm package (${PI_CODING_AGENT_PACKAGE}), but ${started}, which Pi started from, no longer exists (was Pi upgraded or removed while it was running?); restart Pi.` };
-		}
-		return { error: `Background children require a supported standalone Pi host or the installed npm package (${PI_CODING_AGENT_PACKAGE}); neither is available.` };
-	}
-	// The root is resolved once at load, so an upgrade that removes it mid-session must not read as missing peers.
-	if (!binaryHost && piPackageRoot && !fs.existsSync(piPackageRoot)) {
-		const fix = process.env[PI_CODING_AGENT_PACKAGE_ROOT_ENV]?.trim() === piPackageRoot
-			? `${PI_CODING_AGENT_PACKAGE_ROOT_ENV} names it; point it at the current Pi install or unset it, then restart Pi`
-			: "restart Pi";
-		return { error: `Background children require the host npm package (${PI_CODING_AGENT_PACKAGE}), but its directory ${piPackageRoot} no longer exists; ${fix}.` };
-	}
-	const hostPeerAliases = !binaryHost && piPackageRoot ? resolveHostPeerAliases(piPackageRoot) : { aliases: {}, missing: [] };
-	if (hostPeerAliases.missing.length > 0) {
-		return { error: `Background children require the host npm package (${PI_CODING_AGENT_PACKAGE}) with its dependencies; ${piPackageRoot} does not provide ${hostPeerAliases.missing.join(", ")}.` };
-	}
+	const preflight = resolveAsyncRunnerPreflight();
+	if ("error" in preflight) return { error: preflight.error };
+	const { binaryHost, command, nativeRunnerSupported, runner, runnerIsJavaScript, bootstrap, hostPeerAliases } = preflight;
 
 	fs.mkdirSync(TEMP_ROOT_DIR, { recursive: true });
 	const cfgPath = getAsyncConfigPath(suffix);
@@ -844,6 +877,14 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 			env: runnerEnv,
 		});
 		let observedProcessExit: { exitCode: number | null; signal: NodeJS.Signals | null } | undefined;
+		let spawnFailure: NodeJS.ErrnoException | undefined;
+		const spawnFailureObserved = new Promise<NodeJS.ErrnoException>((resolve) => {
+			proc.on("error", (error) => {
+				spawnFailure = error as NodeJS.ErrnoException;
+				console.error(`[pi-subagents] async spawn failed: ${error.message}`);
+				resolve(spawnFailure);
+			});
+		});
 		proc.once("exit", (exitCode, signal) => { observedProcessExit = { exitCode, signal }; });
 		const processClosed = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>((resolve) => {
 			proc.once("close", (exitCode, signal) => {
@@ -853,9 +894,6 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 		});
 		closeFd(stdoutFd);
 		closeFd(stderrFd);
-		proc.on("error", (error) => {
-			console.error(`[pi-subagents] async spawn failed: ${error.message}`);
-		});
 		proc.once("close", (exitCode, signal) => {
 			const finalize = () => {
 				const launch = launchConfig as { asyncDir?: unknown; id?: unknown; nestedRoute?: NestedRouteInfo; nestedSelf?: { parentRunId: string; parentStepIndex?: number; depth: number; path?: Array<{ runId: string; stepIndex?: number; agent?: string }> } };
@@ -918,11 +956,32 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 			}
 			onProcessTerminal?.(persisted);
 			};
-			if (startupPath) setImmediate(finalize);
+			if (startupPath || typeof proc.pid !== "number") setImmediate(finalize);
 			else finalize();
 		});
 		if (typeof proc.pid !== "number") {
-			return { error: `async runner did not produce a pid for cwd: ${cwd}` };
+			let failureTimer: NodeJS.Timeout | undefined;
+			const failureTimeout = new Promise<undefined>((resolve) => {
+				failureTimer = setTimeout(() => resolve(undefined), RUNNER_SPAWN_FAILURE_TIMEOUT_MS);
+			});
+			return Promise.race([
+				spawnFailureObserved.then((error) => ({ error })),
+				processClosed.then((exit) => ({ exit })),
+				failureTimeout,
+			]).then((outcome) => {
+				if (failureTimer) clearTimeout(failureTimer);
+				const error = outcome && "error" in outcome ? outcome.error : spawnFailure;
+				if (error) {
+					const detail = error.code && !error.message.includes(error.code)
+						? `${error.code}: ${error.message}`
+						: error.message || error.code || "unknown spawn error";
+					return { error: `async runner failed to spawn for cwd: ${cwd}: ${detail}` };
+				}
+				if (outcome && "exit" in outcome) {
+					return { error: `async runner exited before producing a pid for cwd: ${cwd} (exit code ${outcome.exit.exitCode ?? "unknown"}, signal ${outcome.exit.signal ?? "none"})` };
+				}
+				return { error: `async runner did not produce a pid for cwd: ${cwd}` };
+			});
 		}
 		try {
 			writePrivateAtomicJson(initialStatusPath, {
