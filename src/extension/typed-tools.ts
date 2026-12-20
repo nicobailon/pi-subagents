@@ -118,6 +118,10 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 	pi.on("tool_call", (event) => {
 		if (names.has(event.toolName) && event.parentToolCallId) nestedCallIds.add(event.toolCallId);
 	});
+	// A refused call depends only on its arguments, so sending it again gets the same refusal; a model
+	// that keeps resending it loops until someone aborts (#3542). The second one in a row ends the turn.
+	let lastRefusal: string | undefined;
+	pi.on("agent_start", () => { lastRefusal = undefined; });
 	for (const front of fronts) {
 		const { prepare } = front;
 		const tool: ToolDefinition<TSchema, Details> = {
@@ -149,8 +153,17 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 					request = deps.flatten(defined({ ...call, id: ids ? ids[0] : id }));
 					if (workflowScript !== undefined) request = { ...request, workflowScript: workflowScript as string };
 				} catch (error) {
-					return finalizeToolResult(errorResult(error instanceof Error ? error.message : String(error)));
+					const text = error instanceof Error ? error.message : String(error);
+					// Pi drops terminate on a codemode script's calls; the script sees the error and decides.
+					if (nested) return finalizeToolResult(errorResult(text));
+					const refusal = JSON.stringify([front.name, params, text]);
+					if (refusal !== lastRefusal) {
+						lastRefusal = refusal;
+						return finalizeToolResult(errorResult(text));
+					}
+					return { ...errorResult(`${text}\nThis turn stopped: ${front.name} was refused the same call twice in a row, so nothing ran: ${JSON.stringify(params)}. Fix the call as the error says before calling again.`), terminate: true };
 				}
+				if (!nested) lastRefusal = undefined;
 				const runOne = async (one: SubagentParamsLike, runCtx: ExtensionContext = ctx): Promise<AgentToolResult<Details>> => {
 					try {
 						if (!nested) return await deps.run(toolCallId, one, false, signal, onUpdate, runCtx);

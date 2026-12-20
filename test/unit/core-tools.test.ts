@@ -331,6 +331,29 @@ describe("the parent session's subagent tools", () => {
 		assert.equal(mockPi.callCount(), 0, "nothing launched");
 	});
 
+	it("tell a call that names no child how to name one, and end the turn when the same refused call comes again", { timeout: 60_000 }, async () => {
+		mockPi.reset();
+		mockPi.onCall({ output: "done" });
+		const empty: Call = ["subagent", { options: {} }];
+		const steps: Step[] = [empty, empty];
+		let requests = 0;
+		const session = await startParent(steps, { onRequest: () => { requests++; } });
+		await session.prompt("go");
+		const [first, repeated] = results(session);
+		assert.equal(first!.text, 'subagent: this call names no child, so nothing ran. Pass agent and task for one, subagent({agent, task}), or tasks:[{agent, task}] for several in parallel; run a workflow script, or this reply\'s ```js workflow block, with subagent_workflow.');
+		assert.equal(repeated!.text, `${first!.text}\nThis turn stopped: subagent was refused the same call twice in a row, so nothing ran: {"options":{}}. Fix the call as the error says before calling again.`);
+		assert.ok(first!.isError && repeated!.isError);
+		assert.equal(requests, 2, "no model request after the repeat");
+
+		steps.push(empty, ["subagent", { agent: "probe", task: "Inspect", async: false }], empty, "done");
+		await session.prompt("go");
+		const later = results(session).slice(2);
+		assert.equal(requests, 6, "a new prompt and a valid call each start the count again");
+		assert.deepEqual(later.map((reply) => reply.isError), [true, false, true]);
+		assert.ok(later.every((reply) => !reply.text.includes("This turn stopped")), JSON.stringify(later));
+		assert.equal(mockPi.callCount(), 1);
+	});
+
 	for (const scripts of [true, false]) it(`corrects malformed batch calls before hooks or launches with workflow scripts ${scripts ? "on" : "off"}`, { timeout: 60_000 }, async () => {
 		mockPi.reset();
 		const configPath = path.join(agentDir, "extensions", "subagent", "config.json");
