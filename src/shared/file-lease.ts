@@ -39,6 +39,9 @@ export function tryLease(lockPath: string): (() => void) | undefined {
 		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 		const previous = readOwner(lockPath);
 		if (!previous || !deadOwner(previous)) return undefined;
+		// The owner may have released and exited after the read, and another call taken the path.
+		// A dead owner cannot release, so a lease that still names it now stays put until it is retired.
+		if (readOwner(lockPath)?.token !== previous.token) return undefined;
 		// Retain the nonempty old directory as a fence: a delayed reclaimer of
 		// this token cannot rename a replacement lease over that destination.
 		const retired = `${lockPath}.retired-${previous.token}`;

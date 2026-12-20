@@ -25,3 +25,21 @@ it("withFileLease with no wait makes one attempt and reports a busy lease as Fil
 	release();
 	assert.equal(withFileLease(file, () => "updated", 0), "updated");
 });
+
+it("a reclaimer whose read owner released and exited before its pid check leaves the next owner's lease alone", () => {
+	const lockPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pi-file-lease-")), "settings.json.write-lock");
+	const releaseA = tryLease(lockPath)!;
+	const kill = process.kill;
+	let releaseC: (() => void) | undefined;
+	process.kill = ((pid: number, signal?: string | number) => {
+		if (signal !== 0 || releaseC) return kill.call(process, pid, signal);
+		releaseA(); // A releases and exits while R is between reading owner.json and checking A's pid
+		releaseC = tryLease(lockPath);
+		throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+	}) as typeof process.kill;
+	try { assert.equal(tryLease(lockPath), undefined); } finally { process.kill = kill; }
+	assert.ok(releaseC);
+	assert.ok(fs.existsSync(path.join(lockPath, "owner.json")));
+	releaseC();
+	assert.equal(fs.existsSync(lockPath), false);
+});
