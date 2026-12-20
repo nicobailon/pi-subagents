@@ -12,21 +12,20 @@ const waitFile = (file) => {
   }
 };
 const origRead = fs.readFileSync;
-const origMkdir = fs.mkdirSync;
+const origExists = fs.existsSync;
 let attempted = false;
-fs.mkdirSync = function(file, ...args) {
+// The lease's first step is checking whether its lock directory exists.
+fs.existsSync = function(file, ...args) {
   if (role === "contender" && !attempted && typeof file === "string" && file.endsWith("history.json.write-lock")) {
     attempted = true;
-    try { return origMkdir.call(fs, file, ...args); }
-    catch (error) {
-      if (error.code !== "EEXIST") throw error;
+    if (origExists.call(fs, file, ...args)) {
       // The owner holds the lease. Its hold time here includes the test's IPC round trip, which can
       // outlast the lease's 200 ms wait on a slow runner, so wait for the test to say the owner exited.
       process.send?.({type:"lock-attempt", role});
       waitFile(path.join(barrierDir, `${role}.lock`));
     }
   }
-  return origMkdir.call(fs, file, ...args);
+  return origExists.call(fs, file, ...args);
 };
 let blocked = false;
 fs.readFileSync = function(file, ...args) {

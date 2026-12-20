@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
-import { waitForFileSystemRetry } from "./file-system-retry.ts";
+import { DEFAULT_FILE_SYSTEM_RETRY_DELAYS_MS, runFileSystemOperationWithRetry, waitForFileSystemRetry } from "./file-system-retry.ts";
 
 type Owner = { token: string; pid: number; hostname: string; processStart?: string };
 
@@ -31,33 +31,61 @@ function deadOwner(owner: Owner): boolean {
 	return owner.processStart !== undefined && current !== undefined && owner.processStart !== current;
 }
 
-/** Unknown owners and live processes are never evicted merely because a lock is old. */
-export function tryLease(lockPath: string): (() => void) | undefined {
-	const owner: Owner = { token: randomUUID(), pid: process.pid, hostname: os.hostname(), processStart: startIdentity(process.pid) };
-	try { fs.mkdirSync(lockPath, { mode: 0o700 }); }
-	catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-		const previous = readOwner(lockPath);
-		if (!previous || !deadOwner(previous)) return undefined;
-		// The owner may have released and exited after the read, and another call taken the path.
-		// A dead owner cannot release, so a lease that still names it now stays put until it is retired.
-		if (readOwner(lockPath)?.token !== previous.token) return undefined;
-		// Retain the nonempty old directory as a fence: a delayed reclaimer of
-		// this token cannot rename a replacement lease over that destination.
-		const retired = `${lockPath}.retired-${previous.token}`;
-		try { fs.renameSync(lockPath, retired); }
-		catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT" || readOwner(retired)?.token === previous.token) return undefined;
+// A lease reaches lockPath only as a renamed candidate that already holds its owner.json, so a
+// process killed while taking it leaves garbage beside the lock, never an ownerless lock at it.
+function placeLease(lockPath: string, owner: Owner): boolean {
+	const candidate = `${lockPath}.candidate-${owner.token}`;
+	fs.mkdirSync(candidate, { mode: 0o700 });
+	try {
+		fs.writeFileSync(path.join(candidate, "owner.json"), JSON.stringify(owner), { flag: "wx", mode: 0o600 });
+		try {
+			fs.renameSync(candidate, lockPath);
+			return true;
+		} catch (error) {
+			// Another call's lease reached the path first, and may already be released again: a rename onto a
+			// nonempty directory fails with ENOTEMPTY or EEXIST, or on Windows with EPERM, EACCES or EBUSY.
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === "ENOTEMPTY" || code === "EEXIST" || code === "EPERM" || code === "EACCES" || code === "EBUSY" || fs.existsSync(lockPath)) return false;
 			throw error;
 		}
-		if (readOwner(retired)?.token !== previous.token) throw new Error(`Retired lock owner changed during recovery: ${lockPath}`);
-		return tryLease(lockPath);
+	} finally {
+		fs.rmSync(candidate, { recursive: true, force: true });
 	}
-	try { fs.writeFileSync(path.join(lockPath, "owner.json"), JSON.stringify(owner), { flag: "wx", mode: 0o600 }); }
-	catch (error) { fs.rmSync(lockPath, { recursive: true, force: true }); throw error; }
-	return () => {
-		if (readOwner(lockPath)?.token === owner.token) fs.rmSync(lockPath, { recursive: true });
-	};
+}
+
+/**
+ * Unknown owners and live processes are never evicted merely because a lock is old. This code never
+ * leaves an ownerless lock: taking and releasing a lease each finish with one rename.
+ */
+export function tryLease(lockPath: string): (() => void) | undefined {
+	const owner: Owner = { token: randomUUID(), pid: process.pid, hostname: os.hostname(), processStart: startIdentity(process.pid) };
+	// Check first: on POSIX a rename silently replaces an empty directory, the ownerless lock an
+	// older version can leave when it is killed, and an unknown owner is never evicted.
+	if (!fs.existsSync(lockPath) && placeLease(lockPath, owner)) {
+		return () => {
+			if (readOwner(lockPath)?.token !== owner.token) return;
+			// Move the lease aside before deleting it, so a crash inside the delete leaves no ownerless lock.
+			// Windows refuses to rename a directory while another process reads its owner.json; that clears in moments.
+			const released = `${lockPath}.released-${owner.token}`;
+			runFileSystemOperationWithRetry(() => fs.renameSync(lockPath, released), { retryDelaysMs: process.platform === "win32" ? DEFAULT_FILE_SYSTEM_RETRY_DELAYS_MS : [] });
+			fs.rmSync(released, { recursive: true });
+		};
+	}
+	const previous = readOwner(lockPath);
+	if (!previous || !deadOwner(previous)) return undefined;
+	// The owner may have released and exited after the read, and another call taken the path.
+	// A dead owner cannot release, so a lease that still names it now stays put until it is retired.
+	if (readOwner(lockPath)?.token !== previous.token) return undefined;
+	// Retain the nonempty old directory as a fence: a delayed reclaimer of
+	// this token cannot rename a replacement lease over that destination.
+	const retired = `${lockPath}.retired-${previous.token}`;
+	try { fs.renameSync(lockPath, retired); }
+	catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT" || readOwner(retired)?.token === previous.token) return undefined;
+		throw error;
+	}
+	if (readOwner(retired)?.token !== previous.token) throw new Error(`Retired lock owner changed during recovery: ${lockPath}`);
+	return tryLease(lockPath);
 }
 
 /** Another live owner held the lease for the whole wait. */
