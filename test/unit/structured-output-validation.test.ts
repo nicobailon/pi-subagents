@@ -4,7 +4,7 @@ import type { JsonSchemaObject } from "../../src/shared/types.ts";
 import { prepareStructuredOutputArguments, validateStructuredOutputValue } from "../../src/runs/shared/structured-output.ts";
 
 async function invalidMessage(schema: JsonSchemaObject, value: unknown): Promise<string> {
-	const result = await validateStructuredOutputValue(schema, value);
+	const result = validateStructuredOutputValue(schema, value);
 	assert.equal(result.status, "invalid");
 	return result.status === "invalid" ? result.message : "";
 }

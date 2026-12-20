@@ -6,7 +6,7 @@ import type { WaitSubscriptionManager } from "./wait-subscriptions.ts";
 import { finalizeToolResult } from "../../extension/tool-result.ts";
 import type { ChildUsageRecorder } from "../../shared/utils.ts";
 
-export type WaitExecute = (id: string, params: SubagentWaitParams, signal: AbortSignal | undefined, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext | undefined) => Promise<AgentToolResult<Details>>;
+export type WaitExecute = (params: SubagentWaitParams, signal: AbortSignal | undefined, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext | undefined) => Promise<AgentToolResult<Details>>;
 
 export function createWaitExecute(
 	pi: ExtensionAPI,
@@ -22,7 +22,7 @@ export function createWaitExecute(
 		if (event.source === "extension" || !event.streamingBehavior) return;
 		for (const controller of userInputWaits) controller.abort();
 	});
-	return async (_id, params, signal, onUpdate, ctx) => {
+	return async (params, signal, onUpdate, ctx) => {
 		const userInput = new AbortController();
 		userInputWaits.add(userInput);
 		try {

@@ -758,7 +758,7 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 		const wait = createWaitExecute(pi, waitState, undefined, { nestedRootRunId });
 		registerFronts(pi, [WAIT_FRONT], {
 			flatten: (params) => params as SubagentParamsLike,
-			run: (id, request, _nested, signal, onUpdate, ctx) => wait(id, { id: request.id, all: request.all, nonBlocking: request.nonBlocking, timeoutMs: request.timeoutMs, stopOnAttention: request.stopOnAttention }, signal, onUpdate, ctx),
+			run: (_id, request, _nested, signal, onUpdate, ctx) => wait({ id: request.id, all: request.all, nonBlocking: request.nonBlocking, timeoutMs: request.timeoutMs, stopOnAttention: request.stopOnAttention }, signal, onUpdate, ctx),
 		});
 	}
 	const supervisorMetadata = childSupervisorMetadata(config);

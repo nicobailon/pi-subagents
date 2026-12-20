@@ -52,7 +52,7 @@ export function authorityConfirmTitle(action: string, targets?: readonly string[
 export function managementActionAuthority(action: string, mode: unknown, policy: AuthorityPolicyConfig | undefined): { authority: AuthorityAction; decision: AuthorityDecision } | undefined {
 	if (!Object.hasOwn(MANAGEMENT_ACTION_AUTHORITY, action) || (action === "worktree.cleanup" && mode !== "apply")) return undefined;
 	const authority = MANAGEMENT_ACTION_AUTHORITY[action]!;
-	return { authority, decision: resolveAuthorityDecision({ action: authority, ...(policy ? { policy } : {}) }) };
+	return { authority, decision: resolveAuthorityDecision({ action: authority, policy }) };
 }
 
 export function validateAuthorityPolicy(value: unknown, label = "config.authorityPolicy"): AuthorityPolicyConfig | undefined {

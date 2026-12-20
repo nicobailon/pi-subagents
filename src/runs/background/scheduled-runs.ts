@@ -370,10 +370,6 @@ class ScheduleStore {
 		this.projectCwd = projectCwd;
 	}
 
-	directory(id: string, create = false): string {
-		return scheduleDir(this.root, id, create, this.projectCwd);
-	}
-
 	ids(): string[] {
 		assertScheduleRoot(this.root, this.projectCwd, false);
 		if (!fs.existsSync(this.root)) return [];
@@ -880,10 +876,7 @@ export class ScheduledRunManager {
 					store.write(current);
 					return current;
 				});
-				if (!latest) {
-					this.clearTimer(store, schedule.id);
-					return;
-				}
+				if (!latest) return this.clearTimer(store, schedule.id);
 				schedule = latest;
 			}
 		}
@@ -912,10 +905,7 @@ export class ScheduledRunManager {
 					}
 					throw error;
 				}
-				if (!latest) {
-					this.clearTimer(store, schedule.id);
-					return;
-				}
+				if (!latest) return this.clearTimer(store, schedule.id);
 				schedule = latest;
 			}
 			if (schedule.activeRunId && abandoned(run)) {
@@ -933,10 +923,7 @@ export class ScheduledRunManager {
 					store.write(current);
 					return { current, failed };
 				});
-				if (!cleared.current) {
-					this.clearTimer(store, schedule.id);
-					return;
-				}
+				if (!cleared.current) return this.clearTimer(store, schedule.id);
 				schedule = cleared.current;
 				if (cleared.failed) {
 					try {
@@ -955,10 +942,7 @@ export class ScheduledRunManager {
 		if (!schedule.activeRunId && next < this.now() && schedule.catchUp === "none") {
 			try {
 				const { latest } = this.recordMissed(store, schedule, next, "timer");
-				if (!latest) {
-					this.clearTimer(store, schedule.id);
-					return;
-				}
+				if (!latest) return this.clearTimer(store, schedule.id);
 				schedule = latest;
 			} catch (error) {
 				if (notBefore !== undefined) this.arm(schedule, store, notBefore);
@@ -994,7 +978,7 @@ export class ScheduledRunManager {
 			const schedule = store.find(id);
 			if (schedule) this.arm(schedule, store, this.now() + LEASE_BUSY_RETRY_MS);
 		} catch (error) {
-			console.warn(`[pi-subagents] Scheduled run '${id}' could not be re-armed after a busy schedule lease: ${error instanceof Error ? error.message : String(error)}`);
+			console.warn(`[pi-subagents] Scheduled run '${id}' could not be re-armed after a busy schedule lease: ${errorText(error)}`);
 		}
 	}
 
@@ -1030,8 +1014,6 @@ export class ScheduledRunManager {
 	private async launch(store: ScheduleStore, schedule: ScheduleRecord, planned: number, dueReason: ScheduleRunRecord["dueReason"], advance: boolean, quiet?: boolean): Promise<ScheduleRunRecord> {
 		const now = this.now();
 		const seenTrigger = schedule.trigger;
-		const nextRunAtBeforeClaim = schedule.trigger.nextRunAt;
-		const nextLocalDateBeforeClaim = schedule.trigger.kind === "calendar" ? schedule.trigger.nextLocalDate : undefined;
 		const run: ScheduleRunRecord = { schemaVersion: 1, id: this.randomId(), scheduleId: schedule.id, plannedAt: timestamp(planned), dueReason, state: "running", startedAt: timestamp(now) };
 		if (schedule.activeRunId) {
 			let active: ScheduleRunRecord | undefined;
@@ -1121,15 +1103,15 @@ export class ScheduledRunManager {
 				// A restore may have recovered this claim as stale, and another run may hold the schedule now.
 				if (current?.activeRunId !== run.id) return current;
 				current.activeRunId = undefined;
-				if (!advance && nextRunAtBeforeClaim) {
+				if (!advance && seenTrigger.nextRunAt) {
 					if (current.trigger.kind === "calendar") {
 						// An overlapping timer may have advanced both cursor fields while
 						// this manual attachment was pending. Failure satisfies neither.
-						if (nextLocalDateBeforeClaim !== undefined) {
-							current.trigger.nextLocalDate = nextLocalDateBeforeClaim;
-							current.trigger.nextRunAt = nextRunAtBeforeClaim;
+						if (seenTrigger.kind === "calendar") {
+							current.trigger.nextLocalDate = seenTrigger.nextLocalDate;
+							current.trigger.nextRunAt = seenTrigger.nextRunAt;
 						}
-					} else current.trigger.nextRunAt = nextRunAtBeforeClaim;
+					} else current.trigger.nextRunAt = seenTrigger.nextRunAt;
 				}
 				current.updatedAt = timestamp(this.now());
 				store.write(current);

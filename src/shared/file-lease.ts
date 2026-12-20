@@ -53,10 +53,7 @@ function placeLease(lockPath: string, owner: Owner): boolean {
 	}
 }
 
-/**
- * Unknown owners and live processes are never evicted merely because a lock is old. This code never
- * leaves an ownerless lock: taking and releasing a lease each finish with one rename.
- */
+/** Unknown owners and live processes are never evicted merely because a lock is old. */
 export function tryLease(lockPath: string): (() => void) | undefined {
 	const owner: Owner = { token: randomUUID(), pid: process.pid, hostname: os.hostname(), processStart: startIdentity(process.pid) };
 	// Check first: on POSIX a rename silently replaces an empty directory, the ownerless lock an

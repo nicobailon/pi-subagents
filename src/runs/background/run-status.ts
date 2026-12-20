@@ -368,16 +368,12 @@ function formatMissedStatusTarget(requestedId: string | undefined, deps: RunStat
 	const missed = `No run matches '${requestedId}' as an id or prefix.`;
 	const sessionId = deps.state?.currentSessionId;
 	if (deps.nested || !sessionId) return `${missed} Use the run id from the launch reply.`;
-	try {
-		const runs = listAsyncRuns(deps.asyncDirRoot ?? DIRS.async, {
-			states: ["queued", "running"], sessionId, resultsDir: deps.resultsDir ?? DIRS.results,
-			kill: deps.kill, now: deps.now, includeNested: false,
-		});
-		return runs.length === 0 ? `${missed} No active top-level async runs were found in this session.`
-			: `${missed} Active top-level async runs in this session: ${runs.map((run) => run.id).join(", ")}.`;
-	} catch {
-		return missed;
-	}
+	const runs = listAsyncRuns(deps.asyncDirRoot ?? DIRS.async, {
+		states: ["queued", "running"], sessionId, resultsDir: deps.resultsDir ?? DIRS.results,
+		kill: deps.kill, now: deps.now, includeNested: false,
+	});
+	return runs.length === 0 ? `${missed} No active top-level async runs were found in this session.`
+		: `${missed} Active top-level async runs in this session: ${runs.map((run) => run.id).join(", ")}.`;
 }
 
 export function inspectSubagentStatus(params: RunStatusParams, deps: RunStatusDeps = {}): AgentToolResult<Details> {

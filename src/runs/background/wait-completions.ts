@@ -69,15 +69,15 @@ function readWaitResultPayload(candidatePath: string, run: AsyncRunSummary): Rec
  * The watcher deletes the hand-off result file once it has archived it, so a wait that
  * reads the file first publishes the lasting archive instead, written from the payload it
  * just read as the watcher does: a run can publish a later payload (a paused run that is
- * then stopped), so an archive already at that path may describe an earlier one. Undefined
- * only when the archive cannot be written; the watcher then keeps the hand-off file until it can.
+ * then stopped), so an archive already at that path may describe an earlier one. The completion
+ * names no archive only when it cannot be written; the watcher then keeps the hand-off file until it can.
  */
-function archiveWaitResultPayload(resultsDir: string, runId: string, payload: Record<string, unknown>): string | undefined {
+function withWaitArchive(completion: WaitCompletion, resultsDir: string, runId: string, payload: Record<string, unknown>): WaitCompletion {
 	try {
-		return writeCompletionArchive(resultsDir, runId, payload, Date.now());
+		return { ...completion, archivePath: writeCompletionArchive(resultsDir, runId, payload, Date.now()) };
 	} catch (error) {
 		console.error(`Failed to archive wait result for '${runId}':`, error);
-		return undefined;
+		return completion;
 	}
 }
 
@@ -219,8 +219,7 @@ export function collectWaitCompletions(terminal: AsyncRunSummary[], state: Subag
 					add(replay?.completion ?? recorded.completion);
 					continue;
 				}
-				const archivePath = archiveWaitResultPayload(resultsDir, run.id, payload);
-				add(archivePath ? { ...recorded.completion, archivePath } : recorded.completion, candidatePath);
+				add(withWaitArchive(recorded.completion, resultsDir, run.id, payload), candidatePath);
 				continue;
 			} catch (error) {
 				if (errorCode(error) !== "ENOENT") throw error;
@@ -245,9 +244,7 @@ export function collectWaitCompletions(terminal: AsyncRunSummary[], state: Subag
 				if (replay) add(replay.completion);
 				continue;
 			}
-			const completion = toWaitCompletion(payload, run.id);
-			const archivePath = archiveWaitResultPayload(resultsDir, run.id, payload);
-			add(archivePath ? { ...completion, archivePath } : completion, candidatePath);
+			add(withWaitArchive(toWaitCompletion(payload, run.id), resultsDir, run.id, payload), candidatePath);
 		} catch (error) {
 			if (errorCode(error) !== "ENOENT") {
 				throw new Error(`Failed to read subagent result '${candidatePath}': ${errorMessage(error)}`, {

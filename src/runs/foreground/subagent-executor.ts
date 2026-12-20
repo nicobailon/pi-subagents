@@ -27,6 +27,7 @@ import { readSubagentGuide } from "../../extension/subagent-guide.ts";
 import { approveWorkflowChildLaunch, type SubagentLaunchArgs } from "../../extension/subagent-launch-tool.ts";
 import { isWorkflowScriptPath, isWorkflowScriptText, normalizePublicSubagentExecution, validateWorkflowCapacityOverrides } from "../../extension/public-execution.ts";
 import { readReplyWorkflowScript } from "../../extension/reply-workflow-script.ts";
+import { errorResult as managementError } from "../../extension/typed-tools.ts";
 import { disabledFeatureNotice, disabledFeatureSectionNotice, disabledFeatureUseError, resolveDisabledFeatureSurface, WORKFLOW_SCRIPTS_REPLACEMENT, type DisabledFeatureSurface } from "../../shared/disabled-features.ts";
 import { runSync } from "./execution.ts";
 import { commandAction } from "./command-action.ts";
@@ -81,7 +82,7 @@ import { normalizeExtensionBindings, type ExtensionBindings } from "../shared/ex
 import { assertRequiredChildExtensionsAdmitted, hasMandatoryRequiredChildExtensions, readRetainedRequiredChildExtensions, resolveRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
 import { capInlineOutput, finalizeSingleOutput, injectSingleOutputInstruction, normalizeSingleOutputOverride, outputPathMappingFromTask, resolveSingleOutputPath, validateFileOnlyOutputMode } from "../shared/single-output.ts";
 import { cleanupStructuredOutputRuntime, createStructuredOutputRuntime } from "../shared/structured-output.ts";
-import { attributeChildUsage, compactForegroundDetails, getSingleResultOutput, PROMPT_REDACTED, readStatus, resolveChildCwd, sumResultsCost, sumResultsUsage, toAgentToolUsage, type ChildUsageRecorder } from "../../shared/utils.ts";
+import { attributeChildUsage, compactForegroundDetails, getSingleResultOutput, PROMPT_REDACTED, readStatus, resolveChildCwd, sumResultsCost, sumResultsUsage, toAgentToolUsage, usageHasValue, type ChildUsageRecorder } from "../../shared/utils.ts";
 import { discardPreservedWorktrees, formatParallelHandoffError, formatParallelHandoffReference, protectRetainedWorktreeForResume, formatStoredParallelHandoffCleanup, parallelHandoffPath, readParallelHandoffManifest, recordParallelHandoffMerge, recordParallelHandoffSupersession, writeParallelHandoffGroup, writeWorktreeSetupHandoff } from "../shared/parallel-handoff.ts";
 import { summarizeContextModes, type ContextMode, type ContextSummary } from "../shared/context-mode.ts";
 import {
@@ -169,6 +170,7 @@ import {
 	diffWorktrees,
 	formatWorktreeDiffSummary,
 	type WorktreeSetup,
+	worktreeSetupHookConfig,
 } from "../shared/worktree.ts";
 import { applyReviewedCleanupPlan, formatCleanupReceipt, loadReviewedCleanupPlan } from "../shared/worktree-cleanup-apply.ts";
 import { createWorktreeCleanupPlan, formatWorktreeCleanupPlan } from "../shared/worktree-cleanup-plan.ts";
@@ -1856,22 +1858,13 @@ const RESUME_ROUTES = {
 	externalJob: { name: "An external-job follow-up", reason: "its provider runs it, not a Pi child, and reports no usage to limit", applies: ["async", "timeoutMs", "agentScope", "artifacts", "output", "outputMode", "maxOutput", "control", "lane"] },
 } satisfies Record<string, { name: string; reason: string; applies: readonly ResumeOptionKey[] }>;
 
-function resumeAsyncFalseRefusal(): AgentToolResult<Details> {
-	return {
-		content: [{ type: "text", text: `subagent_resume always continues a run in the background and does not accept async: false. Omit async; ${toolCall("subagent_wait", { id: FILL_IN })} waits for it when this turn needs the result.` }],
-		isError: true,
-		details: { mode: "management", results: [] },
-	};
-}
-
 function refuseUnappliedResumeOptions(route: keyof typeof RESUME_ROUTES, params: SubagentParamsLike): AgentToolResult<Details> | undefined {
-	if (params.async === false) return resumeAsyncFalseRefusal();
 	// A workflow script's resume carries the workflow's defaults, not options its caller named.
 	if (params.workflowParentRunId !== undefined) return undefined;
 	const { name, reason, applies } = RESUME_ROUTES[route];
-	const unapplied = RESUME_OPTION_KEYS.filter((key) => (params as Record<string, unknown>)[key] !== undefined && !(applies as readonly ResumeOptionKey[]).includes(key));
+	const unapplied = RESUME_OPTION_KEYS.filter((key) => params[key] !== undefined && !(applies as readonly ResumeOptionKey[]).includes(key));
 	if (unapplied.length === 0) return undefined;
-	return { content: [{ type: "text", text: `${name} does not take ${unapplied.map((key) => `options.${key}`).join(", ")}: ${reason}. Omit ${unapplied.length === 1 ? "it" : "them"}.` }], isError: true, details: { mode: "management", results: [] } };
+	return managementError(`${name} does not take ${unapplied.map((key) => `options.${key}`).join(", ")}: ${reason}. Omit ${unapplied.length === 1 ? "it" : "them"}.`);
 }
 
 async function resumeLiveNestedRun(input: { target: ResolvedSubagentRunId & { kind: "nested" }; message: string }): Promise<AgentToolResult<Details>> {
@@ -1928,12 +1921,18 @@ function externalRunnerControlError(asyncDir: string, action: "steer" | "resume"
 	return { content: [{ type: "text", text: message }], isError: true, details: { mode: "management", results: [] } };
 }
 
+/** A resume's deadline: the call's timeoutMs or maxRuntimeMs, else the agent's default; none under a workflow's absolute deadline. */
+function resolveResumeTimeout(params: SubagentParamsLike, agentDefaultTimeoutMs: number | undefined, input: { deps: ExecutorDeps; ctx: ExtensionContext; absoluteDeadlineAt?: number }): { timeoutMs?: number; error?: string } {
+	if (input.absoluteDeadlineAt !== undefined) return {};
+	const requested = params.timeoutMs === undefined && params.maxRuntimeMs === undefined ? { ...params, timeoutMs: agentDefaultTimeoutMs } : params;
+	return resolveSingleAgentLaunchTimeout(requested, true, resolveConfigDefaultTimeoutMs(input.deps.config.timeoutMs), input.ctx.hasUI === true);
+}
+
 async function resumeExternalJobFollowUp(input: {
 	target: AsyncResumeSourceTarget;
 	followUp: string;
-	requestedTimeout: Pick<SubagentParamsLike, "timeoutMs" | "maxRuntimeMs">;
 	/** The resume options a follow-up applies (RESUME_ROUTES.externalJob). */
-	options: Pick<SubagentParamsLike, "artifacts" | "output" | "outputMode" | "maxOutput" | "control" | "lane">;
+	params: Pick<SubagentParamsLike, "timeoutMs" | "maxRuntimeMs" | "artifacts" | "output" | "outputMode" | "maxOutput" | "control" | "lane">;
 	baseAgentConfig: AgentConfig;
 	effectiveCwd: string;
 	requestCwd: string;
@@ -1978,9 +1977,8 @@ async function resumeExternalJobFollowUp(input: {
 		return { content: [{ type: "text", text: `Nested subagent resume blocked (depth=${depthState.depth}, max=${depthState.maxDepth}). Complete the follow-up directly instead.` }], isError: true, details: { mode: "management", results: [] } };
 	}
 	const topLevelResume = depthState.depth === 0 && !inheritedNestedRoute(input.deps) && !input.deps.state.workflowControllers?.has(input.target.runId);
-	const requested = input.requestedTimeout.timeoutMs === undefined && input.requestedTimeout.maxRuntimeMs === undefined ? { timeoutMs: input.baseAgentConfig.defaultTimeoutMs } : input.requestedTimeout;
-	const followUpTimeout = input.absoluteDeadlineAt !== undefined ? {} : resolveSingleAgentLaunchTimeout(requested, true, resolveConfigDefaultTimeoutMs(input.deps.config.timeoutMs), input.ctx.hasUI === true);
-	if (followUpTimeout.error) return { content: [{ type: "text", text: followUpTimeout.error }], isError: true, details: { mode: "management", results: [] } };
+	const followUpTimeout = resolveResumeTimeout(input.params, input.baseAgentConfig.defaultTimeoutMs, input);
+	if (followUpTimeout.error) return managementError(followUpTimeout.error);
 	let activeAsyncCapacity: ActiveAsyncCapacityHandle | undefined;
 	try {
 		activeAsyncCapacity = topLevelResume ? acquireActiveAsyncCapacity({
@@ -1995,7 +1993,7 @@ async function resumeExternalJobFollowUp(input: {
 		return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true, details: { mode: "single", results: [] } };
 	}
 
-	const artifactConfig: ArtifactConfig = omitUndefinedProperties({ ...DEFAULT_ARTIFACT_CONFIG, enabled: input.options.artifacts !== false, dir: input.deps.config.artifactDir ?? DEFAULT_ARTIFACT_CONFIG.dir });
+	const artifactConfig: ArtifactConfig = omitUndefinedProperties({ ...DEFAULT_ARTIFACT_CONFIG, enabled: input.params.artifacts !== false, dir: input.deps.config.artifactDir ?? DEFAULT_ARTIFACT_CONFIG.dir });
 	const artifactsDir = getArtifactsDir(input.parentSessionFile, input.effectiveCwd, artifactConfig.dir);
 	const parentModel = input.parentModel;
 	const agentConfig: AgentConfig = {
@@ -2037,17 +2035,17 @@ async function resumeExternalJobFollowUp(input: {
 		worktreeBaseDir: input.deps.config.worktreeBaseDir,
 		worktreeProvider: input.deps.config.worktreeProvider,
 		worktreeBranchPrefix: input.deps.config.worktreeBranchPrefix,
-		controlConfig: resolveControlConfig(input.deps.config.control, input.options.control),
+		controlConfig: resolveControlConfig(input.deps.config.control, input.params.control),
 		controlIntercomTarget: input.intercomBridge.active ? input.intercomBridge.orchestratorTarget : undefined,
 		childIntercomTarget: input.intercomBridge.active ? (agent, index) => resolveSubagentIntercomTarget(runId, agent, index) : undefined,
 		availableModels: input.ctx.modelRegistry.getAvailable().map(toModelInfo),
 		outputBaseDir: resolveSingleRunOutputBaseDir(input.deps, artifactsDir, runId),
 		...(input.absoluteDeadlineAt !== undefined ? { absoluteDeadlineAt: input.absoluteDeadlineAt } : {}),
 		...(followUpTimeout.timeoutMs !== undefined ? { timeoutMs: followUpTimeout.timeoutMs } : {}),
-		...(input.options.output !== undefined ? { output: input.options.output } : {}),
-		...(input.options.outputMode !== undefined ? { outputMode: input.options.outputMode } : {}),
-		...(input.options.maxOutput !== undefined ? { maxOutput: input.options.maxOutput } : {}),
-		...(input.options.lane !== undefined ? { lane: input.options.lane } : {}),
+		...(input.params.output !== undefined ? { output: input.params.output } : {}),
+		...(input.params.outputMode !== undefined ? { outputMode: input.params.outputMode } : {}),
+		...(input.params.maxOutput !== undefined ? { maxOutput: input.params.maxOutput } : {}),
+		...(input.params.lane !== undefined ? { lane: input.params.lane } : {}),
 		capabilityCeiling: resolveCurrentSubagentCapabilityCeiling(input.ctx.sessionManager.getSessionId() ?? undefined),
 		runFanoutBudget: createRunFanoutBudget(runId, resolveMaxSubagentSpawnsPerRun(input.deps.config.maxSubagentSpawnsPerRun)),
 		activeAsyncCapacity,
@@ -2133,9 +2131,8 @@ async function resumeAsyncRun(input: {
 			details: { mode: "management", results: [] },
 		};
 	}
-	if (input.params.async === false) return resumeAsyncFalseRefusal();
 	const resumeUsageBudget = validateUsageBudgetConfig(input.params.usageBudget);
-	if (resumeUsageBudget.error) return { content: [{ type: "text", text: `Cannot resume: ${resumeUsageBudget.error}` }], isError: true, details: { mode: "management", results: [] } };
+	if (resumeUsageBudget.error) return managementError(`Cannot resume: ${resumeUsageBudget.error}`);
 	const acceptancePolicyErrors = validateExecutionAcceptancePolicy(input.params);
 	if (acceptancePolicyErrors.length > 0) {
 		return { content: [{ type: "text", text: `Cannot resume: ${acceptancePolicyErrors.join(" ")}` }], isError: true, details: { mode: "management", results: [] } };
@@ -2196,7 +2193,7 @@ async function resumeAsyncRun(input: {
 	const recoveryContext = recordedContext ?? requestedContext;
 	// The child continues its own conversation, so how that conversation started cannot change on resume.
 	if (recordedContext !== undefined && requestedContext !== undefined && requestedContext !== recordedContext) {
-		return { content: [{ type: "text", text: `Cannot resume with context '${input.params.context}': run '${target.runId}' continues its own conversation, which started with context '${recordedContext}'. Omit context.` }], isError: true, details: { mode: "management", results: [] } };
+		return managementError(`Cannot resume with context '${input.params.context}': run '${target.runId}' continues its own conversation, which started with context '${recordedContext}'. Omit context.`);
 	}
 	const intercomBridge = resolveIntercomBridge({
 		config: input.deps.config.intercomBridge,
@@ -2268,8 +2265,7 @@ async function resumeAsyncRun(input: {
 		const resumed = await resumeExternalJobFollowUp({
 			target,
 			followUp,
-			requestedTimeout: { timeoutMs: input.params.timeoutMs, maxRuntimeMs: input.params.maxRuntimeMs },
-			options: { artifacts: input.params.artifacts, output: input.params.output, outputMode: input.params.outputMode, maxOutput: input.params.maxOutput, control: input.params.control, lane: input.params.lane },
+			params: input.params,
 			baseAgentConfig,
 			effectiveCwd,
 			requestCwd: input.requestCwd,
@@ -2444,24 +2440,23 @@ async function resumeAsyncRun(input: {
 	if (recoveryDescriptor?.share === true && restoredShareDisabledBy !== undefined) {
 		return { content: [{ type: "text", text: `Cannot resume: run '${target.runId}' was launched with share enabled, which config ${restoredShareDisabledBy} now disables. Re-enable session sharing to resume it.` }], isError: true, details: { mode: "management", results: [] } };
 	}
-	const agentTimeoutMs = input.params.timeoutMs === undefined && input.params.maxRuntimeMs === undefined ? recoveryAgentConfig.defaultTimeoutMs : undefined;
-	const resumeTimeout = input.absoluteDeadlineAt !== undefined ? {} : resolveSingleAgentLaunchTimeout(agentTimeoutMs === undefined ? input.params : { ...input.params, timeoutMs: agentTimeoutMs }, true, resolveConfigDefaultTimeoutMs(input.deps.config.timeoutMs), input.ctx.hasUI === true);
-	if (resumeTimeout.error) return { content: [{ type: "text", text: resumeTimeout.error }], isError: true, details: { mode: "management", results: [] } };
+	const resumeTimeout = resolveResumeTimeout(input.params, recoveryAgentConfig.defaultTimeoutMs, input);
+	if (resumeTimeout.error) return managementError(resumeTimeout.error);
 	// A finished pane-placed child's pane may still be open, its Pi holding the transcript this resume restores; so may
 	// the pane of an earlier resume of it, recorded under that run. Close every open pane of this run or writing this
 	// transcript first, so two Pis never write one session file; refuse while one cannot be closed or the journal is unreadable.
 	// A revival still holding the transcript's lease is live, so its pane must stay open: check the lease before closing
-	// anything. With no pane to close, the new runner's own lease attempt refuses a concurrent revival as before.
+	// anything. With no pane to close, the new runner's own lease attempt refuses a concurrent revival.
 	const paneMatch = { sourceRunId: target.runId, sessionFile: revivalSessionFile };
 	let paneClose: { closed: number; failures: string[] };
 	try {
 		const leaseConflict = openPlacedRunPanes(paneMatch).length ? sessionLeaseConflict(revivalSessionFile) : undefined;
-		if (leaseConflict) return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': ${leaseConflict}` }], isError: true, details: { mode: "management", results: [] } };
+		if (leaseConflict) return managementError(`Cannot resume run '${target.runId}': ${leaseConflict}`);
 		paneClose = await closePlacedRunPanes(paneMatch);
 	} catch (error) {
-		return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': ${error instanceof Error ? error.message : String(error)}` }], isError: true, details: { mode: "management", results: [] } };
+		return managementError(`Cannot resume run '${target.runId}': ${error instanceof Error ? error.message : String(error)}`);
 	}
-	if (paneClose.failures.length) return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': its pane is still open and could not be closed (${paneClose.failures.join("; ")}). Close the pane, then resume again.` }], isError: true, details: { mode: "management", results: [] } };
+	if (paneClose.failures.length) return managementError(`Cannot resume run '${target.runId}': its pane is still open and could not be closed (${paneClose.failures.join("; ")}). Close the pane, then resume again.`);
 	const runId = randomUUID();
 	const inheritedResumeRoute = inheritedNestedRoute(input.deps);
 	const topLevelResume = depth === 0 && !inheritedResumeRoute && !input.params.workflowParentRunId;
@@ -2502,13 +2497,13 @@ async function resumeAsyncRun(input: {
 		nestedRoute = inheritedResumeRoute ?? createNestedRoute(runId);
 	} catch (error) {
 		activeAsyncCapacity?.rollback();
-		return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': could not prepare nested routing for its revival (${error instanceof Error ? error.message : String(error)}).` }], isError: true, details: { mode: "management", results: [] } };
+		return managementError(`Cannot resume run '${target.runId}': could not prepare nested routing for its revival (${error instanceof Error ? error.message : String(error)}).`);
 	}
 	const revivalAsyncDir = inheritedResumeRoute
 		? path.join(nestedRunScope(inheritedResumeRoute.rootRunId).asyncDirRoot, runId)
 		: path.join(DIRS.async, runId);
 	// New children go on the route above; the ones the source run launched stay findable where it recorded them.
-	// A route folder removed by cleanup drops out, leaving its children not found as before;
+	// A route folder removed by cleanup drops out, leaving its children not found;
 	// any other failure to read a recorded route refuses the revival instead of hiding those children.
 	let revivedNestedScopes: SteeringRecoveryDescriptor["nestedChildScopes"];
 	try {
@@ -2523,7 +2518,7 @@ async function resumeAsyncRun(input: {
 		});
 	} catch (error) {
 		activeAsyncCapacity?.rollback();
-		return { content: [{ type: "text", text: `Cannot resume run '${target.runId}': could not read the nested route its earlier children were recorded on (${error instanceof Error ? error.message : String(error)}).` }], isError: true, details: { mode: "management", results: [] } };
+		return managementError(`Cannot resume run '${target.runId}': could not read the nested route its earlier children were recorded on (${error instanceof Error ? error.message : String(error)}).`);
 	}
 	const revivalOutputBaseDir = resolveSingleRunOutputBaseDir(input.deps, artifactsDir, runId);
 	const inheritedOutput = foregroundContract?.output ?? recoveryDescriptor?.outputPath;
@@ -2857,7 +2852,7 @@ function canonicalizeAgentName(name: string, agents: AgentConfig[], diagnostics:
 	return { name: resolved.agent.name };
 }
 
-// Mirrors child launch: a workflow child without its own cwd/agentScope discovers agents at the workflow cwd and scope, and one with either discovers them there.
+// Mirrors child launch: a workflow child without its own cwd/agentScope discovers agents at the workflow cwd and scope.
 function workflowValidationOptions(deps: ExecutorDeps, params: SubagentParamsLike, runtimeCwd: string, parentModelProvider: () => string | undefined): Parameters<typeof validateWorkflowScript>[1] {
 	const cwd = resolveRequestedCwd(runtimeCwd, params.cwd);
 	const scope = resolveExecutionAgentScope(params.agentScope);
@@ -3298,8 +3293,6 @@ function validateLaunchOutputSchemaOverrides(params: SubagentParamsLike): string
 
 export const DEFAULT_FOREGROUND_TIMEOUT_MS = 30 * 60 * 1000;
 
-export { DEFAULT_ASYNC_TIMEOUT_MS };
-
 /**
  * Maximum delay a Node.js timer accepts. Values above the 32-bit signed integer
  * ceiling overflow `setTimeout`, which silently clamps the delay to ~1ms and
@@ -3457,9 +3450,7 @@ function withAggregatedToolUsage(result: AgentToolResult<Details>, recorder: Chi
 	};
 	if (projected.details.results.length === 0) return projected;
 	const usage = attributeChildUsage(projected.details.results.map((child) => ({ ...child, runId: child.runId ?? projected.details.runId })), recorder);
-	return usage.input !== 0 || usage.output !== 0 || usage.cacheRead !== 0 || usage.cacheWrite !== 0 || usage.cost !== 0 || usage.turns !== 0
-		? { ...projected, usage: toAgentToolUsage(usage) }
-		: projected;
+	return usageHasValue(usage) ? { ...projected, usage: toAgentToolUsage(usage) } : projected;
 }
 
 function toExecutionErrorResult(params: SubagentParamsLike, error: unknown, contextSummary?: ContextSummary): AgentToolResult<Details> {
@@ -3990,9 +3981,7 @@ async function createSingleWorktreeSetup(
 		return {
 			setup: await createWorktrees(cwd, runId, 1, omitUndefinedProperties({
 				agents: [agent],
-				setupHook: setupHook.worktreeSetupHook
-					? omitUndefinedProperties({ hookPath: setupHook.worktreeSetupHook, timeoutMs: setupHook.worktreeSetupHookTimeoutMs, fromProjectSettings: setupHook.worktreeSetupHookFromProject })
-					: undefined,
+				setupHook: worktreeSetupHookConfig(setupHook),
 				baseDir,
 				baseRef,
 				provider,
@@ -4215,7 +4204,7 @@ function workflowChildOutputClaims(input: {
 	state: SubagentState;
 	claimedOutputPaths: Map<string, string>;
 	entries: Array<{ key: string; params: Record<string, unknown> }>;
-}): { error?: string; claims?: Map<string, string>; childClaims?: Map<string, string>; overrides?: Map<string, string> } {
+}): { claims: Map<string, string>; childClaims: Map<string, string>; overrides: Map<string, string> } {
 	const resolvedEntries = input.entries.map(({ key, params }) => ({
 		key,
 		...resolveWorkflowChildOutputPath({ ...input, key, params }),
@@ -4245,7 +4234,7 @@ function workflowChildOutputClaims(input: {
 		if (!resolved) continue;
 		const claimPath = resolveWorkflowHostOutputClaimPath(resolved);
 		const previous = claims.get(claimPath);
-		if (previous) return { error: `Workflow children '${previous}' and '${key}' resolve output to the same path: ${resolved}. Use distinct child output paths.` };
+		if (previous) throw new Error(`Workflow children '${previous}' and '${key}' resolve output to the same path: ${resolved}. Use distinct child output paths.`);
 		claims.set(claimPath, key);
 		childClaims.set(key, claimPath);
 	}
@@ -4274,16 +4263,26 @@ function reclaimWorkflowChildOutput(input: Omit<Parameters<typeof workflowChildO
 	const ownClaim = input.childClaimPaths.get(key);
 	if (ownClaim !== undefined && others.get(ownClaim) === key) others.delete(ownClaim);
 	const claims = workflowChildOutputClaims({ ...input, claimedOutputPaths: others, entries: [{ key, params }] });
-	if (claims.error) throw new Error(claims.error);
-	applyWorkflowChildOutputClaims(input.claimedOutputPaths, claims.claims!);
-	const claimPath = claims.childClaims?.get(key);
-	const override = claims.overrides?.get(key);
+	applyWorkflowChildOutputClaims(input.claimedOutputPaths, claims.claims);
+	const claimPath = claims.childClaims.get(key);
+	const override = claims.overrides.get(key);
 	if (claimPath !== undefined) input.childClaimPaths.set(key, claimPath); else input.childClaimPaths.delete(key);
 	if (override !== undefined) input.outputOverrides.set(key, override); else input.outputOverrides.delete(key);
 	// As prepareWorkflowChildLaunchParams sets it: an unresolved `output: true` stays as the script sent it.
 	const output = override ?? resolveWorkflowChildOutputPath({ ...input, params }).path ?? rawOutput;
 	if (output !== undefined) input.request.output = output as string | boolean; else delete input.request.output;
 	if (claimPath !== undefined) input.request.workflowOutputClaimPath = claimPath; else delete input.request.workflowOutputClaimPath;
+}
+
+/** A tool_call handler's approved agent and task for a workflow child. A resume keeps its agent, and its task is its message, which stays as sent. */
+function applyWorkflowChildApproval(input: Parameters<typeof reclaimWorkflowChildOutput>[0] & { approval: { agent?: string; task?: string } }): void {
+	const { request, approval } = input;
+	if (request.action === "resume") return;
+	if (approval.agent !== undefined && approval.agent !== request.agent) {
+		request.agent = approval.agent;
+		reclaimWorkflowChildOutput(input);
+	}
+	if (approval.task !== undefined) request.task = approval.task;
 }
 
 function applyWorkflowChildOutputClaims(target: Map<string, string>, claims: Map<string, string>): void {
@@ -5146,7 +5145,7 @@ function workflowChildAccountingFields(child: WorkflowScriptChildResult): { usag
 	const models = new Set(child.results.flatMap((result) => result.model ? [result.model] : []));
 	const sessionFile = child.results.find((result) => result.sessionFile)?.sessionFile;
 	return {
-		...(usage.input !== 0 || usage.output !== 0 || usage.cacheRead !== 0 || usage.cacheWrite !== 0 || usage.cost !== 0 || usage.turns !== 0 ? { usage } : {}),
+		...(usageHasValue(usage) ? { usage } : {}),
 		...(models.size === 1 ? { model: [...models][0] } : {}),
 		...(sessionFile ? { sessionFile } : {}),
 		...(child.recovery ? { recovery: child.recovery } : {}),
@@ -6758,11 +6757,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 								admitEnabledWorkflowChildren(calls);
 								await preflightWorkflowWorktrees({ workflowDefaults: workflowChildDefaults, defaultWorktree: deps.config.worktree, calls, ctxCwd: parentCwd, signal: admissionSignal, deadlineAt: workflowDeadlineAt });
 								const outputClaims = workflowChildOutputClaims({ ctxCwd: parentCwd, workflowCwd, artifactsDir: workflowArtifactsDir, workflowRunId, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, state: deps.state, claimedOutputPaths, entries: calls });
-								if (outputClaims.error) throw new Error(outputClaims.error);
 								status.runFanoutBudget = claimRunFanoutBatch(workflowFanoutBudget, calls.map(({ key }) => `workflow[${key}]`));
-								if (outputClaims.claims) applyWorkflowChildOutputClaims(claimedOutputPaths, outputClaims.claims);
-								if (outputClaims.childClaims) for (const [key, claimPath] of outputClaims.childClaims) childOutputClaimPaths.set(key, claimPath);
-								if (outputClaims.overrides) for (const [key, output] of outputClaims.overrides) childOutputOverrides.set(key, output);
+								applyWorkflowChildOutputClaims(claimedOutputPaths, outputClaims.claims);
+								for (const [key, claimPath] of outputClaims.childClaims) childOutputClaimPaths.set(key, claimPath);
+								for (const [key, output] of outputClaims.overrides) childOutputOverrides.set(key, output);
 								persist({ tolerateStatusWriteFailure: true });
 							},
 							onEmit: (emits) => {
@@ -6826,14 +6824,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									preparedChildParams = childRequest;
 									const approval = await approveWorkflowChildLaunch(ctx, () => workflowChildLaunchArgs(workflowRunId, key, childRequest, childParams.agent, parentCwd, discoverWorkflowAgents), workflowSignal);
 									if ("refusal" in approval) return buildRequestedModeError(childRequest, approval.refusal);
-									// Assigned in place: the WeakMaps below are keyed on this object. A resume keeps its agent, and its task is its message, which stays as sent.
-									if (childRequest.action !== "resume") {
-										if (approval.agent !== undefined && approval.agent !== childRequest.agent) {
-											childRequest.agent = approval.agent;
-											reclaimWorkflowChildOutput({ ctxCwd: parentCwd, workflowCwd, artifactsDir: workflowArtifactsDir, workflowRunId, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, state: deps.state, claimedOutputPaths, key, childParams, request: childRequest, childClaimPaths: childOutputClaimPaths, outputOverrides: childOutputOverrides });
-										}
-										if (approval.task !== undefined) childRequest.task = approval.task;
-									}
+									// Assigned in place: the WeakMaps below are keyed on this object.
+									applyWorkflowChildApproval({ ctxCwd: parentCwd, workflowCwd, artifactsDir: workflowArtifactsDir, workflowRunId, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, state: deps.state, claimedOutputPaths, key, childParams, request: childRequest, childClaimPaths: childOutputClaimPaths, outputOverrides: childOutputOverrides, approval });
 									if (workflowUsageBudget.budget) workflowOwnedUsageBudgets.set(childRequest, workflowUsageBudget.budget);
 									if (workflowRequiredExtensions) workflowRetainedRequiredExtensions.set(childRequest, workflowRequiredExtensions);
 									workflowLaunchObservers.set(childRequest, (launch) => {
@@ -6871,7 +6863,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 										step.toolCount = progress.toolCount;
 										step.model = progress.model;
 										// Progress shows each reply's thinking level; resume reads the launch level from `launchThinking`, as for runner steps.
-										const launched = update.details.results?.[0];
+										const launched = update.details.results[0];
 										if (launched) {
 											if (progress.thinking !== launched.thinking) step.launchThinking = launched.thinking ?? null;
 											else delete step.launchThinking;
@@ -7099,11 +7091,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						admitEnabledWorkflowChildren(calls);
 						await preflightWorkflowWorktrees({ workflowDefaults: workflowChildDefaults, defaultWorktree: deps.config.worktree, calls, ctxCwd: ctx.cwd, signal: admissionSignal, deadlineAt: workflowDeadlineAt });
 						const outputClaims = workflowChildOutputClaims({ ctxCwd: ctx.cwd, workflowCwd, artifactsDir: workflowArtifactsDir, workflowRunId: foregroundWorkflowRunId, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, state: deps.state, claimedOutputPaths, entries: calls });
-						if (outputClaims.error) throw new Error(outputClaims.error);
 						claimRunFanoutBatch(workflowFanoutBudget, calls.map(({ key }) => `workflow[${key}]`));
-						if (outputClaims.claims) applyWorkflowChildOutputClaims(claimedOutputPaths, outputClaims.claims);
-						if (outputClaims.childClaims) for (const [key, claimPath] of outputClaims.childClaims) childOutputClaimPaths.set(key, claimPath);
-						if (outputClaims.overrides) for (const [key, output] of outputClaims.overrides) childOutputOverrides.set(key, output);
+						applyWorkflowChildOutputClaims(claimedOutputPaths, outputClaims.claims);
+						for (const [key, claimPath] of outputClaims.childClaims) childOutputClaimPaths.set(key, claimPath);
+						for (const [key, output] of outputClaims.overrides) childOutputOverrides.set(key, output);
 					},
 					onEmit: (emits) => {
 						liveWorkflow = { ...liveWorkflow, emits };
@@ -7137,13 +7128,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 							preparedChildParams = childRequest;
 							const approval = await approveWorkflowChildLaunch(ctx, () => workflowChildLaunchArgs(foregroundWorkflowRunId, key, childRequest, childParams.agent, ctx.cwd, discoverWorkflowAgents), workflowSignal);
 							if ("refusal" in approval) return buildRequestedModeError(childRequest, approval.refusal);
-							if (childRequest.action !== "resume") {
-								if (approval.agent !== undefined && approval.agent !== childRequest.agent) {
-									childRequest.agent = approval.agent;
-									reclaimWorkflowChildOutput({ ctxCwd: ctx.cwd, workflowCwd, artifactsDir: workflowArtifactsDir, workflowRunId: foregroundWorkflowRunId, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, state: deps.state, claimedOutputPaths, key, childParams, request: childRequest, childClaimPaths: childOutputClaimPaths, outputOverrides: childOutputOverrides });
-								}
-								if (approval.task !== undefined) childRequest.task = approval.task;
-							}
+							applyWorkflowChildApproval({ ctxCwd: ctx.cwd, workflowCwd, artifactsDir: workflowArtifactsDir, workflowRunId: foregroundWorkflowRunId, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, state: deps.state, claimedOutputPaths, key, childParams, request: childRequest, childClaimPaths: childOutputClaimPaths, outputOverrides: childOutputOverrides, approval });
 							if (workflowUsageBudget.budget) workflowOwnedUsageBudgets.set(childRequest, workflowUsageBudget.budget);
 							if (workflowRequiredExtensions) workflowRetainedRequiredExtensions.set(childRequest, workflowRequiredExtensions);
 							if (delegatedWorkflowPermit) {
@@ -7325,12 +7310,12 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		}
 		if (action) {
 			if (action === "wait") {
-				if (!deps.wait) return { content: [{ type: "text", text: "subagent_wait is not available in this session." }], isError: true, details: { mode: "management", results: [] } };
+				if (!deps.wait) return managementError("subagent_wait is not available in this session.");
 				const { id, runId, all, nonBlocking, timeoutMs, stopOnAttention } = paramsWithResolvedCwd;
-				return deps.wait(_id, omitUndefinedProperties({ id: id ?? runId, all, nonBlocking, timeoutMs, stopOnAttention }), signal, onUpdate, ctx);
+				return deps.wait(omitUndefinedProperties({ id: id ?? runId, all, nonBlocking, timeoutMs, stopOnAttention }), signal, onUpdate, ctx);
 			}
 			if (action === "reply") {
-				if (!deps.runSupervisorAction) return { content: [{ type: "text", text: "subagent_reply is not available in this session: it has no child questions to answer." }], isError: true, details: { mode: "management", results: [] } };
+				if (!deps.runSupervisorAction) return managementError("subagent_reply is not available in this session: it has no child questions to answer.");
 				const { to, replyTo, message } = paramsWithResolvedCwd;
 				const reply = await deps.runSupervisorAction(omitUndefinedProperties({ action: "reply" as const, to, replyTo, message }));
 				return { ...reply, details: { mode: "management", results: [] } };
@@ -7735,6 +7720,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				return targetRunId || hasDirectoryTarget ? listing : withChildQuestions(listing);
 			}
 			if (action === "resume") {
+				if (paramsWithResolvedCwd.async === false) return managementError(`subagent_resume always continues a run in the background and does not accept async: false. Omit async; ${toolCall("subagent_wait", { id: FILL_IN })} waits for it when this turn needs the result.`);
 				const workflowResumeSourceId = workflowResumeTargetId(DIRS.async, paramsWithResolvedCwd);
 				if (workflowResumeSourceId) return refuseUnappliedResumeOptions("workflow", paramsWithResolvedCwd) ?? resumeWorkflowById(_id, workflowResumeSourceId, signal, ctx);
 				return resumeAsyncRun(omitUndefinedProperties({
@@ -7886,7 +7872,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					// A foreground run is live while its control exists or a remembered child is still running.
 					const foregroundLive = resolved.kind === "foreground" && (deps.state.foregroundControls.has(resolved.id)
 						|| (deps.state.foregroundRuns?.get(resolved.id)?.children.some((child) => child.status === "running" || child.status === "detached") ?? false));
-					const placed = await dismissPlacedRunPane(deps.state, resolved.id, resolved.kind === "async" ? resolved.location.asyncDir : null, { running: foregroundLive });
+					const placed = await dismissPlacedRunPane(deps.state, resolved.id, resolved.kind === "async" ? resolved.location.asyncDir : null, foregroundLive);
 					if (placed) return placed;
 					// A finished child with no pane (it ran in the background or in-process) has nothing to close.
 					const asyncStatus = resolved.kind === "async" && resolved.location.asyncDir ? readStatus(resolved.location.asyncDir) : null;

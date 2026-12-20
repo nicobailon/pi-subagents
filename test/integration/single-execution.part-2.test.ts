@@ -2715,7 +2715,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 	it("does not expose malformed outputSchema compiler text in foreground results", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		const sentinel = "FOREGROUND_PRIVATE_SCHEMA_SENTINEL";
 		const outputSchema = { type: "string", pattern: `${sentinel}_[invalid` };
-		const validation = await validateStructuredOutputValue(outputSchema, "value");
+		const validation = validateStructuredOutputValue(outputSchema, "value");
 		assert.equal(validation.status, "invalid");
 		if (validation.status !== "invalid") return;
 		assert.match(validation.message, new RegExp(sentinel));

@@ -893,7 +893,7 @@ export default function() {
 	it("does not persist malformed outputSchema compiler text in background evidence", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const sentinel = "BACKGROUND_PRIVATE_SCHEMA_SENTINEL";
 		const structuredOutputSchema = { type: "string", pattern: `${sentinel}_[invalid` };
-		const validation = await validateStructuredOutputValue(structuredOutputSchema, "value");
+		const validation = validateStructuredOutputValue(structuredOutputSchema, "value");
 		assert.equal(validation.status, "invalid");
 		if (validation.status !== "invalid") return;
 		assert.match(validation.message, new RegExp(sentinel));

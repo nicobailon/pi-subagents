@@ -1279,7 +1279,7 @@ const TYPED_VERIFY_OUTPUT_MAX_BYTES = 12_000;
  * chars, schema paths escape `/` and `~`), so each one is built from the
  * redacted text or value, never the raw one.
  */
-async function applyTypedVerifyOutput(command: AcceptanceVerifyCommand, run: AcceptanceVerifyResult, rawStdout: string, validateValue: typeof validateStructuredOutputValue): Promise<void> {
+function applyTypedVerifyOutput(command: AcceptanceVerifyCommand, run: AcceptanceVerifyResult, rawStdout: string, validateValue: typeof validateStructuredOutputValue): void {
 	if (run.status !== "passed") return;
 	const secrets = verifySecrets(command.env);
 	const stdout = rawStdout.trim();
@@ -1303,9 +1303,9 @@ async function applyTypedVerifyOutput(command: AcceptanceVerifyCommand, run: Acc
 	}
 	const redactedValue = parseRedactedVerifyValue(stdout, secrets);
 	if (command.schema) {
-		const validation = await validateValue(command.schema, value);
+		const validation = validateValue(command.schema, value);
 		if (validation.status === "invalid") {
-			const redactedValidation = await validateValue(command.schema, redactedValue);
+			const redactedValidation = validateValue(command.schema, redactedValue);
 			return fail(`output: "json" stdout does not match gate.schema${redactedValidation.status === "invalid" ? `: ${redactedValidation.message}` : "."}`);
 		}
 	}
@@ -1329,7 +1329,7 @@ async function runMemoizedVerifyCommand(command: AcceptanceVerifyCommand, defaul
 	// the tracked tree changing, so their verdicts are never reused.
 	if (command.output === "json") {
 		const { run, rawStdout } = await runVerifyCommand(command, defaultCwd, options);
-		await applyTypedVerifyOutput(command, run, rawStdout, options.validateValue);
+		applyTypedVerifyOutput(command, run, rawStdout, options.validateValue);
 		return run;
 	}
 	const cwd = command.cwd ? path.resolve(defaultCwd, command.cwd) : defaultCwd;

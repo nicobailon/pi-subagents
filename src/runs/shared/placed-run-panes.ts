@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { PlacementMachineReference } from "../../shared/types.ts";
+import type { HerdrCoreCandidate } from "./herdr-core-host.ts";
+import type { HerdrPaneCandidate } from "./herdr-pane-host.ts";
 import type { HerdrRunIdentity } from "./herdr-placed-run.ts";
 import { placedRunJournalDir } from "./placed-run-owner.ts";
 import type { PlacementMachineAccess, PlacementPaneHost, PlacementSockets } from "./placement-host.ts";
@@ -63,12 +65,13 @@ type Host = PlacementPaneHost<PlacementSockets>;
  * machine reference the record holds; a Rex SSH machine also needs the Rex session recorded at launch (identity.session).
  * `sshAccess` replaces the SSH transport to a Rex machine, as RexPlacedRunOwner.create's option does.
  */
-async function hostFor(record: PlacedRunPaneRecord, options: { sshAccess?: PlacementMachineAccess } = {}): Promise<Host | undefined> {
+async function hostFor(record: PlacedRunPaneRecord, options: { sshAccess?: PlacementMachineAccess }): Promise<Host> {
 	const { machine } = record;
-	if (machine.provider === "rex") return (await import("./rex-pane-host.ts")).recordedRexPaneHost(record.identity.session, options) as unknown as Host;
-	if (machine.provider === "herdr") return (await import("./herdr-pane-host.ts")).herdrPaneHost as unknown as Host;
-	if (machine.provider === "herdr-core") return (await import("./herdr-core-host.ts")).herdrCoreHost as unknown as Host;
-	return undefined;
+	if (machine.provider === "rex") return (await import("./rex-pane-host.ts")).recordedRexPaneHost(record.identity.session, options);
+	if (machine.provider === "herdr") return (await import("./herdr-pane-host.ts")).herdrPaneHost;
+	if (machine.provider === "herdr-core") return (await import("./herdr-core-host.ts")).herdrCoreHost;
+	// The record is read from disk, so its provider may be one this version does not know.
+	throw new Error(`no pane host for machine provider '${record.machine.provider}'`);
 }
 
 const MISSING = /not[ _-]?found|unknown|no such|missing|does not exist/iu;
@@ -80,7 +83,7 @@ const MISSING = /not[ _-]?found|unknown|no such|missing|does not exist/iu;
  */
 export async function paneConfirmedGone(host: Host, connection: PlacementSockets, record: PlacedRunPaneRecord): Promise<boolean> {
 	try {
-		const panes = await host.panes(connection, record.identity) as { agents?: Array<{ terminal_id?: string; pane_id?: string }>; terminals?: Array<{ address?: string; state?: string } | undefined> };
+		const panes = await host.panes(connection, record.identity) as Partial<HerdrPaneCandidate & HerdrCoreCandidate>;
 		if (record.machine.provider === "herdr" && Array.isArray(panes.agents)) return !panes.agents.some((agent) => agent.terminal_id === record.identity.terminalId || agent.pane_id === record.identity.paneId);
 		if (record.machine.provider === "herdr-core" && Array.isArray(panes.terminals)) { const terminal = panes.terminals[0]; return !terminal || terminal.address !== record.identity.terminalId || terminal.state !== "live"; }
 		return false;
@@ -95,12 +98,11 @@ export async function paneConfirmedGone(host: Host, connection: PlacementSockets
  * A pane the user already closed counts as closed. Each closed pane is marked closed in its journal record.
  * Throws when the journal cannot be read.
  */
-export async function closePlacedRunPanes(match: PlacedRunPaneMatch, deps: { journalDir?: string; hostFor?: (record: PlacedRunPaneRecord) => Promise<Host | undefined>; sshAccess?: PlacementMachineAccess; confirmGone?: typeof paneConfirmedGone } = {}): Promise<{ closed: number; failures: string[] }> {
+export async function closePlacedRunPanes(match: PlacedRunPaneMatch, deps: { journalDir?: string; hostFor?: (record: PlacedRunPaneRecord) => Promise<Host>; sshAccess?: PlacementMachineAccess; confirmGone?: typeof paneConfirmedGone } = {}): Promise<{ closed: number; failures: string[] }> {
 	const failures: string[] = []; let closed = 0;
 	for (const record of openPlacedRunPanes(match, deps.journalDir)) {
 		try {
-			const host = await (deps.hostFor ? deps.hostFor(record) : hostFor(record, deps.sshAccess ? { sshAccess: deps.sshAccess } : {}));
-			if (!host) throw new Error(`no pane host for machine provider '${record.machine.provider}'`);
+			const host = await (deps.hostFor ? deps.hostFor(record) : hostFor(record, deps));
 			const connection = await host.connect(record.machine);
 			try {
 				try {

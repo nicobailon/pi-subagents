@@ -984,7 +984,7 @@ export function plainPackageIdentity(source: string): string | undefined {
 export function configuredPackageIdentities(cwd: string, projectTrusted: boolean): Set<string> {
 	type Entry = string | Record<string, unknown>;
 	const read = (file: string, keep: "first" | "last") => {
-		const packages = (readSettingsFileStrict(file) as { packages?: unknown }).packages;
+		const packages = readSettingsFileStrict(file).packages;
 		const entries = new Map<string, Entry>();
 		for (const entry of Array.isArray(packages) ? packages as unknown[] : []) {
 			const source = typeof entry === "string" ? entry : typeof entry === "object" && entry !== null && "source" in entry && typeof entry.source === "string" ? entry.source : undefined;

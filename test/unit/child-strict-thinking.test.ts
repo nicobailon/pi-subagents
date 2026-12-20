@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { createDefaultChildSessionFactory, type ChildSessionLaunch, type PiCodingAgentModule } from "../../src/runs/shared/child-session.ts";
-import { assertChildThinkingApplied, assertPlacedChildThinkingApplied, childStrictThinking } from "../../src/shared/child-strict-thinking.ts";
+import { assertChildThinkingApplied, assertPlacedChildThinkingApplied } from "../../src/shared/child-strict-thinking.ts";
 
 const STRICT = { PI_SUBAGENT_STRICT_THINKING: "1" };
 
@@ -9,18 +9,11 @@ function session(thinkingLevel: string) {
 	return { thinkingLevel, model: { provider: "acme", id: "m" }, getAvailableThinkingLevels: () => ["low", "medium"] };
 }
 
-describe("childStrictThinking", () => {
-	it("is off unless set to 1", () => {
-		assert.equal(childStrictThinking({}), false);
-		assert.equal(childStrictThinking({ PI_SUBAGENT_STRICT_THINKING: "" }), false);
-		assert.equal(childStrictThinking({ PI_SUBAGENT_STRICT_THINKING: "true" }), false);
-		assert.equal(childStrictThinking(STRICT), true);
-	});
-});
-
 describe("assertChildThinkingApplied", () => {
-	it("keeps Pi's adjustment when strict thinking is off", () => {
+	it("keeps Pi's adjustment when strict thinking is off (set to anything but 1)", () => {
 		assert.doesNotThrow(() => assertChildThinkingApplied({ requested: "high", session: session("medium"), env: {} }));
+		assert.doesNotThrow(() => assertChildThinkingApplied({ requested: "high", session: session("medium"), env: { PI_SUBAGENT_STRICT_THINKING: "" } }));
+		assert.doesNotThrow(() => assertChildThinkingApplied({ requested: "high", session: session("medium"), env: { PI_SUBAGENT_STRICT_THINKING: "true" } }));
 	});
 
 	it("refuses an adjusted level when strict thinking is on, naming the supported levels", () => {

@@ -699,11 +699,7 @@ function effectiveAcceptanceLabel(agent: AgentConfig): string | undefined {
 	if (agent.defaultAcceptance === undefined && !agent.acceptanceRole) return undefined;
 	// External runners return before acceptance is evaluated; their prompt carries the instructions but the host checks nothing.
 	if ((agent.runner?.type ?? "pi") !== "pi") return undefined;
-	const effective = resolveEffectiveAcceptance({
-		agentName: agent.name,
-		...(agent.acceptanceRole ? { acceptanceRole: agent.acceptanceRole } : {}),
-		...(agent.defaultAcceptance !== undefined ? { explicit: agent.defaultAcceptance } : {}),
-	});
+	const effective = resolveEffectiveAcceptance({ agentName: agent.name, acceptanceRole: agent.acceptanceRole, explicit: agent.defaultAcceptance });
 	return `Effective acceptance (single launch): ${effective.level}`;
 }
 

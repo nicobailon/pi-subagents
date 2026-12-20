@@ -488,8 +488,8 @@ describe("subagent wait action", () => {
 		const pi = { events: { on: () => () => {} }, on: () => {} } as never;
 		const wait = createWaitExecute(pi, makeState("sess-1"));
 
-		const first = await wait("call-1", { id: runId }, undefined, undefined, undefined);
-		const repeated = await wait("call-2", { id: runId }, undefined, undefined, undefined);
+		const first = await wait({ id: runId }, undefined, undefined, undefined);
+		const repeated = await wait({ id: runId }, undefined, undefined, undefined);
 
 		assert.equal(first.usage?.totalTokens, 150);
 		assert.match(textOf(repeated), /is terminal/);
@@ -517,10 +517,10 @@ describe("subagent wait action", () => {
 
 		// An interrupt publishes a paused result before the children report their usage.
 		publish("paused");
-		const paused = await wait("call-1", { id: runId }, undefined, undefined, undefined);
+		const paused = await wait({ id: runId }, undefined, undefined, undefined);
 		publish("complete", { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1 });
-		const final = await wait("call-2", { id: runId }, undefined, undefined, undefined);
-		const repeated = await wait("call-3", { id: runId }, undefined, undefined, undefined);
+		const final = await wait({ id: runId }, undefined, undefined, undefined);
+		const repeated = await wait({ id: runId }, undefined, undefined, undefined);
 
 		assert.equal(paused.usage, undefined);
 		assert.equal(final.usage?.totalTokens, 150);
@@ -584,10 +584,10 @@ describe("subagent wait action", () => {
 		const wait = createWaitExecute(pi, makeState("sess-1"));
 
 		publish("paused", 40, 20);
-		await wait("call-1", { id: runId }, undefined, undefined, undefined);
+		await wait({ id: runId }, undefined, undefined, undefined);
 		publish("complete", 100, 50);
-		const final = await wait("call-2", { id: runId }, undefined, undefined, undefined);
-		const repeated = await wait("call-3", { id: runId }, undefined, undefined, undefined);
+		const final = await wait({ id: runId }, undefined, undefined, undefined);
+		const repeated = await wait({ id: runId }, undefined, undefined, undefined);
 
 		assert.deepEqual(records.map(({ provider, model, usage, note }) => ({ provider, model, input: usage.input, output: usage.output, note })), [
 			{ provider: "openai", model: "gpt-5", input: 40, output: 20, note: `worker ${runId}` },
