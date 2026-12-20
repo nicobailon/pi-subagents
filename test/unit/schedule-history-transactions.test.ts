@@ -91,6 +91,27 @@ it("keeps concurrent skip and active receipts so completion still matches", { ti
 	}
 });
 
+it("keeps a completion to retry when another session holds the schedule's lease", async () => {
+	const { root, ctx, manager, dir, read } = setup("schedule-lease-busy-");
+	let release = () => {};
+	try {
+		await manager.handleToolCall({ action: "schedule.create", id: "check", every: "1h", workflowScript: "return 1" }, ctx);
+		await manager.handleToolCall({ action: "schedule.run", id: "check" }, ctx);
+		const lease = path.join(fs.realpathSync.native(path.dirname(dir)), ".check.write-lock");
+		fs.mkdirSync(lease);
+		fs.writeFileSync(path.join(lease, "owner.json"), JSON.stringify({ token: "other-session", pid: process.pid, hostname: os.hostname() }));
+		release = () => fs.rmSync(lease, { recursive: true, force: true });
+		// The result watcher retries an observer that throws, and only for a run that is still observed.
+		assert.throws(() => manager.handleAsyncCompletion({ id: "attached", success: true }), /Timed out waiting for another process/);
+		assert.deepEqual([...manager.observedCompletionRunIds()], ["attached"]);
+		release();
+		manager.handleAsyncCompletion({ id: "attached", success: true });
+		assert.equal(read("schedule.json").activeRunId, undefined);
+		assert.equal(read(path.join("runs", "run-1.json")).state, "completed");
+		assert.deepEqual([...manager.observedCompletionRunIds()], []);
+	} finally { release(); manager.stop(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 it("keeps and completes an active run that history.json no longer lists", async () => {
 	const { root, ctx, manager, create, dir, read } = setup("schedule-receipt-proof-");
 	const restored = create();

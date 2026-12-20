@@ -7,7 +7,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getProjectSubagentsDir } from "../../shared/artifacts.ts";
 import { writePrivateAtomicJson } from "../../shared/atomic-json.ts";
-import { withFileLease } from "../../shared/file-lease.ts";
+import { FileLeaseBusyError, withFileLease } from "../../shared/file-lease.ts";
 import { shortenPath } from "../../shared/formatters.ts";
 import type { AsyncStatus, Details, ExtensionConfig } from "../../shared/types.ts";
 import type { SubagentParamsLike } from "../foreground/subagent-executor.ts";
@@ -683,6 +683,9 @@ export class ScheduledRunManager {
 					this.finishRun(store, schedule, run, data.success === true, typeof data.summary === "string" ? data.summary : undefined);
 					return;
 				} catch (error) {
+					// The schedule's lease stayed busy before the outcome was saved, so the run is still observed:
+					// throw, and the result watcher retries an observer that throws.
+					if (error instanceof FileLeaseBusyError && this.observedAsyncIds.has(asyncId)) throw error;
 					// Runs on every async completion, so the key holds no error text: one warning per record.
 					this.deps.reportWarning?.(`Failed to inspect schedule '${id}' in '${store.root}': ${errorText(error)}`, `schedule-record:${store.root}:${id}`);
 				}
@@ -1137,7 +1140,6 @@ export class ScheduledRunManager {
 	 */
 	private finishRun(store: ScheduleStore, schedule: ScheduleRecord, run: ScheduleRunRecord, success: boolean, error?: string, releaseOnly = false): ScheduleRecord | undefined {
 		const now = this.now();
-		if (run.asyncId) this.observedAsyncIds.delete(run.asyncId);
 		const released = store.update(schedule.id, (latest) => {
 			if (latest?.activeRunId !== run.id) return undefined;
 			const next = nextRunAt(latest);
@@ -1160,6 +1162,8 @@ export class ScheduledRunManager {
 			store.write(latest);
 			return { schedule: latest, skipped };
 		});
+		// Only now: until the release is saved, a retried completion must still reach this run.
+		if (run.asyncId) this.observedAsyncIds.delete(run.asyncId);
 		// The session that released this run recorded its outcome.
 		if (releaseOnly && !released) return undefined;
 		run.state = success ? "completed" : "failed_run";

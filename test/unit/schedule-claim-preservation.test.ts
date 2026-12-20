@@ -8,7 +8,9 @@ import { createScheduledRunManager, scheduledRunStorePath } from '../../src/runs
 // Each test lets another session change the store while this session sits between reading a schedule and changing it.
 const t0 = Date.parse('2030-01-01T00:00:00Z');
 async function setup(trigger, action) {
-    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pi-claim-boundary-')));
+    // The native realpath, as withFileLease resolves the lease path: on Windows it expands 8.3 short names
+    // such as RUNNER~1, which the JS realpath keeps, so a hook matching the short spelling never fires.
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pi-claim-boundary-')));
     const project = path.join(root, 'project');
     fs.mkdirSync(project);
     const storeRoot = path.join(root, 'stores');
