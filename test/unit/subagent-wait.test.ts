@@ -527,6 +527,78 @@ describe("subagent wait action", () => {
 		assert.equal(repeated.usage, undefined);
 	});
 
+	it("records collected child usage per provider/model and keeps only unattributed usage on the result", async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-usage-attribution-"));
+		try {
+			const asyncRoot = path.join(root, "runs");
+			const resultsDir = path.join(root, "results");
+			fs.mkdirSync(resultsDir, { recursive: true });
+			const state = makeState("sess-1");
+			const records: Array<{ kind: string; provider: string; model: string; usage: { input: number; output: number; totalTokens: number; cost: { total: number } }; note?: string }> = [];
+			writeStatus(asyncRoot, "run-a", "running", { sessionId: "sess-1", pid: 999999 });
+			const result = await waitForSubagents({ all: true }, undefined, baseDeps(root, state, {
+				usageRecorder: { appendUsage: (record) => records.push(record) },
+				sleep: async () => {
+					writeStatus(asyncRoot, "run-a", "complete", { sessionId: "sess-1" });
+					fs.writeFileSync(path.join(resultsDir, "run-a.json"), JSON.stringify({
+						id: "run-a",
+						runId: "run-a",
+						sessionId: "sess-1",
+						agent: "workflow",
+						mode: "workflow",
+						state: "complete",
+						success: true,
+						results: [
+							{ agent: "reviewer", success: true, model: "openai/gpt-5:high", usage: { input: 100, output: 50, cacheRead: 25, cacheWrite: 5, cost: 0.001, turns: 1 } },
+							{ agent: "scout", success: true, model: "local-model", usage: { input: 7, output: 3, cacheRead: 0, cacheWrite: 0, cost: 0.0002, turns: 1 } },
+						],
+					}), "utf-8");
+				},
+			}));
+
+			assert.deepEqual(records.map(({ kind, provider, model, usage, note }) => ({ kind, provider, model, totalTokens: usage.totalTokens, cost: usage.cost.total, note })), [{ kind: "subagent", provider: "openai", model: "gpt-5", totalTokens: 180, cost: 0.001, note: "reviewer run-a" }]);
+			assert.deepEqual(result.usage, { input: 7, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.0002 } });
+			assert.deepEqual(result.details.completions?.[0]?.results?.map((child) => child.usage?.input), [100, 7]);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("records through the wait tool only each run's undelivered per-model usage", async () => {
+		const runId = `run-record-delta-${randomUUID()}`;
+		const publish = (state: AsyncStatus["state"], input: number, output: number): void => {
+			writeStatus(DIRS.async, runId, state, { sessionId: "sess-1" });
+			fs.mkdirSync(DIRS.results, { recursive: true });
+			fs.writeFileSync(path.join(DIRS.results, `${runId}.json`), JSON.stringify({
+				id: runId,
+				runId,
+				sessionId: "sess-1",
+				mode: "single",
+				state,
+				success: state === "complete",
+				results: [{ agent: "worker", success: state === "complete", model: "openai/gpt-5", usage: { input, output, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 1 } }],
+			}), "utf-8");
+		};
+		const records: Array<{ provider: string; model: string; usage: { input: number; output: number }; note?: string }> = [];
+		const pi = { events: { on: () => () => {} }, on: () => {}, appendUsage: (record: (typeof records)[number]) => records.push(record) } as never;
+		const wait = createWaitExecute(pi, makeState("sess-1"));
+
+		publish("paused", 40, 20);
+		await wait("call-1", { id: runId }, undefined, undefined, undefined);
+		publish("complete", 100, 50);
+		const final = await wait("call-2", { id: runId }, undefined, undefined, undefined);
+		const repeated = await wait("call-3", { id: runId }, undefined, undefined, undefined);
+
+		assert.deepEqual(records.map(({ provider, model, usage, note }) => ({ provider, model, input: usage.input, output: usage.output, note })), [
+			{ provider: "openai", model: "gpt-5", input: 40, output: 20, note: `worker ${runId}` },
+			{ provider: "openai", model: "gpt-5", input: 60, output: 30, note: `worker ${runId}` },
+		]);
+		assert.equal(final.usage, undefined);
+		assert.equal(repeated.details.completions?.[0]?.runId, runId);
+		assert.equal(repeated.usage, undefined);
+		assert.equal(final.details.completions?.[0]?.results?.[0]?.usage?.input, 100);
+	});
+
 	it("surfaces bounded recovery guidance for a failed completion", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-recovery-completion-"));
 		try {

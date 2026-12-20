@@ -81,7 +81,7 @@ import { normalizeExtensionBindings, type ExtensionBindings } from "../shared/ex
 import { assertRequiredChildExtensionsAdmitted, hasMandatoryRequiredChildExtensions, readRetainedRequiredChildExtensions, resolveRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
 import { capInlineOutput, finalizeSingleOutput, injectSingleOutputInstruction, normalizeSingleOutputOverride, outputPathMappingFromTask, resolveSingleOutputPath, validateFileOnlyOutputMode } from "../shared/single-output.ts";
 import { cleanupStructuredOutputRuntime, createStructuredOutputRuntime } from "../shared/structured-output.ts";
-import { compactForegroundDetails, getSingleResultOutput, PROMPT_REDACTED, readStatus, resolveChildCwd, sumResultsCost, sumResultsUsage, toAgentToolUsage } from "../../shared/utils.ts";
+import { attributeChildUsage, compactForegroundDetails, getSingleResultOutput, PROMPT_REDACTED, readStatus, resolveChildCwd, sumResultsCost, sumResultsUsage, toAgentToolUsage, type ChildUsageRecorder } from "../../shared/utils.ts";
 import { discardPreservedWorktrees, formatParallelHandoffError, formatParallelHandoffReference, protectRetainedWorktreeForResume, formatStoredParallelHandoffCleanup, parallelHandoffPath, readParallelHandoffManifest, recordParallelHandoffMerge, recordParallelHandoffSupersession, writeParallelHandoffGroup, writeWorktreeSetupHandoff } from "../shared/parallel-handoff.ts";
 import { summarizeContextModes, type ContextMode, type ContextSummary } from "../shared/context-mode.ts";
 import {
@@ -3440,7 +3440,7 @@ function withResolvedContext(
 	};
 }
 
-function withAggregatedToolUsage(result: AgentToolResult<Details>): AgentToolResult<Details> {
+function withAggregatedToolUsage(result: AgentToolResult<Details>, recorder: ChildUsageRecorder): AgentToolResult<Details> {
 	const highWarnings = result.details.results.flatMap((child) => child.watchdog?.warnings?.filter((warning) => warning.importance === "high") ?? []);
 	const projected: AgentToolResult<Details> = {
 		...result,
@@ -3451,7 +3451,7 @@ function withAggregatedToolUsage(result: AgentToolResult<Details>): AgentToolRes
 		},
 	};
 	if (projected.details.results.length === 0) return projected;
-	const usage = sumResultsUsage(projected.details.results);
+	const usage = attributeChildUsage(projected.details.results.map((child) => ({ ...child, runId: child.runId ?? projected.details.runId })), recorder);
 	return usage.input !== 0 || usage.output !== 0 || usage.cacheRead !== 0 || usage.cacheWrite !== 0 || usage.cost !== 0 || usage.turns !== 0
 		? { ...projected, usage: toAgentToolUsage(usage) }
 		: projected;
@@ -5138,12 +5138,15 @@ function workflowChildResult(
 	};
 }
 
-function workflowChildAccountingFields(child: WorkflowScriptChildResult): { usage?: Usage; sessionFile?: string; recovery?: import("../../shared/types.ts").AcceptanceRecoveryMetadata } {
+function workflowChildAccountingFields(child: WorkflowScriptChildResult): { usage?: Usage; model?: string; sessionFile?: string; recovery?: import("../../shared/types.ts").AcceptanceRecoveryMetadata } {
 	if (!child.results?.length) return {};
 	const usage = sumResultsUsage(child.results);
+	// subagent_wait records usage per model; summed usage from rounds on different models has no single one.
+	const models = new Set(child.results.flatMap((result) => result.model ? [result.model] : []));
 	const sessionFile = child.results.find((result) => result.sessionFile)?.sessionFile;
 	return {
 		...(usage.input !== 0 || usage.output !== 0 || usage.cacheRead !== 0 || usage.cacheWrite !== 0 || usage.cost !== 0 || usage.turns !== 0 ? { usage } : {}),
+		...(models.size === 1 ? { model: [...models][0] } : {}),
 		...(sessionFile ? { sessionFile } : {}),
 		...(child.recovery ? { recovery: child.recovery } : {}),
 	};
@@ -8682,6 +8685,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		}, contextPolicy.contextSummary);
 	};
 
+	// SAFETY: Pi 1.10 adds appendUsage to ExtensionAPI; the 1.2 dev types lack it, so it stays optional.
+	const usageRecorder = deps.pi as ChildUsageRecorder;
+
 	const executeWithSingleDispatchGuard = async (
 		id: string,
 		params: SubagentParamsLike,
@@ -8691,15 +8697,15 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 	): Promise<AgentToolResult<Details>> => {
 		const normalizedAction = typeof params.action === "string" ? params.action.trim() : params.action;
 		const requestParams = normalizedAction ? { ...params, action: normalizedAction } : params;
-		if (normalizedAction) return execute(id, requestParams, signal, onUpdate, ctx).then(withAggregatedToolUsage);
+		if (normalizedAction) return execute(id, requestParams, signal, onUpdate, ctx).then((result) => withAggregatedToolUsage(result, usageRecorder));
 		const { depth } = checkSubagentDepth(deps.config.maxSubagentDepth, deps.childRuntime);
 		const dispatchParams = applyForceTopLevelAsyncOverride(requestParams, depth, deps.config.forceTopLevelAsync === true);
 		const runsForeground = dispatchParams.clarify === true || (dispatchParams.async ?? deps.asyncByDefault) !== true;
-		if (!runsForeground) return execute(id, requestParams, signal, onUpdate, ctx).then(withAggregatedToolUsage);
+		if (!runsForeground) return execute(id, requestParams, signal, onUpdate, ctx).then((result) => withAggregatedToolUsage(result, usageRecorder));
 		if (deps.state.subagentInProgress === true) return duplicateSubagentCallResult(requestParams);
 		deps.state.subagentInProgress = true;
 		try {
-			return withAggregatedToolUsage(await execute(id, requestParams, signal, onUpdate, ctx));
+			return withAggregatedToolUsage(await execute(id, requestParams, signal, onUpdate, ctx), usageRecorder);
 		} finally {
 			deps.state.subagentInProgress = false;
 		}
@@ -8855,7 +8861,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		if (allowZeroToolBudget) delegatedZeroToolBudgets.add(delegatedParams);
 		if (workflowPermit) workflowPermitContexts.set(delegatedParams, { root: workflowPermit });
 		delegatedExecutions.add(delegatedParams);
-		return withAggregatedToolUsage(await execute(id, delegatedParams, signal, onUpdate, ctx));
+		return withAggregatedToolUsage(await execute(id, delegatedParams, signal, onUpdate, ctx), usageRecorder);
 	};
 
 	const executeScheduled = (

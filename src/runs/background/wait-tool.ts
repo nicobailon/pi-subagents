@@ -4,6 +4,7 @@ import type { Details, SubagentState, Usage } from "../../shared/types.ts";
 import { waitForSubagents, type SubagentWaitParams } from "./subagent-wait.ts";
 import type { WaitSubscriptionManager } from "./wait-subscriptions.ts";
 import { finalizeToolResult } from "../../extension/tool-result.ts";
+import type { ChildUsageRecorder } from "../../shared/utils.ts";
 
 export type WaitExecute = (id: string, params: SubagentWaitParams, signal: AbortSignal | undefined, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext | undefined) => Promise<AgentToolResult<Details>>;
 
@@ -32,6 +33,8 @@ export function createWaitExecute(
 				hasPendingSupervisorRequest,
 				userInputSignal: userInput.signal,
 				usageDelivered,
+				// SAFETY: Pi 1.10 adds appendUsage to ExtensionAPI; the 1.2 dev types lack it, so it stays optional.
+				usageRecorder: pi as ChildUsageRecorder,
 				onUpdate,
 				...(subscriptions && ctx?.hasUI ? { subscribe: (input) => subscriptions.arm(input) } : {}),
 			}));

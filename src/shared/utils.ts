@@ -6,6 +6,7 @@ import { closedAcceptanceReportFences } from "./acceptance-report-fences.ts";
 import { previewDisplayText, sanitizeDisplayText, truncateDisplayText } from "./display-text.ts";
 import { formatToolCall } from "./formatters.ts";
 import type { AgentProgress, AsyncStatus, Details, DisplayItem, ErrorInfo, NestedRunSummary, SingleResult, ToolCallSummary, Usage } from "./types.ts";
+import { splitKnownThinkingSuffix } from "./model-info.ts";
 import { validateAsyncStatusLaneMetadata } from "../runs/shared/lane-metadata.ts";
 import { ERROR_REPLY_TEXT_SEPARATOR } from "../runs/shared/model-resolution.ts";
 
@@ -392,6 +393,36 @@ export function toAgentToolUsage(usage: Usage): PiUsage {
 		totalTokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: usage.cost },
 	};
+}
+
+/** `pi.appendUsage` from Pi 1.10; on older hosts all child usage stays on the tool result. */
+export interface ChildUsageRecorder {
+	appendUsage?(record: { kind: string; provider: string; model: string; usage: PiUsage; note?: string }): void;
+}
+
+/**
+ * Records each child's usage in the parent session under the provider/model that ran it, so
+ * `/session` attributes subagent spend per model. Returns the unattributed rest, which belongs on
+ * `toolResult.usage`; together they count every child exactly once.
+ */
+export function attributeChildUsage(children: ReadonlyArray<{ agent?: string; runId?: string; model?: string; usage?: Usage }>, recorder: ChildUsageRecorder | undefined): Usage {
+	const residual: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
+	for (const child of children) {
+		const usage = child.usage;
+		if (!usage || (usage.input === 0 && usage.output === 0 && usage.cacheRead === 0 && usage.cacheWrite === 0 && usage.cost === 0 && usage.turns === 0)) continue;
+		const model = child.model ? splitKnownThinkingSuffix(child.model).baseModel : "";
+		const slash = model.indexOf("/");
+		if (recorder?.appendUsage && slash > 0 && slash < model.length - 1) {
+			try {
+				recorder.appendUsage({ kind: "subagent", provider: model.slice(0, slash), model: model.slice(slash + 1), usage: toAgentToolUsage(usage), note: [child.agent, child.runId].filter(Boolean).join(" ") });
+				continue;
+			} catch (error) {
+				console.error(`Failed to record ${child.agent ?? "subagent"} usage under ${model}; it stays on the tool result:`, error);
+			}
+		}
+		for (const key of ["input", "output", "cacheRead", "cacheWrite", "cost", "turns"] as const) residual[key] += usage[key];
+	}
+	return residual;
 }
 
 function addNestedCost(total: NonNullable<Details["totalCost"]>, children: NestedRunSummary[] | undefined): void {

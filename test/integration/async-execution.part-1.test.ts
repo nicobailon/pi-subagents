@@ -29,6 +29,7 @@ import {
 } from "../support/async-execution-fixture.ts";
 import { recoveryDescriptorPath } from "../../src/runs/shared/run-launch-folder.ts";
 import { readSessionMessagesTail } from "../../src/runs/background/fleet-view.ts";
+import { createWaitExecute } from "../../src/runs/background/wait-tool.ts";
 
 describe("async execution utilities", { skip: !available ? "pi packages not available" : undefined }, () => {
 	installAsyncExecutionHooks();
@@ -313,6 +314,31 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		assert.equal(result.results[0]?.output, "workflow child completed");
 		assert.equal(mockPi.callCount(), 1);
 		assert.ok(diagnostics.some(([message]) => message === "Failed to emit async workflow start event:"));
+	});
+
+	it("records an async workflow child's usage under its model when subagent_wait collects the workflow", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
+		const executor = makeLifecycleExecutor(createEventBus());
+		const context = makeMinimalCtx(tempDir);
+		mockPi.onCall({ output: "workflow child counted" });
+		const launch = await executor.execute(
+			"workflow-usage-model",
+			{ workflowScript: `return await runs.run("child", { agent: "worker", task: "Count usage" });`, async: true, mission: false },
+			new AbortController().signal,
+			undefined,
+			context,
+		);
+		const runId = launch.details.asyncId;
+		assert.ok(runId);
+		await waitForAsyncResultFile(runId);
+		const records: Array<{ provider: string; model: string; usage: { input: number } }> = [];
+		const pi = { events: createEventBus(), on: () => {}, appendUsage: (record: (typeof records)[number]) => records.push(record) } as never;
+		const wait = createWaitExecute(pi, { baseCwd: tempDir, currentSessionId: context.sessionManager.getSessionId(), asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null });
+
+		const collected = await wait("wait-workflow-usage", { id: runId }, undefined, undefined, undefined);
+
+		assert.equal(collected.details.completions?.[0]?.runId, runId, JSON.stringify(collected.content));
+		assert.deepEqual(records.map(({ provider, model, usage }) => ({ provider, model, input: usage.input })), [{ provider: "mock", model: "test-model", input: 100 }]);
+		assert.equal(collected.usage, undefined);
 	});
 
 	it("continues workflow child execution when a child-status subscriber throws", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async (t) => {
