@@ -50,7 +50,7 @@ import {
 	type SequentialStep,
 } from "../../shared/settings.ts";
 import { normalizeSkillInput } from "../../agents/skills.ts";
-import { buildAsyncRunnerSteps, DEFAULT_ASYNC_TIMEOUT_MS, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
+import { buildAsyncRunnerSteps, DEFAULT_ASYNC_TIMEOUT_MS, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerPreflight, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
 import { updateActiveRunIndex } from "../background/active-run-index.ts";
 import { steeringReceipt } from "../background/steering.ts";
 import type { WaitExecute } from "../background/wait-tool.ts";
@@ -2289,11 +2289,8 @@ async function resumeAsyncRun(input: {
 			};
 		}
 		if (!isAsyncAvailable()) {
-			return {
-				content: [{ type: "text", text: "Async mode requires upstream jiti for TypeScript execution but it could not be found. Ensure the pi-subagents package dependencies are installed." }],
-				isError: true,
-				details: { mode: "chain", results: [] },
-			};
+			const preflight = resolveAsyncRunnerPreflight();
+			if ("error" in preflight) return { content: [{ type: "text", text: preflight.error }], isError: true, details: { mode: "chain", results: [] } };
 		}
 		const acceptanceErrors = validateExecutionAcceptance(projectEffectiveAcceptanceSchemas(input.params, agents));
 		if (acceptanceErrors.length > 0) {
@@ -3829,11 +3826,8 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 
 
 	if (!isAsyncAvailable()) {
-		return {
-			content: [{ type: "text", text: "Async mode requires upstream jiti for TypeScript execution but it could not be found. Ensure the pi-subagents package dependencies are installed." }],
-			isError: true,
-			details: { mode: "single" as const, results: [] },
-		};
+		const preflight = resolveAsyncRunnerPreflight();
+		if ("error" in preflight) return { content: [{ type: "text", text: preflight.error }], isError: true, details: { mode: "single" as const, results: [] } };
 	}
 	const id = data.asyncRunId;
 	const parentModel = data.parentModel;

@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { discoverAgentsAll, type AgentSource } from "../agents/agents.ts";
-import { isAsyncAvailable } from "../runs/background/async-execution.ts";
+import { resolveAsyncRunnerPreflight } from "../runs/background/async-execution.ts";
 import { formatSpawnBudgetSummary } from "../runs/shared/spawn-budget.ts";
 import { toolCall } from "../shared/tool-call.ts";
 import { diagnoseIntercomBridge, type IntercomBridgeDiagnostic } from "../intercom/intercom-bridge.ts";
@@ -26,7 +26,8 @@ interface DoctorPaths {
 }
 
 interface DoctorDeps {
-	isAsyncAvailable: () => boolean;
+	/** Returns the blocking reason when async launch is unavailable, or undefined when it is available. */
+	asyncUnavailableReason: () => string | undefined;
 	discoverAgentsAll: typeof discoverAgentsAll;
 	discoverAvailableSkills: typeof discoverAvailableSkills;
 	diagnoseIntercomBridge: typeof diagnoseIntercomBridge;
@@ -59,7 +60,10 @@ function defaultPaths(): DoctorPaths {
 }
 
 const DEFAULT_DEPS: DoctorDeps = {
-	isAsyncAvailable,
+	asyncUnavailableReason: () => {
+		const preflight = resolveAsyncRunnerPreflight();
+		return "error" in preflight ? preflight.error : undefined;
+	},
 	discoverAgentsAll,
 	discoverAvailableSkills,
 	diagnoseIntercomBridge,
@@ -235,7 +239,10 @@ export function buildDoctorReport(input: DoctorReportInput): string {
 		"",
 		"Runtime",
 		`- cwd: ${input.cwd}`,
-		lineFromCheck("async support", () => `- async support: ${deps.isAsyncAvailable() ? "available" : "unavailable"}`),
+		lineFromCheck("async support", () => {
+			const unavailableReason = deps.asyncUnavailableReason();
+			return `- async support: ${unavailableReason ? `unavailable: ${unavailableReason}` : "available"}`;
+		}),
 		...formatSessionLines(input),
 		"",
 		"Filesystem",

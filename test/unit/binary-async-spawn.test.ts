@@ -145,7 +145,7 @@ test("pi-rust launches the binary bootstrap with a virtual SDK and no npm host",
 	fs.writeFileSync(binary, "", { mode: 0o755 });
 	const spawn = t.mock.method(childProcess, "spawn", () => { throw new Error("captured pi-rust spawn"); });
 	syncBuiltinESMExports();
-	const { executeAsyncSingle: launch, isAsyncAvailable } = await import("../../src/runs/background/async-execution.ts?pi-rust");
+	const { executeAsyncSingle: launch, isAsyncAvailable, resolveAsyncRunnerPreflight } = await import("../../src/runs/background/async-execution.ts?pi-rust");
 	const params = {
 		agent: "worker", task: "Inspect files", agentConfig: makeAgent("worker"),
 		ctx: { pi: { events: { emit() {} } }, cwd: root, currentSessionId: "pi-rust" },
@@ -153,6 +153,9 @@ test("pi-rust launches the binary bootstrap with a virtual SDK and no npm host",
 		shareEnabled: false, sessionRoot: path.join(root, "sessions"), maxSubagentDepth: 1, acceptance: false,
 	};
 	assert.equal(isAsyncAvailable(), true);
+	const availablePreflight = resolveAsyncRunnerPreflight();
+	if ("error" in availablePreflight) assert.fail(availablePreflight.error);
+	assert.equal(availablePreflight.binaryHost, binary);
 	const result = await launch("pi-rust-present", params);
 	assert.match(result.content[0]!.text, /captured pi-rust spawn/);
 	const [command, args, options] = spawn.mock.calls[0]!.arguments;
@@ -165,6 +168,9 @@ test("pi-rust launches the binary bootstrap with a virtual SDK and no npm host",
 	assert.equal(options.env.PI_SUBAGENTS_PI_CODING_AGENT_PACKAGE_ROOT, undefined);
 
 	fs.unlinkSync(binary);
+	const unavailablePreflight = resolveAsyncRunnerPreflight();
+	assert.ok("error" in unavailablePreflight);
+	assert.match(unavailablePreflight.error, /installed npm package.*neither is available/);
 	const missing = await launch("pi-rust-missing", params);
 	assert.match(missing.content[0]!.text, /installed npm package.*neither is available/);
 	assert.equal(spawn.mock.callCount(), 1);
