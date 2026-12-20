@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const tick = () => sleep(5);
 import registerNotify, { PENDING_NOTICE_ENTRY, unreplayedPendingNotices } from "../../src/runs/background/notify.ts";
 
-type Entry = { type: string; customType?: string; content?: unknown; data?: unknown };
+type Entry = { type: string; id?: string; customType?: string; content?: unknown; data?: unknown };
 
 // One session file shared by successive Pi processes. `appended` false is a busy parent:
 // Pi queues the notice as a steer, which it drops if the process ends before starting it.
@@ -25,10 +25,10 @@ function processOn(file: ReturnType<typeof session>, appended = false, manager =
 		events: { on: () => () => {} }, isHeld: () => false, on: () => () => {},
 		sendMessage(message: any, options: any) {
 			sent.push({ message, options });
-			if (appended) file.entries.push({ type: "custom_message", customType: message.customType, content: message.content });
+			if (appended) file.entries.push({ type: "custom_message", id: randomUUID(), customType: message.customType, content: message.content });
 			return appended;
 		},
-		appendEntry(customType: string, data: unknown) { file.entries.push({ type: "custom", customType, data }); },
+		appendEntry(customType: string, data: unknown) { file.entries.push({ type: "custom", id: randomUUID(), customType, data }); },
 	} as never, { currentSessionId: manager.getSessionId(), completionOwnerId: randomUUID() }, { batchConfig: { enabled: false }, ownership: { owns: () => true, claimedSessionIds: () => [] } });
 	return {
 		notifier, sent, manager,
@@ -125,8 +125,8 @@ it("keeps a queued notice through reload and records it when the session later q
 	assert.equal(reloaded.sent.length, 0, "reload does not resend");
 	reloaded.quit();
 	const [pending] = unreplayedPendingNotices(file.manager());
-	assert.equal(pending?.content, first.sent[0]!.message.content);
-	assert.deepEqual(pending?.details, first.sent[0]!.message.details);
+	assert.equal(pending?.message.content, first.sent[0]!.message.content);
+	assert.deepEqual(pending?.message.details, first.sent[0]!.message.details);
 });
 
 it("resends a notice Pi only queued when the Pi process that queued it crashed", async () => {
@@ -146,10 +146,30 @@ it("resends a notice Pi only queued when the Pi process that queued it crashed",
 	}
 });
 
+it("lets only one of two windows opening the session together resend a saved notice", async () => {
+	for (const ending of ["quit", "crash"] as const) {
+		const file = session();
+		const first = processOn(file);
+		first.bind();
+		await first.deliver();
+		// A crash runs no shutdown and leaves only the entry recorded when Pi queued the wake.
+		if (ending === "quit") first.quit();
+		const windows = [processOn(file, true), processOn(file, true)];
+		// Both windows read the session before either one's resend runs.
+		for (const window of windows) window.bind();
+		await tick();
+		try {
+			assert.deepEqual(windows.flatMap(({ sent }) => sent.map(({ message }) => message.content)), [first.sent[0]!.message.content], ending);
+		} finally {
+			for (const window of windows) window.quit();
+		}
+	}
+});
+
 it("leaves a recorded notice to the live Pi process that still queues it", async () => {
 	const file = session();
 	const sessionId = file.manager().getSessionId();
-	const notice = (content: string, pid: number) => ({ type: "custom", customType: PENDING_NOTICE_ENTRY, data: { message: { customType: "subagent-notify", content, display: true, details: { runs: [] } }, owner: { pid }, sessionId } });
+	const notice = (content: string, pid: number) => ({ type: "custom", id: randomUUID(), customType: PENDING_NOTICE_ENTRY, data: { message: { customType: "subagent-notify", content, display: true, details: { runs: [] } }, owner: { pid }, sessionId } });
 	file.entries.push(notice("queued by a live window", process.ppid), notice("queued by an exited window", spawnSync(process.execPath, ["-e", ""]).pid));
 	const opened = processOn(file, true);
 	opened.bind();

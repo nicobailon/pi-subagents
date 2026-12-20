@@ -4,7 +4,9 @@
  * observation channel, not a delivery acknowledgement.
  */
 
-import { statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { debuglog } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentBeforeSettleEvent, AgentBeforeSettleEventResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -15,7 +17,8 @@ import {
 	createCompletionBatcher,
 	resolveCompletionBatchConfig,
 } from "./completion-batcher.ts";
-import { SUBAGENT_ASYNC_COMPLETE_EVENT, SUBAGENT_FOREGROUND_COMPLETE_EVENT, type ChildWatchdogProgress, type ChildWatchdogWarningSummary, type ParallelHandoffReference, type ScheduleOrigin, type SubagentState } from "../../shared/types.ts";
+import { SUBAGENT_ASYNC_COMPLETE_EVENT, SUBAGENT_FOREGROUND_COMPLETE_EVENT, TEMP_ROOT_DIR, type ChildWatchdogProgress, type ChildWatchdogWarningSummary, type ParallelHandoffReference, type ScheduleOrigin, type SubagentState } from "../../shared/types.ts";
+import { tryLease } from "../../shared/file-lease.ts";
 import { safeTerminalText } from "../../shared/display-text.ts";
 import { COMPLETION_ACTION, type ParentWake } from "../../shared/parent-wake.ts";
 import { resolveSubagentResultStatus } from "../../intercom/result-intercom.ts";
@@ -626,7 +629,7 @@ const processCompletionSendRegistry = processGlobal[completionSendRegistrySymbol
 // Reload replaces extension instances, not Pi's session manager or queued wakes.
 // A manager can change sessions; retain wakes only while its UUID is unchanged.
 // `replay` holds the recorded notices a first bind owes until its deferred resend runs, so a reload before then still sends them.
-type QueuedWakes = { sessionId: string; wakes: string[]; unansweredCompletions: Map<string, { reminded: boolean }>; notices?: Map<string, SubagentNotifyMessage>; replay?: SubagentNotifyMessage[] };
+type QueuedWakes = { sessionId: string; wakes: string[]; unansweredCompletions: Map<string, { reminded: boolean }>; notices?: Map<string, SubagentNotifyMessage>; replay?: UnreplayedNotice[] };
 type SubagentNotifyMessage = { customType: "subagent-notify"; content: string; display: boolean; details: { runs: NotifyRunDetails[] } };
 const queuedWakesSymbol = Symbol.for("pi-subagents.queued-completion-wakes.v2");
 const wakeGlobal = globalThis as typeof globalThis & { [queuedWakesSymbol]?: WeakMap<object, QueuedWakes> };
@@ -651,8 +654,10 @@ export const PENDING_NOTICE_ENTRY = "subagent-notify-pending";
 // A queue-time entry also names the session it was queued in: /fork or /tree can copy or keep it without the
 // notice that started after it, so it counts only in that session and while no branch of it carries the notice.
 type PendingNoticeEntry = { message: SubagentNotifyMessage; owner?: RecordedPid; sessionId?: string };
-type NotifyEntry = { type: string; customType?: string; content?: unknown; data?: unknown };
+type NotifyEntry = { type: string; id: string; customType?: string; content?: unknown; data?: unknown };
 type NotifySession = { getSessionId(): string; getBranch(): unknown[]; getEntries?(): unknown[] };
+/** A pending notice to resend, with the session entry that recorded it. */
+export type UnreplayedNotice = { entryId: string; message: SubagentNotifyMessage };
 
 // Another live Pi process still holds that wake in its queue; its own shutdown or crash hands the notice on.
 function queuedElsewhere(owner: unknown): boolean {
@@ -663,23 +668,52 @@ const isNotice = (entry: NotifyEntry): entry is NotifyEntry & { content: string 
 	entry.type === "custom_message" && entry.customType === "subagent-notify" && typeof entry.content === "string";
 
 /** Pending notices on the active branch that no Pi delivered and no other live Pi process still queues. */
-export function unreplayedPendingNotices(session: NotifySession): SubagentNotifyMessage[] {
+export function unreplayedPendingNotices(session: NotifySession): UnreplayedNotice[] {
 	const sessionId = session.getSessionId();
 	const entries = session.getBranch() as NotifyEntry[];
 	const started = new Set(((session.getEntries?.() ?? entries) as NotifyEntry[]).filter(isNotice).map((entry) => entry.content));
-	const pending = new Map<string, PendingNoticeEntry>();
+	const pending = new Map<string, PendingNoticeEntry & { entryId: string }>();
 	for (const entry of entries) {
 		if (entry.type === "custom" && entry.customType === PENDING_NOTICE_ENTRY) {
 			const data = entry.data as Partial<PendingNoticeEntry> | undefined;
 			const message = data?.message;
 			if (message?.customType !== "subagent-notify" || typeof message.content !== "string") continue;
 			if (data?.owner !== undefined && (data.sessionId !== sessionId || started.has(message.content))) continue;
-			pending.set(message.content, { message, owner: data?.owner });
+			pending.set(message.content, { entryId: entry.id, message, owner: data?.owner });
 		} else if (isNotice(entry)) {
 			pending.delete(entry.content);
 		}
 	}
-	return [...pending.values()].filter((entry) => !queuedElsewhere(entry.owner)).map((entry) => entry.message);
+	return [...pending.values()].filter((entry) => !queuedElsewhere(entry.owner)).map(({ entryId, message }) => ({ entryId, message }));
+}
+
+// Only Pi processes open on the session together can hold the same read of an entry: one that opens it later reads
+// the claimer's newer entry or the started notice instead. A claim matters only while those processes run.
+const PENDING_NOTICE_CLAIMS_DIR = join(TEMP_ROOT_DIR, "pending-notice-claims");
+
+/**
+ * Claims the resend of one pending-notice entry across Pi processes and returns `done`, to call once Pi has the
+ * notice. Another process takes the claim over only if its holder dies before that, so a failed resend needs no release.
+ */
+function claimPendingNotice(sessionId: string, entryId: string): (() => void) | undefined {
+	const base = join(PENDING_NOTICE_CLAIMS_DIR, createHash("sha256").update(`${sessionId}\0${entryId}`).digest("hex"));
+	const donePath = `${base}.done`;
+	if (existsSync(donePath)) return undefined;
+	mkdirSync(PENDING_NOTICE_CLAIMS_DIR, { recursive: true });
+	const release = tryLease(`${base}.lock`);
+	if (!release) return undefined;
+	// A holder can mark the entry done and die between the check above and this lease.
+	if (existsSync(donePath)) {
+		release();
+		return undefined;
+	}
+	return () => {
+		try {
+			writeFileSync(donePath, "");
+		} catch (error) {
+			console.error("Failed to mark a resent subagent completion notice as resent; a Pi window that opened the session with this one may resend it again once this one exits:", error);
+		}
+	};
 }
 
 const HELD_COMPLETION_ACTION = "The user stopped the parent turn. Report these results at the user's next prompt and do not resume the stopped task unless asked.";
@@ -1034,9 +1068,18 @@ export default function registerSubagentNotify(
 	};
 
 	// Resend notices recorded in the session that no Pi delivered (at shutdown, or when queued before a crash); the wake is tracked like any other.
-	const replayNotices = (messages: SubagentNotifyMessage[]) => {
-		for (const message of messages) {
+	const replayNotices = (sessionId: string, notices: UnreplayedNotice[]) => {
+		for (const { entryId, message } of notices) {
 			if (unstartedWakes.includes(message.content)) continue;
+			// Another Pi window that opened the session may have read the same entry; only the claim holder resends it.
+			let resent: ReturnType<typeof claimPendingNotice>;
+			try {
+				resent = claimPendingNotice(sessionId, entryId);
+			} catch (error) {
+				console.error("Failed to claim an undelivered subagent completion notice recorded in the session; the next start retries it:", error);
+				continue;
+			}
+			if (!resent) continue;
 			const tracked = !pi.isHeld();
 			if (tracked) {
 				unstartedWakes.push(message.content);
@@ -1053,6 +1096,7 @@ export default function registerSubagentNotify(
 				if (pi.sendMessage(message, { triggerTurn: true }) && tracked) release();
 				// Recorded again under this process, so another process opening the session leaves this wake to it.
 				else if (tracked && unstartedWakes.includes(message.content)) recordQueuedNotice(message);
+				resent();
 			} catch (error) {
 				console.error("Failed to resend an undelivered subagent completion notice recorded in the session; the next start retries it:", error);
 				if (tracked) {
@@ -1174,7 +1218,7 @@ export default function registerSubagentNotify(
 			if (replay.length) (options.timers?.setTimeout ?? setTimeout)(() => {
 				if (disposed || boundSessionId !== sessionId) return;
 				delete retainedEntry.replay;
-				replayNotices(replay);
+				replayNotices(sessionId, replay);
 			}, 0);
 		},
 		sessionShutdown(reason) {
