@@ -170,7 +170,7 @@ export interface CompletionNotifier {
 	/** Releases a completion wake once Pi starts it (native message_start). */
 	messageStarted(message: AgentMessage): void;
 	/** Adopts wakes a reloaded notifier left queued for the same session manager and session UUID. */
-	bindSession(sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId"> & Partial<Pick<ExtensionContext["sessionManager"], "getBranch">>): void;
+	bindSession(sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId"> & Partial<Pick<ExtensionContext["sessionManager"], "getBranch" | "getEntries">>): void;
 	/** Unless the session is only reloading extensions, records the notices of wakes Pi never started in the session (resent on its next start) and drops the wakes. */
 	sessionShutdown(reason: string | undefined): void;
 	/** Send every batched completion now instead of waiting for its batch timer. */
@@ -648,23 +648,34 @@ function notifyRunDetails({ resultPreview: _preview, childOutputs, ...run }: Sub
  * Pi queues the wake, since a crash drops Pi's queue with no shutdown, and again without one at shutdown.
  */
 export const PENDING_NOTICE_ENTRY = "subagent-notify-pending";
-type PendingNoticeEntry = { message: SubagentNotifyMessage; owner?: RecordedPid };
+// A queue-time entry also names the session it was queued in: /fork or /tree can copy or keep it without the
+// notice that started after it, so it counts only in that session and while no branch of it carries the notice.
+type PendingNoticeEntry = { message: SubagentNotifyMessage; owner?: RecordedPid; sessionId?: string };
 type NotifyEntry = { type: string; customType?: string; content?: unknown; data?: unknown };
+type NotifySession = { getSessionId(): string; getBranch(): unknown[]; getEntries?(): unknown[] };
 
 // Another live Pi process still holds that wake in its queue; its own shutdown or crash hands the notice on.
 function queuedElsewhere(owner: unknown): boolean {
 	return isRecordedPid(owner) && owner.pid !== process.pid && checkRecordedPidLiveness(owner) !== "dead";
 }
 
-/** Pending notices that no later subagent-notify message in the session carries and no other live Pi process still queues. */
-export function unreplayedPendingNotices(entries: readonly NotifyEntry[]): SubagentNotifyMessage[] {
+const isNotice = (entry: NotifyEntry): entry is NotifyEntry & { content: string } =>
+	entry.type === "custom_message" && entry.customType === "subagent-notify" && typeof entry.content === "string";
+
+/** Pending notices on the active branch that no Pi delivered and no other live Pi process still queues. */
+export function unreplayedPendingNotices(session: NotifySession): SubagentNotifyMessage[] {
+	const sessionId = session.getSessionId();
+	const entries = session.getBranch() as NotifyEntry[];
+	const started = new Set(((session.getEntries?.() ?? entries) as NotifyEntry[]).filter(isNotice).map((entry) => entry.content));
 	const pending = new Map<string, PendingNoticeEntry>();
 	for (const entry of entries) {
 		if (entry.type === "custom" && entry.customType === PENDING_NOTICE_ENTRY) {
 			const data = entry.data as Partial<PendingNoticeEntry> | undefined;
 			const message = data?.message;
-			if (message?.customType === "subagent-notify" && typeof message.content === "string") pending.set(message.content, { message, owner: data?.owner });
-		} else if (entry.type === "custom_message" && entry.customType === "subagent-notify" && typeof entry.content === "string") {
+			if (message?.customType !== "subagent-notify" || typeof message.content !== "string") continue;
+			if (data?.owner !== undefined && (data.sessionId !== sessionId || started.has(message.content))) continue;
+			pending.set(message.content, { message, owner: data?.owner });
+		} else if (isNotice(entry)) {
 			pending.delete(entry.content);
 		}
 	}
@@ -908,8 +919,9 @@ export default function registerSubagentNotify(
 	// The result file is retired once Pi accepts the notice, so a queued wake lives only in Pi's memory until it starts.
 	// Pi appends the notice at message_end; that later subagent-notify message cancels this entry.
 	const recordQueuedNotice = (message: SubagentNotifyMessage) => {
+		if (boundSessionId === undefined) return;
 		try {
-			pi.appendEntry?.(PENDING_NOTICE_ENTRY, { message, owner: currentRecordedPid() } satisfies PendingNoticeEntry);
+			pi.appendEntry?.(PENDING_NOTICE_ENTRY, { message, owner: currentRecordedPid(), sessionId: boundSessionId } satisfies PendingNoticeEntry);
 		} catch (error) {
 			console.error("Failed to record a queued subagent completion notice in the session; a crash before Pi starts it would lose it:", error);
 		}
@@ -1021,7 +1033,7 @@ export default function registerSubagentNotify(
 		return completion;
 	};
 
-	// Resend notices a previous process recorded at shutdown; the wake is tracked like any other.
+	// Resend notices recorded in the session that no Pi delivered (at shutdown, or when queued before a crash); the wake is tracked like any other.
 	const replayNotices = (messages: SubagentNotifyMessage[]) => {
 		for (const message of messages) {
 			if (unstartedWakes.includes(message.content)) continue;
@@ -1042,7 +1054,7 @@ export default function registerSubagentNotify(
 				// Recorded again under this process, so another process opening the session leaves this wake to it.
 				else if (tracked && unstartedWakes.includes(message.content)) recordQueuedNotice(message);
 			} catch (error) {
-				console.error("Failed to resend a subagent completion notice recorded at the last shutdown; the next start retries it:", error);
+				console.error("Failed to resend an undelivered subagent completion notice recorded in the session; the next start retries it:", error);
 				if (tracked) {
 					release();
 					unansweredCompletions.delete(message.content);
@@ -1151,11 +1163,9 @@ export default function registerSubagentNotify(
 			unansweredCompletions = unanswered;
 			queuedNotices = notices;
 			const firstBind = retained?.sessionId !== sessionId;
-			// A new process on this session: resend the notices recorded in it that no Pi delivered.
-			// Only the active branch: a resend recorded on an abandoned branch never reached this one.
-			// A reload keeps what the first bind still owes.
 			const replay = firstBind
-				? typeof sessionManager.getBranch === "function" ? unreplayedPendingNotices(sessionManager.getBranch() as NotifyEntry[]) : []
+				// A new process on this session: resend the notices recorded in it that no Pi delivered. A reload keeps what the first bind still owes.
+				? typeof sessionManager.getBranch === "function" ? unreplayedPendingNotices(sessionManager as NotifySession) : []
 				: retained?.replay ?? [];
 			const retainedEntry: QueuedWakes = { sessionId, wakes, unansweredCompletions, notices, ...(replay.length ? { replay } : {}) };
 			queuedWakes.set(sessionManager, retainedEntry);

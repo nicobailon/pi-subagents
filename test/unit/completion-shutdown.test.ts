@@ -49,7 +49,7 @@ it("resends a notice whose wake Pi never started when the next process opens the
 	assert.equal(await first.deliver(runId), true);
 	assert.equal(first.sent[0]!.options.triggerTurn, true);
 	first.quit();
-	assert.equal(unreplayedPendingNotices(file.entries).length, 1, "shutdown records the unstarted notice in the session");
+	assert.equal(unreplayedPendingNotices(file.manager()).length, 1, "shutdown records the unstarted notice in the session");
 
 	const second = processOn(file, true);
 	second.bind();
@@ -61,7 +61,7 @@ it("resends a notice whose wake Pi never started when the next process opens the
 		assert.equal(second.sent[0]!.message.content, first.sent[0]!.message.content);
 		assert.deepEqual(second.sent[0]!.message.details, first.sent[0]!.message.details);
 		assert.equal(second.sent[0]!.message.details.runs[0].runId, runId);
-		assert.equal(unreplayedPendingNotices(file.entries).length, 0);
+		assert.equal(unreplayedPendingNotices(file.manager()).length, 0);
 	} finally {
 		second.quit();
 	}
@@ -102,7 +102,7 @@ it("leaves nothing to resend for a notice Pi started or an idle parent appended"
 	// Pi appends the notice when its message ends.
 	started.entries.push({ type: "custom_message", customType: message.customType, content: message.content });
 	busy.quit();
-	assert.equal(unreplayedPendingNotices(started.entries).length, 0);
+	assert.equal(unreplayedPendingNotices(started.manager()).length, 0);
 
 	const idle = session();
 	const host = processOn(idle, true);
@@ -124,7 +124,7 @@ it("keeps a queued notice through reload and records it when the session later q
 	await tick();
 	assert.equal(reloaded.sent.length, 0, "reload does not resend");
 	reloaded.quit();
-	const [pending] = unreplayedPendingNotices(file.entries);
+	const [pending] = unreplayedPendingNotices(file.manager());
 	assert.equal(pending?.content, first.sent[0]!.message.content);
 	assert.deepEqual(pending?.details, first.sent[0]!.message.details);
 });
@@ -148,7 +148,8 @@ it("resends a notice Pi only queued when the Pi process that queued it crashed",
 
 it("leaves a recorded notice to the live Pi process that still queues it", async () => {
 	const file = session();
-	const notice = (content: string, pid: number) => ({ type: "custom", customType: PENDING_NOTICE_ENTRY, data: { message: { customType: "subagent-notify", content, display: true, details: { runs: [] } }, owner: { pid } } });
+	const sessionId = file.manager().getSessionId();
+	const notice = (content: string, pid: number) => ({ type: "custom", customType: PENDING_NOTICE_ENTRY, data: { message: { customType: "subagent-notify", content, display: true, details: { runs: [] } }, owner: { pid }, sessionId } });
 	file.entries.push(notice("queued by a live window", process.ppid), notice("queued by an exited window", spawnSync(process.execPath, ["-e", ""]).pid));
 	const opened = processOn(file, true);
 	opened.bind();
@@ -157,6 +158,32 @@ it("leaves a recorded notice to the live Pi process that still queues it", async
 		assert.deepEqual(opened.sent.map(({ message }) => message.content), ["queued by an exited window"]);
 	} finally {
 		opened.quit();
+	}
+});
+
+it("does not resend a started notice into a fork or a tree branch cut between its queueing and its start", async () => {
+	const file = session();
+	const busy = processOn(file);
+	busy.bind();
+	await busy.deliver();
+	const { message } = busy.sent[0]!;
+	// A user steer is delivered before the queued notice, which then starts and is appended.
+	file.entries.push({ type: "message", content: "user steer" });
+	busy.notifier.messageStarted({ ...message, role: "custom" });
+	file.entries.push({ type: "custom_message", customType: message.customType, content: message.content });
+	busy.quit();
+	const steer = file.entries.findIndex((entry) => entry.content === "user steer");
+	// /fork at the steer copies the branch before it into a new session; /tree to it leaves the rest on another branch.
+	const fork = session();
+	fork.entries.push(...file.entries.slice(0, steer));
+	file.abandoned.push(...file.entries.splice(steer));
+	const opened = [processOn(fork, true), processOn(file, true)];
+	for (const host of opened) host.bind();
+	await tick();
+	try {
+		assert.deepEqual(opened.map((host) => host.sent.length), [0, 0]);
+	} finally {
+		for (const host of opened) host.quit();
 	}
 });
 
