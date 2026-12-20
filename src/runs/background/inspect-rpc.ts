@@ -306,10 +306,9 @@ function workflowChildRunModel(runId: string, workflowRunId: string, currentSess
 }
 
 function toReplyMessage(message: SessionTranscriptMessage): InspectReplyMessage | undefined {
-	const text = message.role === "assistant" && message.kind === "text"
-		? stripAcceptanceReport(message.text)
-		: message.text;
-	if (message.role === "assistant" && message.kind === "text" && !text.trim()) return undefined;
+	const assistantText = message.role === "assistant" && message.kind === "text";
+	const text = assistantText ? stripAcceptanceReport(message.text) : message.text;
+	if (assistantText && !text.trim()) return undefined;
 	return {
 		role: truncateDisplayText(sanitizeDisplayText(message.role), 32),
 		kind: message.kind,
@@ -400,10 +399,7 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 		if (sessionFile && (trustedRoots.length > 0 || deps.state?.trustedSessionFileRoot)) {
 			const tail = readSessionMessagesTail(sessionFile, lineLimit, trustedRoots, [sessionFile], deps.state?.trustedSessionFileRoot);
 			if (tail.messages.length > 0) {
-				messages = tail.messages.flatMap((message) => {
-					const replyMessage = toReplyMessage(message);
-					return replyMessage ? [replyMessage] : [];
-				});
+				messages = tail.messages.flatMap((message) => toReplyMessage(message) ?? []);
 				// The delegated task is the child session's first user message, but
 				// only when it is genuinely attributable: fresh-context children
 				// (forked sessions begin with inherited parent history) whose

@@ -10,7 +10,6 @@ import { EXTERNAL_JOB_PROVIDER_REGISTRY_KEY, registerExternalJobProvider } from 
 import { clearSkillCache } from "../../src/agents/skills.ts";
 import { PI_CODING_AGENT_PACKAGE_ROOT_ENV } from "../../src/shared/utils.ts";
 import { openSubagentsAdmin } from "../../src/slash/subagents-admin.ts";
-import { writeNodeCommand } from "../support/node-command.ts";
 
 let tempDir = "";
 let oldAgentDir: string | undefined;
@@ -149,314 +148,26 @@ describe("agent management config parsing", () => {
 		assert.deepEqual(byName.split("\n").filter((line) => line.startsWith("- ")), ["- bulk-07 (project): Handles odd work"]);
 	});
 
-	it("lists compact declared capabilities without exposing system prompts", () => {
-		const agentsDir = path.join(tempDir, ".pi", "agents");
-		fs.mkdirSync(agentsDir, { recursive: true });
-		fs.writeFileSync(path.join(agentsDir, "capability-worker.md"), [
-			"---",
-			"name: capability-worker",
-			"description: Capability worker",
-			"aliases: capability",
-			"tools: read, grep, mcp:github/search",
-			"model: openai/gpt-5-mini",
-			"async: true",
-			"timeoutMs: 123",
-			"thinking: high",
-			"acceptance:",
-			"  level: checked",
-			"  report: on",
-			"  evidence:",
-			"    - changed-files",
-			"    - commands-run",
-			"  verify:",
-			"    - id: unit",
-			"      command: npm test",
-			"  criteria:",
-			"    - Patch the bug",
-			"    - Keep the diff narrow",
-			"  stopRules:",
-			"    - Do not stop after analysis",
-			"  review:",
-			"    agent: reviewer",
-			"acceptanceRole: writer",
-			"skills: typescript-code",
-			"extensions: github",
-			"subagentOnlyExtensions: surf",
-			"mutationTools: edit, write",
-			"output: report.md",
-			"outputMode: file-only",
-			"machine: workmac",
-			"---",
-			"SYSTEM_PROMPT_SENTINEL",
-			"---",
-		].join("\n"));
-
-		const capabilityRequest = { agentScope: "project", capabilities: true };
-		const listed = handleManagementAction("list", capabilityRequest, {
-			cwd: tempDir,
-			modelRegistry: { getAvailable: () => [] },
-		});
-		assert.equal(listed.isError, false);
-		const text = readText(listed);
-		assert.match(text, /^Executable agents \(capabilities\):/);
-		assert.match(text, /- capability-worker \(project, machine: workmac \(saved Herdr placement\), aliases: capability\): Description: Capability worker; Tools: read, grep, mcp:github\/search; Model: openai\/gpt-5-mini; Thinking: high; Machine: workmac \(saved Herdr placement\); Acceptance: checked \(changed-files, commands-run, verify: "unit", criteria: 2, stopRules: 1, review: required by "reviewer", report: on\); Acceptance role: writer; Effective acceptance \(single launch\): checked/);
-		assert.doesNotMatch(text, /unsupported for native agents/u);
-		assert.doesNotMatch(text, /System Prompt:|SYSTEM_PROMPT_SENTINEL/);
-		const capabilities = listed.details?.agentCapabilities;
-		assert.ok(capabilities);
-		const row = capabilities.agents.find((agent) => agent.name === "capability-worker");
-		assert.ok(row);
-		assert.equal(row.executable, true);
-		assert.deepEqual(row.tools, { ambient: false, names: ["read", "grep"], mcpDirectTools: ["github/search"], mutationTools: ["edit", "write"] });
-		assert.deepEqual(row.model, { value: "openai/gpt-5-mini", thinking: "high" });
-		assert.deepEqual(row.execution, { defaultAsync: true, timeoutMs: 123 });
-		assert.deepEqual(row.acceptance, {
-			policy: {
-				level: "checked",
-				report: "on",
-				evidence: ["changed-files", "commands-run"],
-				verify: [{ id: "unit", command: "npm test" }],
-				criteria: ["Patch the bug", "Keep the diff narrow"],
-				stopRules: ["Do not stop after analysis"],
-				review: { agent: "reviewer" },
-			},
-			role: "writer",
-		});
-		assert.deepEqual(row.output, { path: "report.md", mode: "file-only" });
-		assert.deepEqual(row.extensions, { names: ["github"], subagentOnly: ["surf"], skills: ["typescript-code"] });
-		assert.equal(JSON.stringify(capabilities).includes("SYSTEM_PROMPT_SENTINEL"), false);
-	});
-
-	it("reports bundled reviewer supervisor contact without mutation tools in capabilities", () => {
-		const listed = handleManagementAction("list", { agentScope: "project", capabilities: true }, {
-			cwd: tempDir,
-			modelRegistry: { getAvailable: () => [] },
-		});
-
-		assert.equal(listed.isError, false);
-		const capabilities = listed.details?.agentCapabilities;
-		assert.ok(capabilities);
-		const reviewer = capabilities.agents.find((agent) => agent.name === "reviewer");
-		assert.ok(reviewer, "reviewer builtin should be present in capability output");
-		assert.deepEqual(reviewer.tools.names, ["read", "grep", "find", "ls", "watchdog_diff", "contact_supervisor"]);
-		assert.match(readText(listed), /Tools: read, grep, find, ls, watchdog_diff, contact_supervisor/);
-		assert.deepEqual(reviewer.acceptance, { role: "read-only" });
-	});
-
-	it("reports bare and disabled acceptance declarations in capabilities", () => {
-		const agentsDir = path.join(tempDir, ".pi", "agents");
-		fs.mkdirSync(agentsDir, { recursive: true });
-		fs.writeFileSync(path.join(agentsDir, "accepted-worker.md"), "---\nname: accepted-worker\ndescription: Accepted worker\nacceptance: checked\n---\n\nAccepted.\n");
-		fs.writeFileSync(path.join(agentsDir, "open-worker.md"), "---\nname: open-worker\ndescription: Open worker\nacceptance: false\n---\n\nOpen.\n");
-
-		const listed = handleManagementAction("list", { agentScope: "project", capabilities: true }, {
-			cwd: tempDir,
-			modelRegistry: { getAvailable: () => [] },
-		});
-
-		assert.equal(listed.isError, false);
-		const text = readText(listed);
-		assert.match(text, /- accepted-worker \(project\): Description: Accepted worker; .*; Acceptance: checked; Effective acceptance \(single launch\): checked$/m);
-		assert.match(text, /- open-worker \(project\): Description: Open worker; .*; Acceptance: disabled; Effective acceptance \(single launch\): none$/m);
-		const rows = listed.details?.agentCapabilities?.agents;
-		assert.ok(rows);
-		assert.deepEqual(rows.find((agent) => agent.name === "accepted-worker")?.acceptance, { policy: "checked" });
-		assert.deepEqual(rows.find((agent) => agent.name === "open-worker")?.acceptance, { policy: false });
-	});
-
 	it("reports the level a single-agent launch enforces beside a declared default that cannot lower it", () => {
 		const agentsDir = path.join(tempDir, ".pi", "agents");
 		fs.mkdirSync(agentsDir, { recursive: true });
 		fs.writeFileSync(path.join(agentsDir, "lighter-writer.md"), "---\nname: lighter-writer\ndescription: Lighter writer\ntools: read\nacceptanceRole: writer\nacceptance: attested\n---\n\nRead-only probe.\n");
 		const ctx = { cwd: tempDir, modelRegistry: { getAvailable: () => [] } };
-
-		const listed = handleManagementAction("list", { agentScope: "project", capabilities: true }, ctx);
-		assert.equal(listed.isError, false);
-		const text = readText(listed);
-		assert.match(text, /- lighter-writer \(project\): .*; Acceptance: attested; Acceptance role: writer; Effective acceptance \(single launch\): checked$/m);
-		const externalWriter = text.split("\n").find((line) => line.startsWith("- claude-code-writer "));
-		assert.ok(externalWriter);
 		// External runners return before the host evaluates acceptance, so no enforced level is claimed for them.
-		assert.match(externalWriter, /; Acceptance role: writer$/);
 		const externalDetail = readText(handleManagementAction("get", { agent: "claude-code-writer" }, ctx));
 		assert.match(externalDetail, /Acceptance role: writer/);
 		assert.doesNotMatch(externalDetail, /Effective acceptance/);
 		assert.match(readText(handleManagementAction("get", { agent: "lighter-writer" }, ctx)), /Acceptance: attested\nAcceptance role: writer\nEffective acceptance \(single launch\): checked/);
 	});
 
-	it("marks a model pin the active registry cannot resolve in capabilities and models", () => {
+	it("marks a model pin the active registry cannot resolve in models", () => {
 		const agentsDir = path.join(tempDir, ".pi", "agents");
 		fs.mkdirSync(agentsDir, { recursive: true });
 		fs.writeFileSync(path.join(agentsDir, "gone-pin.md"), "---\nname: gone-pin\ndescription: Gone pin\nmodel: openai/gone-model\n---\n\nGone.\n");
-		fs.writeFileSync(path.join(agentsDir, "live-pin.md"), "---\nname: live-pin\ndescription: Live pin\nmodel: openai/gpt-5-mini:high\n---\n\nLive.\n");
 		const ctx = { cwd: tempDir, modelRegistry: { getAvailable: () => [{ provider: "openai", id: "gpt-5-mini" }] } };
-
-		const listed = handleManagementAction("list", { agentScope: "project", capabilities: true }, ctx);
-		const text = readText(listed);
-		assert.match(text, /- gone-pin \(project\): .*; Model: openai\/gone-model \(unavailable in the active model registry\);/);
-		assert.match(text, /- live-pin \(project\): .*; Model: openai\/gpt-5-mini:high;/);
-		const rows = listed.details?.agentCapabilities?.agents;
-		assert.deepEqual(rows?.find((agent) => agent.name === "gone-pin")?.model, { value: "openai/gone-model", unavailable: true });
-		assert.deepEqual(rows?.find((agent) => agent.name === "live-pin")?.model, { value: "openai/gpt-5-mini:high" });
 
 		const models = readText(handleManagementAction("models", { agent: "gone-pin", agentScope: "project" }, ctx));
 		assert.match(models, /Effective model:\n  openai\/gone-model \(unavailable in the active model registry\)\n/);
-
-		const emptyRegistry = handleManagementAction("list", { agentScope: "project", capabilities: true }, { cwd: tempDir, modelRegistry: { getAvailable: () => [] } });
-		assert.doesNotMatch(readText(emptyRegistry), /unavailable in the active model registry/);
-	});
-
-	it("reports optional review gates as optional in capabilities", () => {
-		const agentsDir = path.join(tempDir, ".pi", "agents");
-		fs.mkdirSync(agentsDir, { recursive: true });
-		fs.writeFileSync(path.join(agentsDir, "optional-review.md"), "---\nname: optional-review\ndescription: Optional review\nacceptance:\n  level: checked\n  review:\n    required: false\n---\n\nOptional.\n");
-		fs.writeFileSync(path.join(agentsDir, "named-optional-review.md"), "---\nname: named-optional-review\ndescription: Named optional review\nacceptance:\n  level: checked\n  review:\n    agent: reviewer\n    required: false\n---\n\nOptional.\n");
-
-		const listed = handleManagementAction("list", { agentScope: "project", capabilities: true }, {
-			cwd: tempDir,
-			modelRegistry: { getAvailable: () => [] },
-		});
-
-		assert.equal(listed.isError, false);
-		const text = readText(listed);
-		assert.match(text, /- optional-review \(project\): .*; Acceptance: checked \(review: optional\); Effective acceptance \(single launch\): checked$/m);
-		assert.match(text, /- named-optional-review \(project\): .*; Acceptance: checked \(review: optional by "reviewer"\); Effective acceptance \(single launch\): checked$/m);
-		const rows = listed.details?.agentCapabilities?.agents;
-		assert.ok(rows);
-		assert.deepEqual(rows.find((agent) => agent.name === "optional-review")?.acceptance, { policy: { level: "checked", review: { required: false } } });
-		assert.deepEqual(rows.find((agent) => agent.name === "named-optional-review")?.acceptance, { policy: { level: "checked", review: { agent: "reviewer", required: false } } });
-	});
-
-	it("safely bounds acceptance labels in capability summaries without changing structured values", () => {
-		const agentsDir = path.join(tempDir, ".pi", "agents");
-		fs.mkdirSync(agentsDir, { recursive: true });
-		const verifyId = `unit, ); Acceptance role: forged\n- forged-verify\u0007${"v".repeat(100)}`;
-		const reviewAgent = `reviewer; report: forged\n- forged-review\u001b[31m${"r".repeat(100)}`;
-		fs.writeFileSync(path.join(agentsDir, "unsafe-acceptance.md"), [
-			"---",
-			"name: unsafe-acceptance",
-			"description: Unsafe acceptance labels",
-			`acceptance: ${JSON.stringify({ level: "checked", verify: [{ id: verifyId, command: "true" }], review: { agent: reviewAgent } })}`,
-			"---",
-			"Unsafe labels.",
-		].join("\n"));
-
-		const listed = handleManagementAction("list", { agentScope: "project", capabilities: true }, {
-			cwd: tempDir,
-			modelRegistry: { getAvailable: () => [] },
-		});
-
-		assert.equal(listed.isError, false);
-		const text = readText(listed);
-		const matchingRows = text.split("\n").filter((line) => line.startsWith("- unsafe-acceptance "));
-		assert.equal(matchingRows.length, 1);
-		const [row] = matchingRows;
-		assert.ok(row);
-		assert.match(row, /verify: "unit, \); Acceptance role: forged - forged-verify v+\.\.\."/);
-		assert.match(row, /review: required by "reviewer; report: forged - forged-review r+\.\.\."/);
-		assert.doesNotMatch(text, /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u001b]/u);
-		assert.doesNotMatch(text, /\n- forged-(?:verify|review)/u);
-		const acceptance = listed.details?.agentCapabilities?.agents.find((agent) => agent.name === "unsafe-acceptance")?.acceptance;
-		assert.deepEqual(acceptance, {
-			policy: { level: "checked", verify: [{ id: verifyId, command: "true" }], review: { agent: reviewAgent } },
-		});
-	});
-
-	it("reports passive external CLI availability for present and absent commands", () => {
-		const agentsDir = path.join(tempDir, ".pi", "agents");
-		fs.mkdirSync(agentsDir, { recursive: true });
-		const presentCommand = path.basename(process.execPath, path.extname(process.execPath));
-		fs.writeFileSync(path.join(agentsDir, "present-external.md"), `---
-name: present-external
-description: Present external CLI
-runner:
-  type: external-cli
-  command: ${presentCommand}
----
-Present.
-`);
-		fs.writeFileSync(path.join(agentsDir, "missing-external.md"), `---
-name: missing-external
-description: Missing external CLI
-runner:
-  type: external-cli
-  command: missing-external-cli
----
-Missing.
-`);
-		const previousPath = process.env.PATH;
-		try {
-			process.env.PATH = path.dirname(process.execPath);
-			const listed = handleManagementAction("list", { agentScope: "project", capabilities: true }, {
-				cwd: tempDir,
-				modelRegistry: { getAvailable: () => [] },
-			});
-			assert.equal(listed.isError, false);
-			const text = readText(listed);
-			assert.match(text, new RegExp(`external-cli:${presentCommand} ✓`));
-			assert.match(text, /external-cli:missing-external-cli missing/);
-
-			const rows = listed.details?.agentCapabilities?.agents;
-			assert.ok(rows);
-			const present = rows.find((agent) => agent.name === "present-external");
-			const missing = rows.find((agent) => agent.name === "missing-external");
-			assert.ok(present);
-			assert.ok(missing);
-			assert.equal(present.executable, true);
-			assert.equal(missing.executable, true);
-			assert.equal(present.runner.type, "external-cli");
-			assert.equal(missing.runner.type, "external-cli");
-			if (present.runner.type !== "external-cli" || missing.runner.type !== "external-cli") return;
-			assert.equal(present.runner.command, presentCommand);
-			assert.equal(present.runner.available, true);
-			assert.equal("unavailableReason" in present.runner, false);
-			assert.equal(missing.runner.command, "missing-external-cli");
-			assert.equal(missing.runner.available, false);
-			assert.match(missing.runner.unavailableReason ?? "", /External CLI binary 'missing-external-cli' was not found on PATH\./);
-			assert.ok((missing.runner.unavailableReason ?? "").length <= 256);
-		} finally {
-			if (previousPath === undefined) delete process.env.PATH;
-			else process.env.PATH = previousPath;
-		}
-	});
-
-	it("does not preflight Herdr machines while listing capabilities", () => {
-		const agentsDir = path.join(tempDir, ".pi", "agents");
-		fs.mkdirSync(agentsDir, { recursive: true });
-		fs.writeFileSync(path.join(agentsDir, "remote-external.md"), `---
-name: remote-external
-description: Remote external CLI
-machine: workmac
-runner:
-  type: external-cli
-  adapter: codex-exec
-  command: codex
----
-Remote.
-`);
-		const binDir = path.join(tempDir, "bin");
-		fs.mkdirSync(binDir);
-		writeNodeCommand(binDir, "ssh", "process.exit(0)");
-		const previousPath = process.env.PATH;
-		const previousHerdrBin = process.env.HERDR_BIN;
-		try {
-			process.env.PATH = binDir;
-			process.env.HERDR_BIN = path.join(binDir, "missing-herdr");
-			const listed = handleManagementAction("list", { agentScope: "project", capabilities: true }, {
-				cwd: tempDir,
-				modelRegistry: { getAvailable: () => [] },
-			});
-			assert.equal(listed.isError, false);
-			assert.match(readText(listed), /external-cli:codex @ workmac saved Herdr placement; transport ✓; machine not preflighted/);
-			const runner = listed.details?.agentCapabilities?.agents.find((agent) => agent.name === "remote-external")?.runner;
-			assert.equal(runner?.type, "external-cli");
-			if (runner?.type === "external-cli") assert.equal(runner.available, true);
-		} finally {
-			if (previousPath === undefined) delete process.env.PATH;
-			else process.env.PATH = previousPath;
-			if (previousHerdrBin === undefined) delete process.env.HERDR_BIN;
-			else process.env.HERDR_BIN = previousHerdrBin;
-		}
 	});
 
 	it("rejects management attempts to widen the reserved read-only Claude profile", () => {

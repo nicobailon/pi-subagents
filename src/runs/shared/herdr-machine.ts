@@ -59,11 +59,11 @@ export interface ResolveHerdrMachinePlacementInput {
 	runner?: HerdrCoreRunnerCheck;
 }
 
-export interface HerdrCoreRunnerCheck { agentName: string; runnerType?: string; worktree?: boolean }
+interface HerdrCoreRunnerCheck { agentName: string; runnerType?: string; worktree?: boolean }
 
-/** Herdr Core machines run native Pi only, without managed worktrees. */
-function herdrCoreRunnerUnsupported(machine: string, runner: HerdrCoreRunnerCheck): string | undefined {
-	if (runner.runnerType !== undefined && runner.runnerType !== "pi") return `Agent '${runner.agentName}' requested machine '${machine}', but Herdr Core machines run native Pi children only. Remove the machine or use a native Pi agent.`;
+/** Rex, `local` and Herdr Core machines run native Pi only, without managed worktrees; `runs` says which one, as in "Rex supports". */
+function nativePiOnlyUnsupported(runner: HerdrCoreRunnerCheck, machine: string, runs: string): string | undefined {
+	if (runner.runnerType !== undefined && runner.runnerType !== "pi") return `Agent '${runner.agentName}' requested machine '${machine}', but ${runs} native Pi children only. Remove the machine or use a native Pi agent.`;
 	if (runner.worktree === true) return `Agent '${runner.agentName}' requested machine '${machine}', but managed worktrees cannot be combined with machine placement.`;
 	return undefined;
 }
@@ -368,7 +368,7 @@ function resolveHerdrCoreRemotePlacement(input: ResolveHerdrMachinePlacementInpu
 	if (selected.state !== "connected") throw new Error(`Herdr Core machine '${selected.name}' is ${selected.state}, not connected. Run hc machine ls to check it.`);
 	if (selected.via) throw new Error(`Herdr Core machine '${selected.name}' is reached through another machine; pi-subagents places children only on machines this core reaches directly.`);
 	if (selected.temporary) throw new Error(`Herdr Core machine '${selected.name}' is temporary; add it as a saved machine to place children on it.`);
-	const runnerError = input.runner && herdrCoreRunnerUnsupported(requested, input.runner);
+	const runnerError = input.runner && nativePiOnlyUnsupported(input.runner, requested, "Herdr Core machines run");
 	if (runnerError) throw new Error(runnerError);
 	const parent = confirmHerdrCoreParent(env, input.hcBin, `Machine '${requested}'`);
 	const keys = [...new Set([requested, selected.name, selected.id])];
@@ -382,9 +382,9 @@ function resolveHerdrCoreRemotePlacement(input: ResolveHerdrMachinePlacementInpu
 export function resolveMachinePlacement(input: ResolveHerdrMachinePlacementInput): MachinePlacement {
 	const requested = validateMachineName(input.machine);
 	const settings = input.settings ?? readMachineSettings(input.cwd, [requested]);
+	const env = input.env ?? process.env;
 	if (requested === REX_LOCAL_MACHINE) {
 		if (settings?.rex) throw new Error("Machine 'local' is reserved for this machine; give the Rex SSH host in subagents.machines.local.rex another name.");
-		const env = input.env ?? process.env;
 		// Herdr panes and Herdr Core terminals can inherit REX_SESSION; the runtime that directly owns this Pi wins over Rex.
 		if (env.HERDR_ENV === "1" && env.HERDR_PANE_ID?.trim()) return { machine: resolveHerdrLocalPlacement({ cwd: input.cwd, stepCwd: input.stepCwd, env, herdrBin: input.herdrBin }) };
 		if (env.HC_TERMINAL_ID?.trim()) return { machine: resolveHerdrCoreLocalPlacement({ cwd: input.cwd, stepCwd: input.stepCwd, env, hcBin: input.hcBin }) };
@@ -393,7 +393,6 @@ export function resolveMachinePlacement(input: ResolveHerdrMachinePlacementInput
 		throw new Error("Machine 'local' opens the child in the terminal this Pi runs in, but this Pi is running in neither Herdr (HERDR_ENV=1 with HERDR_PANE_ID), Herdr Core (HC_TERMINAL_ID), nor Rex (REX_SESSION or REX_BLOCK).");
 	}
 	if (settings?.rex) return { machine: { provider: "rex", id: requested, target: settings.rex.ssh, cwd: validateRemoteCwd(remoteMachineCwd(input.stepCwd, settings.cwd, requested), requested) } };
-	const env = input.env ?? process.env;
 	if (inHerdrCoreTerminal(env)) return resolveInHerdrCore(input, requested, env);
 	return resolveHerdrMachinePlacement(input);
 }
@@ -416,8 +415,8 @@ export function formatHerdrMachineRunnerUnsupported(input: {
 	let rex: boolean;
 	try { rex = local || userRexMachine(name); } catch (error) { return error instanceof Error ? error.message : String(error); }
 	if (rex) {
-		if (input.runnerType !== undefined && input.runnerType !== "pi") return `Agent '${input.agentName}' requested machine '${name}', but ${local ? "machine 'local' runs" : "Rex supports"} native Pi children only. Remove the machine or use a native Pi agent.`;
-		if (input.worktree === true) return `Agent '${input.agentName}' requested machine '${name}', but managed worktrees cannot be combined with machine placement.`;
+		const unsupported = nativePiOnlyUnsupported(input, name, local ? "machine 'local' runs" : "Rex supports");
+		if (unsupported) return unsupported;
 		if (process.platform === "win32") return `Machine '${name}' runs the child in ${local ? "a Herdr, Herdr Core or Rex terminal" : "a Rex pane"}, which is not supported on Windows.`;
 		return undefined;
 	}

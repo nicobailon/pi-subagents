@@ -184,7 +184,7 @@ describe("non-blocking wait subscriptions", () => {
 				arm() { throw new Error("headless calls must not arm subscriptions"); },
 			});
 			await assert.rejects(
-				wait("wait", { id: "run-headless", nonBlocking: true }, undefined, undefined, { hasUI: false } as never),
+				wait({ id: "run-headless", nonBlocking: true }, undefined, undefined, { hasUI: false } as never),
 				/long-lived interactive subagent runtime/,
 			);
 		} finally {
@@ -211,7 +211,7 @@ describe("non-blocking wait subscriptions", () => {
 			on(event: string, handler: typeof inputHandlers[number]) { if (event === "input") inputHandlers.push(handler); },
 		} as never, state);
 
-		const pending = wait("wait", { id: "run-live", timeoutMs: 60_000 }, undefined, undefined, { hasUI: true } as never);
+		const pending = wait({ id: "run-live", timeoutMs: 60_000 }, undefined, undefined, { hasUI: true } as never);
 		sendInput({ source: "extension", streamingBehavior: "steer" });
 		sendInput({ source: "interactive" });
 		const early = await Promise.race([pending.then(() => "settled"), new Promise((resolve) => setTimeout(() => resolve("pending"), 300))]);

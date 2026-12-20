@@ -371,6 +371,10 @@ function extractToolCallSummaries(messages: Message[] | undefined, limit = Infin
 	return summaries.reverse();
 }
 
+export function usageHasValue(usage: Usage): boolean {
+	return usage.input !== 0 || usage.output !== 0 || usage.cacheRead !== 0 || usage.cacheWrite !== 0 || usage.cost !== 0 || usage.turns !== 0;
+}
+
 export function sumResultsUsage(results: SingleResult[]): Usage {
 	const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
 	for (const result of results) {
@@ -409,7 +413,7 @@ export function attributeChildUsage(children: ReadonlyArray<{ agent?: string; ru
 	const residual: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
 	for (const child of children) {
 		const usage = child.usage;
-		if (!usage || (usage.input === 0 && usage.output === 0 && usage.cacheRead === 0 && usage.cacheWrite === 0 && usage.cost === 0 && usage.turns === 0)) continue;
+		if (!usage || !usageHasValue(usage)) continue;
 		const model = child.model ? splitKnownThinkingSuffix(child.model).baseModel : "";
 		const slash = model.indexOf("/");
 		if (recorder?.appendUsage && slash > 0 && slash < model.length - 1) {

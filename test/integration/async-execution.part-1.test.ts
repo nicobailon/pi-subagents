@@ -334,7 +334,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		const pi = { events: createEventBus(), on: () => {}, appendUsage: (record: (typeof records)[number]) => records.push(record) } as never;
 		const wait = createWaitExecute(pi, { baseCwd: tempDir, currentSessionId: context.sessionManager.getSessionId(), asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null });
 
-		const collected = await wait("wait-workflow-usage", { id: runId }, undefined, undefined, undefined);
+		const collected = await wait({ id: runId }, undefined, undefined, undefined);
 
 		assert.equal(collected.details.completions?.[0]?.runId, runId, JSON.stringify(collected.content));
 		assert.deepEqual(records.map(({ provider, model, usage }) => ({ provider, model, input: usage.input })), [{ provider: "mock", model: "test-model", input: 100 }]);

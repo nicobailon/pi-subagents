@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { SUBAGENT_TOOL_NAMES } from "../../shared/subagent-tool-names.ts";
+import { SUBAGENT_TOOL_NAMES } from "../../shared/tool-call.ts";
 
 export const SUBAGENT_CAPABILITY_CEILING_VERSION = 1 as const;
 export const SUBAGENT_CAPABILITY_CEILING_REGISTRY_KEY = "pi-subagents.capability-ceiling.v1";

@@ -215,7 +215,6 @@ export function claimWorkflowResume(asyncDir: string, input: { newRunId: string;
 export function releaseWorkflowResumeClaim(asyncDir: string, newRunId: string): void {
 	const top = readTopClaim(asyncDir);
 	if (top.kind !== "claim" || top.claim.newRunId !== newRunId || top.claim.pid !== process.pid) return;
-	// The only rename in the protocol: the owner moves its own claim aside.
 	try {
 		fs.renameSync(top.filePath, `${top.filePath}.released-${randomUUID()}`);
 	} catch (error) {

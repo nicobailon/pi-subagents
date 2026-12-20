@@ -147,28 +147,22 @@ function sanitizeUnsafeThinkingBlocks(entries: BranchSessionEntry[], rewritten: 
 // there too, and that goes with the message because a result needs its assistant entry immediately
 // before it.
 function dropUnansweredTrailingToolCalls(entries: BranchSessionEntry[]): boolean {
-	let dropped = false;
-	while (entries.length > 0) {
-		const answered = new Set<string>();
-		let droppedHere = false;
-		for (let index = entries.length - 1; index >= 0; index--) {
-			const entry = entries[index]!;
-			if (entry.type !== "message") continue;
-			if (entry.message?.role === "toolResult") {
-				if (entry.message.toolCallId) answered.add(entry.message.toolCallId);
-				continue;
-			}
-			if (entry.message?.role !== "assistant" || !Array.isArray(entry.message.content)) return dropped;
-			const callIds = entry.message.content.flatMap((block) => block !== null && typeof block === "object" && "type" in block && block.type === "toolCall" && "id" in block && typeof block.id === "string" ? [block.id] : []);
-			if (callIds.every((id) => answered.has(id))) return dropped;
-			entries.splice(index);
-			dropped = true;
-			droppedHere = true;
-			break;
+	const answered = new Set<string>();
+	for (let index = entries.length - 1; index >= 0; index--) {
+		const entry = entries[index]!;
+		if (entry.type !== "message") continue;
+		if (entry.message?.role === "toolResult") {
+			if (entry.message.toolCallId) answered.add(entry.message.toolCallId);
+			continue;
 		}
-		if (!droppedHere) return dropped;
+		if (entry.message?.role !== "assistant" || !Array.isArray(entry.message.content)) return false;
+		const callIds = entry.message.content.flatMap((block) => block !== null && typeof block === "object" && "type" in block && block.type === "toolCall" && "id" in block && typeof block.id === "string" ? [block.id] : []);
+		if (callIds.every((id) => answered.has(id))) return false;
+		entries.splice(index);
+		dropUnansweredTrailingToolCalls(entries);
+		return true;
 	}
-	return dropped;
+	return false;
 }
 
 function readSessionEntries(sessionFile: string): BranchSessionEntry[] {

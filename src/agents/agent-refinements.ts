@@ -370,7 +370,6 @@ export function collectBoundedRefinementEvidence(cwd: string, agentName: string,
 			continue;
 		}
 		for (const [index, step] of matchingSteps.entries()) {
-			const stepRecord = step as Record<string, unknown>;
 			pushCapped(items, {
 				id: `live:${job.asyncId}:${index}`,
 				source: "live-state",
@@ -378,11 +377,10 @@ export function collectBoundedRefinementEvidence(cwd: string, agentName: string,
 				agent: agentName,
 				...(at ? { at } : {}),
 				status: step.status,
-				...(text(stepRecord.model) ? { model: text(stepRecord.model)! } : {}),
-				...(text(stepRecord.thinking) ? { thinking: text(stepRecord.thinking)! } : {}),
-				...acceptanceFields(stepRecord.acceptance),
+				...(text(step.model) ? { model: text(step.model)! } : {}),
+				...(text(step.thinking) ? { thinking: text(step.thinking)! } : {}),
+				...acceptanceFields(step.acceptance),
 				...(text(step.error) ? { errors: [text(step.error)!] } : {}),
-				...(text(stepRecord.recentOutput) ? { outputTail: text(stepRecord.recentOutput)! } : {}),
 				refs: [job.asyncDir],
 			});
 		}

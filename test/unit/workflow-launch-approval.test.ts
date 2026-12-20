@@ -125,7 +125,7 @@ it("refuses a subagent_launch call pi-subagents did not issue, and the call star
 		const result = (session.messages as Array<{ role: string; toolName?: string; isError?: boolean; content?: Array<{ text?: string }> }>).find((message) => message.role === "toolResult" && message.toolName === "subagent_launch");
 		assert.equal(offered.length, 1, "the call reached the tool");
 		assert.equal(result?.isError, true);
-		assert.match(result!.content!.map((part) => part.text ?? "").join("\n"), /^subagent_launch: only pi-subagents calls this tool, to offer a workflow child's start to tool_call handlers; a direct call is refused and starts nothing\./);
+		assert.match(result!.content!.map((part) => part.text ?? "").join("\n"), /^subagent_launch: only pi-subagents calls this tool; a direct call is refused and starts nothing\./);
 	} finally {
 		if (session) {
 			await (session.extensionRunner as any).emit({ type: "session_shutdown", reason: "quit" });

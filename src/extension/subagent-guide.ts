@@ -24,13 +24,6 @@ const SUBAGENT_GUIDE_SECTION_MAX_CHARS = 8000;
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-// /council must work under `pi --no-skills`, which drops the package skills from context,
-// so this topic serves the council skill together with the reference it tells the model to read.
-const COUNCIL_FILES = [
-	"skills/council-mode/SKILL.md",
-	"skills/council-mode/references/pass-contracts.md",
-];
-
 interface GuideSection {
 	address: string;
 	title: string;
@@ -91,10 +84,10 @@ function sectionText(lines: string[], section: GuideSection): string {
 	return `${intro}\n\nSubsections (read one with /subagents-guide <address>):\n${section.children.map((child) => `${child.address} — ${child.title}`).join("\n")}`;
 }
 
-function readGuideFiles(topic: string, files: string[], root: string): string[] {
+function readGuideFile(topic: string, file: string, root: string): string {
 	try {
 		// Windows checkouts can convert docs to CRLF; sections and their boundaries are defined on LF lines.
-		return files.map((file) => fs.readFileSync(path.join(root, file), "utf-8").replace(/\r\n/g, "\n"));
+		return fs.readFileSync(path.join(root, file), "utf-8").replace(/\r\n/g, "\n");
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(`Failed to read packaged subagents guide '${topic}': ${message}`, { cause: error instanceof Error ? error : undefined });
@@ -103,29 +96,23 @@ function readGuideFiles(topic: string, files: string[], root: string): string[] 
 
 /** Docs-backed topics return their intro and table of contents; `topic/section` returns one section. */
 export function readSubagentGuide(topic = "overview", root = packageRoot): string {
-	return readSubagentGuideTopic(topic, root).text;
-}
-
-export function readSubagentGuideTopic(topic = "overview", root = packageRoot): { text: string } {
 	const separator = topic.indexOf("/");
 	const name = separator === -1 ? topic : topic.slice(0, separator);
 	const sectioned = isGuideTopic(name) && name !== "overview" && name !== "council";
 	if (!isGuideTopic(name) || (separator !== -1 && !sectioned)) {
-		return { text: `Unknown subagents guide topic '${topic}'. Valid topics: ${SUBAGENT_GUIDE_TOPICS.join(", ")}. No files were changed.` };
+		return `Unknown subagents guide topic '${topic}'. Valid topics: ${SUBAGENT_GUIDE_TOPICS.join(", ")}. No files were changed.`;
 	}
 	if (!sectioned) {
-		const files = name === "overview" ? ["README.md"] : COUNCIL_FILES;
-		const contents = readGuideFiles(name, files, root);
-		const text = files.length === 1 ? contents[0]! : contents.map((content, index) => `<!-- ${files[index]} -->\n\n${content}`).join("\n\n");
-		return { text };
+		// The council protocol lives in the /council prompt; the council-mode skill points to it.
+		return readGuideFile(name, name === "overview" ? "README.md" : "prompts/council.md", root);
 	}
-	const lines = readGuideFiles(name, [path.join("docs", `${name}.md`)], root)[0]!.split("\n");
+	const lines = readGuideFile(name, path.join("docs", `${name}.md`), root).split("\n");
 	const sections = parseSections(name, lines);
 	if (separator === -1) {
 		const intro = lines.slice(0, sections[0]?.start ?? lines.length).join("\n").trim();
-		return { text: `${intro}\n\n${tableOfContents(name, sections)}` };
+		return `${intro}\n\n${tableOfContents(name, sections)}`;
 	}
 	const section = sections.find((candidate) => candidate.address === topic);
-	if (!section) return { text: `Unknown section '${topic}'. No files were changed.\n\n${tableOfContents(name, sections)}` };
-	return { text: sectionText(lines, section) };
+	if (!section) return `Unknown section '${topic}'. No files were changed.\n\n${tableOfContents(name, sections)}`;
+	return sectionText(lines, section);
 }

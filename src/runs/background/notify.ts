@@ -654,7 +654,7 @@ export const PENDING_NOTICE_ENTRY = "subagent-notify-pending";
 // notice that started after it, so it counts only in that session and while no branch of it carries the notice.
 type PendingNoticeEntry = { message: SubagentNotifyMessage; owner?: RecordedPid; sessionId?: string };
 type NotifyEntry = { type: string; customType?: string; content?: unknown; data?: unknown };
-type NotifySession = { getSessionId(): string; getBranch(): unknown[]; getEntries?(): unknown[] };
+type NotifySession = { getSessionId(): string; getBranch(): unknown[]; getEntries(): unknown[] };
 
 // Another live Pi process still holds that wake in its queue; its own shutdown or crash hands the notice on.
 function queuedElsewhere(owner: unknown): boolean {
@@ -668,7 +668,7 @@ const isNotice = (entry: NotifyEntry): entry is NotifyEntry & { content: string 
 export function unreplayedPendingNotices(session: NotifySession): SubagentNotifyMessage[] {
 	const sessionId = session.getSessionId();
 	const entries = session.getBranch() as NotifyEntry[];
-	const started = new Set(((session.getEntries?.() ?? entries) as NotifyEntry[]).filter(isNotice).map((entry) => entry.content));
+	const started = new Set((session.getEntries() as NotifyEntry[]).filter(isNotice).map((entry) => entry.content));
 	const pending = new Map<string, PendingNoticeEntry>();
 	for (const entry of entries) {
 		if (entry.type === "custom" && entry.customType === PENDING_NOTICE_ENTRY) {
@@ -737,9 +737,10 @@ function completionBatchKey(result: CompletionNotification): string {
 
 export function buildCompletionDetails(result: CompletionNotification): SubagentNotifyDetails {
 	const agent = result.agent ?? "unknown";
+	const isWorkflow = result.mode === "workflow" || agent === "workflow";
 	const summary = typeof result.summary === "string" ? result.summary : "";
 	// A workflow that ends stops the children still running; their stops do not change the workflow's own outcome.
-	const workflowEnded = (result.mode === "workflow" || agent === "workflow") && (result.state === "failed" || result.state === "complete");
+	const workflowEnded = isWorkflow && (result.state === "failed" || result.state === "complete");
 	const stopped = result.stopped === true
 		|| result.state === "stopped"
 		|| (result.success !== true && result.exitCode !== 0 && isUnexplainedProcessSignal(result))
@@ -753,8 +754,7 @@ export function buildCompletionDetails(result: CompletionNotification): Subagent
 		|| summary.startsWith("Paused after interrupt.")
 	);
 	const status = stopped ? "stopped" : paused ? "paused" : result.success ? "completed" : "failed";
-	const runningChildren = (result.mode === "workflow" || agent === "workflow")
-		? result.results?.filter((child) => childStatus(child) === "running").length ?? 0 : 0;
+	const runningChildren = isWorkflow ? result.results?.filter((child) => childStatus(child) === "running").length ?? 0 : 0;
 	const taskInfo = runningChildren > 0
 		? ` (${status === "completed" ? "dispatch complete; " : ""}${runningChildren} ${runningChildren === 1 ? "child" : "children"} running or uncollected)`
 		: result.taskIndex !== undefined && result.totalTasks !== undefined
@@ -771,7 +771,7 @@ export function buildCompletionDetails(result: CompletionNotification): Subagent
 		? (receipt as Record<string, unknown>).path : undefined;
 	const workflowReceiptPath = typeof receiptPath === "string" && receiptPath ? receiptPath : undefined;
 	const rawRunId = typeof result.runId === "string" ? result.runId : typeof result.id === "string" ? result.id : undefined;
-	const workflowRunId = (result.mode === "workflow" || agent === "workflow") && rawRunId ? rawRunId : undefined;
+	const workflowRunId = isWorkflow && rawRunId ? rawRunId : undefined;
 	const directChild = !workflowRunId && result.results?.length === 1 ? result.results[0]! : undefined;
 	const directStructuredPreview = directChild
 		? childInlinePreview(directChild).preview
@@ -1164,11 +1164,10 @@ export default function registerSubagentNotify(
 			unstartedWakes = wakes;
 			unansweredCompletions = unanswered;
 			queuedNotices = notices;
-			const firstBind = retained?.sessionId !== sessionId;
-			const replay = firstBind
+			const replay = retained?.sessionId !== sessionId
 				// A new process on this session: resend the notices recorded in it that no Pi delivered. A reload keeps what the first bind still owes.
 				? typeof sessionManager.getBranch === "function" ? unreplayedPendingNotices(sessionManager as NotifySession) : []
-				: retained?.replay ?? [];
+				: retained.replay ?? [];
 			const retainedEntry: QueuedWakes = { sessionId, wakes, unansweredCompletions, notices, ...(replay.length ? { replay } : {}) };
 			queuedWakes.set(sessionManager, retainedEntry);
 			updateSettleSubscription();

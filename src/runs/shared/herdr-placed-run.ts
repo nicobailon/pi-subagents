@@ -154,22 +154,16 @@ export async function reconnectHerdrPiSession<C extends PlacementSockets>(sessio
 	await session.replaceTransport({ ...validated, paneId: result.paneId, cursor: result.cursor, state: result.state });
 }
 
-export async function createHerdrPiSession(launch: ChildSessionLaunch): Promise<ChildSession> {
+/** The same bridge session on each provider's pane host; Rex runs with local (`machine: "local"`) or SSH machine access. */
+export async function createPlacedPiSession(launch: ChildSessionLaunch): Promise<ChildSession> {
 	if (!launch.machine) throw new Error("Placed Pi launch requires a machine.");
 	const policy = serializeHerdrPiLaunch(launch); const runId = safeRunId(launch.runtime.runId);
+	if (launch.machine.provider === "rex") return startPlacedPiSession(launch, await RexPlacedRunOwner.create(launch.machine, runId), policy);
 	if (launch.machine.provider === "herdr-core") {
 		const { HerdrCorePlacedRunOwner } = await import("./herdr-core-host.ts");
 		return startPlacedPiSession(launch, await HerdrCorePlacedRunOwner.create(launch.machine, runId), policy);
 	}
-	if (launch.machine.provider !== "herdr") throw new Error("Herdr pane-native Pi launch requires a Herdr machine.");
 	return startPlacedPiSession(launch, await HerdrPlacedRunOwner.create(launch.machine, runId), policy);
-}
-
-/** A Rex machine: the same bridge session, with the Rex pane host and local (`machine: "local"`) or SSH machine access. */
-export async function createRexPiSession(launch: ChildSessionLaunch): Promise<ChildSession> {
-	if (launch.machine?.provider !== "rex") throw new Error("Rex pane-native Pi launch requires a Rex machine.");
-	const policy = serializeHerdrPiLaunch(launch); const runId = safeRunId(launch.runtime.runId);
-	return startPlacedPiSession(launch, await RexPlacedRunOwner.create(launch.machine, runId), policy);
 }
 
 async function startPlacedPiSession<C extends PlacementSockets>(launch: ChildSessionLaunch, owner: PlacedRunOwner<C>, policy: ReturnType<typeof serializeHerdrPiLaunch>): Promise<ChildSession> {
@@ -197,8 +191,6 @@ async function startPlacedPiSession<C extends PlacementSockets>(launch: ChildSes
 		const session = new HerdrPiSession(owner, bridgeForward, bridge, (configured.tools as string[] | undefined), typeof ready.model === "string" ? ready.model : undefined, launch.runtime, ready.initialGit as HerdrRemoteGitStatus | undefined); session.localSessionFile = policy.sessionFile; reconnectSession = session; session.armReconnect(() => reconnectHerdrPiSession(session, launch)); return session;
 	} catch (error) { await owner.cleanup(); throw error; }
 }
-
-function createPlacedPiSession(launch: ChildSessionLaunch): Promise<ChildSession> { return launch.machine?.provider === "rex" ? createRexPiSession(launch) : createHerdrPiSession(launch); }
 
 export function createPlacementAwareChildSessionFactory(local: ChildSessionFactory, createRemote: (launch: ChildSessionLaunch) => Promise<ChildSession> = createPlacedPiSession): ChildSessionFactory {
 	const remote = new Map<ChildSession, string | undefined>(); return { async create(launch) { if (!launch.machine) return local.create(launch); serializeHerdrPiLaunch(launch); const child = await createRemote(launch); remote.set(child, launch.parentSessionFile); return child; }, async dispose() { await Promise.allSettled([...remote.keys()].map((child) => child.dispose())); remote.clear(); await local.dispose(); }, async disposeForParent(parentSessionFile) { const matching = [...remote].filter(([, parent]) => parent === parentSessionFile).map(([child]) => child); await Promise.allSettled(matching.map((child) => child.dispose())); for (const child of matching) remote.delete(child); await local.disposeForParent(parentSessionFile); } };

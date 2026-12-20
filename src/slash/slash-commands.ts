@@ -50,7 +50,6 @@ import {
 	type SingleResult,
 	type SubagentState,
 } from "../shared/types.ts";
-import { waitCall } from "../shared/wait-call.ts";
 import { toolCall } from "../shared/tool-call.ts";
 
 interface InlineConfig {
@@ -777,7 +776,7 @@ export function registerSlashCommands(
 			ctx.ui.notify(`Foreground run ${control.runId} is not currently detachable.`, "info");
 			return;
 		}
-		sendSlashText(pi, `Detached foreground run ${control.runId} without terminating its child. Use ${toolCall("subagent_status", { id: control.runId })} or ${waitCall({ id: control.runId })} to recover the eventual result. This does not daemonize the process or guarantee survival across Pi reload/restart.`);
+		sendSlashText(pi, `Detached foreground run ${control.runId} without terminating its child. Use ${toolCall("subagent_status", { id: control.runId })} or ${toolCall("subagent_wait", { id: control.runId })} to recover the eventual result. This does not daemonize the process or guarantee survival across Pi reload/restart.`);
 	};
 
 	pi.registerCommand("subagents-detach", {

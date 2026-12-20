@@ -31,16 +31,6 @@ describe("collectSubagentCost workflow receipts", () => {
 		assert.equal(report.childTotal.input, 12);
 	});
 
-	it("counts wait results that older sessions saved as bg_wait", () => {
-		const usage = { input: 7, output: 2, cacheRead: 0, cacheWrite: 0, cost: 0.1, turns: 1 };
-		const { report } = collectWithErrors([
-			{ type: "message", message: { role: "toolResult", toolName: "bg_wait", details: { mode: "single", runId: `foreground-wait-${process.pid}`, results: [{ agent: "scout", usage }] } } },
-			{ type: "message", message: { role: "toolResult", toolName: "bg_wait", details: { status: "done", taskId: "shell-1" } } },
-		]);
-		assert.equal(report.children.length, 1);
-		assert.equal(report.childTotal.input, 7);
-	});
-
 	it("counts results of every subagent tool, not only subagent itself", () => {
 		const usage = { input: 5, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.1, turns: 1 };
 		const { report } = collectWithErrors(["subagent_status", "subagent_wait", "subagent_workflow"].map((toolName) => (

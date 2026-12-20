@@ -1,14 +1,16 @@
 import type { TokenUsage } from "./types.ts";
 import { formatContextUsage, formatDuration, formatTokens, formatTokenUsage } from "./formatters.ts";
 
+type RunTokens = number | Pick<TokenUsage, "total"> & Partial<Pick<TokenUsage, "window" | "windowPeak">>;
+
 /**
  * The facts a run surface states, in the one order every surface states them. A surface may know fewer
  * facts; it never reorders or renames the ones it knows.
  */
-export interface RunFacts {
+interface RunFacts {
 	turns?: number;
 	tools?: number;
-	tokens?: TokenUsage | number;
+	tokens?: RunTokens;
 	/** Set when the run's context limit is known, so tokens state as `ctx 84k/200k (42%)`. */
 	contextLimit?: number;
 	durationMs?: number;
@@ -19,20 +21,19 @@ export function formatTurnWords(turns: number): string {
 	return `${turns} turn${turns === 1 ? "" : "s"}`;
 }
 
-/** `6 tool uses` — one vocabulary, everywhere, singular and plural. */
+/** `6 tool uses`. */
 export function formatToolUseStat(count: number): string {
 	return `${count} tool use${count === 1 ? "" : "s"}`;
 }
 
 /**
  * `18k token`; `18k window · 1.1k spent` when the window is known; `ctx 84k/200k (42%)` when the
- * context limit is known. No surface states tokens as `tok`.
+ * context limit is known.
  */
-export function formatTokenStat(tokens: number | Pick<TokenUsage, "total"> & Partial<Pick<TokenUsage, "window" | "windowPeak">>, contextLimit?: number): string | undefined {
+export function formatTokenStat(tokens: RunTokens, contextLimit?: number): string | undefined {
 	if (typeof tokens === "number") return tokens > 0 ? `${formatTokens(tokens)} token` : undefined;
-	const usage: TokenUsage = { input: 0, output: 0, ...tokens };
-	const withLimit = contextLimit !== undefined ? formatContextUsage(usage, contextLimit) : undefined;
-	return withLimit ?? (usage.total > 0 ? formatTokenUsage(usage, "token") : undefined);
+	const withLimit = contextLimit !== undefined ? formatContextUsage(tokens, contextLimit) : undefined;
+	return withLimit ?? (tokens.total > 0 ? formatTokenUsage(tokens, "token") : undefined);
 }
 
 /** The canonical segments for a set of facts, in canonical order, with the unset ones left out. */

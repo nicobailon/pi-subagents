@@ -672,24 +672,6 @@ function publicPendingRequests(pending: Map<string, PendingSupervisorRequest>) {
 
 export type ParentAction = (input: ParentActionInput) => Promise<AgentToolResult<{ pending?: ReturnType<typeof publicPendingRequests>; replyTo?: string; runId?: string; agent?: string }>>;
 
-function createParentActions(pi: ExtensionAPI, pending: Map<string, PendingSupervisorRequest>, state: SubagentState, onLifecycle: SupervisorRequestLifecycleObserver, discover: () => void, runState: (request: SupervisorRequest) => SubagentState, ended: Map<string, EndedSupervisorRequest>): ParentAction {
-	return async (input) => {
-		discover();
-		refreshPendingRequests(pending, state, onLifecycle, runState);
-		if (input.action === "pending") {
-			const lines = [...pending.values()].filter((request) => request.expectsReply).map(formatPendingLine);
-			return { content: [{ type: "text", text: lines.length ? lines.join("\n") : "No pending supervisor requests." }], details: { pending: publicPendingRequests(pending) } };
-		}
-		const request = resolvePendingRequest(pending, input, ended, runState);
-		const reply = writeReply(request, input.message ?? "");
-		appendSupervisorReplyEntry(pi, request, reply);
-		pending.delete(request.id);
-		onLifecycle(request, "resolved", reply.createdAt);
-		clearForegroundSupervisorAttention(request, pending, state);
-		return { content: [{ type: "text", text: `Replied to supervisor request ${request.id}.` }], details: { replyTo: request.id, runId: request.runId, agent: request.agent } };
-	};
-}
-
 export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentState, deps: NativeSupervisorChannelDeps = {}): {
 	start: () => void;
 	activateTransport: () => void;
@@ -812,7 +794,6 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 		}
 		return false;
 	};
-
 
 	const cleanupStaleChannelsIfDue = (): void => {
 		if (deps.getChannelDirs) return; // The root owns global retention cleanup.
@@ -1085,7 +1066,21 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 	};
 
 	return {
-		runParentAction: createParentActions(pi, pending, state, observeRequestLifecycle, () => pollOnce(), runState, endedRequests),
+		runParentAction: async (input) => {
+			pollOnce();
+			refreshPendingRequests(pending, state, observeRequestLifecycle, runState);
+			if (input.action === "pending") {
+				const lines = [...pending.values()].filter((request) => request.expectsReply).map(formatPendingLine);
+				return { content: [{ type: "text", text: lines.length ? lines.join("\n") : "No pending supervisor requests." }], details: { pending: publicPendingRequests(pending) } };
+			}
+			const request = resolvePendingRequest(pending, input, endedRequests, runState);
+			const reply = writeReply(request, input.message ?? "");
+			appendSupervisorReplyEntry(pi, request, reply);
+			pending.delete(request.id);
+			observeRequestLifecycle(request, "resolved", reply.createdAt);
+			clearForegroundSupervisorAttention(request, pending, state);
+			return { content: [{ type: "text", text: `Replied to supervisor request ${request.id}.` }], details: { replyTo: request.id, runId: request.runId, agent: request.agent } };
+		},
 		activateTransport: () => {
 			if (!started) return;
 			poll();

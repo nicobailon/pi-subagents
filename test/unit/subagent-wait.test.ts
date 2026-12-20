@@ -472,31 +472,6 @@ describe("subagent wait action", () => {
 		}
 	});
 
-	it("carries a finished run's usage only on the first subagent_wait that returns it", async () => {
-		const runId = `run-usage-once-${randomUUID()}`;
-		writeStatus(DIRS.async, runId, "complete", { sessionId: "sess-1" });
-		fs.mkdirSync(DIRS.results, { recursive: true });
-		fs.writeFileSync(path.join(DIRS.results, `${runId}.json`), JSON.stringify({
-			id: runId,
-			runId,
-			sessionId: "sess-1",
-			mode: "single",
-			state: "complete",
-			success: true,
-			results: [{ agent: "worker", success: true, usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1 } }],
-		}), "utf-8");
-		const pi = { events: { on: () => () => {} }, on: () => {} } as never;
-		const wait = createWaitExecute(pi, makeState("sess-1"));
-
-		const first = await wait("call-1", { id: runId }, undefined, undefined, undefined);
-		const repeated = await wait("call-2", { id: runId }, undefined, undefined, undefined);
-
-		assert.equal(first.usage?.totalTokens, 150);
-		assert.match(textOf(repeated), /is terminal/);
-		assert.equal(repeated.details.completions?.[0]?.runId, runId);
-		assert.equal(repeated.usage, undefined);
-	});
-
 	it("carries usage that a later result of the same run adds after an earlier wait returned it without usage", async () => {
 		const runId = `run-usage-later-${randomUUID()}`;
 		const publish = (state: AsyncStatus["state"], usage?: object): void => {
@@ -517,13 +492,14 @@ describe("subagent wait action", () => {
 
 		// An interrupt publishes a paused result before the children report their usage.
 		publish("paused");
-		const paused = await wait("call-1", { id: runId }, undefined, undefined, undefined);
+		const paused = await wait({ id: runId }, undefined, undefined, undefined);
 		publish("complete", { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1 });
-		const final = await wait("call-2", { id: runId }, undefined, undefined, undefined);
-		const repeated = await wait("call-3", { id: runId }, undefined, undefined, undefined);
+		const final = await wait({ id: runId }, undefined, undefined, undefined);
+		const repeated = await wait({ id: runId }, undefined, undefined, undefined);
 
 		assert.equal(paused.usage, undefined);
 		assert.equal(final.usage?.totalTokens, 150);
+		assert.match(textOf(repeated), /is terminal/);
 		assert.equal(repeated.usage, undefined);
 	});
 
@@ -584,10 +560,10 @@ describe("subagent wait action", () => {
 		const wait = createWaitExecute(pi, makeState("sess-1"));
 
 		publish("paused", 40, 20);
-		await wait("call-1", { id: runId }, undefined, undefined, undefined);
+		await wait({ id: runId }, undefined, undefined, undefined);
 		publish("complete", 100, 50);
-		const final = await wait("call-2", { id: runId }, undefined, undefined, undefined);
-		const repeated = await wait("call-3", { id: runId }, undefined, undefined, undefined);
+		const final = await wait({ id: runId }, undefined, undefined, undefined);
+		const repeated = await wait({ id: runId }, undefined, undefined, undefined);
 
 		assert.deepEqual(records.map(({ provider, model, usage, note }) => ({ provider, model, input: usage.input, output: usage.output, note })), [
 			{ provider: "openai", model: "gpt-5", input: 40, output: 20, note: `worker ${runId}` },

@@ -919,18 +919,13 @@ function validateStaticLaneResumes(call: AstNode): WorkflowScriptValidationError
 	return errors;
 }
 
-interface StaticChildAgent {
-	agent: AstNode;
-	cwd?: string;
-	agentScope?: string;
-}
 // A spread or computed key can replace `agent`, a resume keeps the retained child's agent, and a cwd or
 // agentScope built at runtime could point anywhere; those stay with launch-time resolution. So does a relative
 // cwd: a foreground child resolves it against the parent cwd and a detached one against the workflow cwd, so
 // neither can be checked here without risking a false rejection. A child with its own literal absolute cwd or
 // agentScope is looked up where launch resolves it: there. A placed child's cwd names a directory on its
 // machine, so launch resolves the agent at the workflow cwd and the cwd is left out.
-function staticChildAgent(params: unknown): StaticChildAgent | undefined {
+function staticChildAgent(params: unknown): { node: AstNode; name: string; cwd?: string; agentScope?: string } | undefined {
 	if (!astNode(params) || params.type !== "ObjectExpression" || !Array.isArray(params.properties)) return undefined;
 	let agent: AstNode | undefined;
 	let cwd: string | undefined;
@@ -949,11 +944,8 @@ function staticChildAgent(params: unknown): StaticChildAgent | undefined {
 			if (agentScope === undefined) return undefined;
 		} else if (key === "machine") placed = true;
 	}
-	if (literalString(agent) === undefined) return undefined;
-	const staticAgent: StaticChildAgent = { agent: agent! };
-	if (cwd !== undefined && !placed) staticAgent.cwd = cwd;
-	if (agentScope !== undefined) staticAgent.agentScope = agentScope;
-	return staticAgent;
+	const name = literalString(agent);
+	return name === undefined ? undefined : { node: agent!, name, cwd: placed ? undefined : cwd, agentScope };
 }
 
 function validateStaticChildAgents(call: AstNode, agentNameError: NonNullable<WorkflowScriptValidationOptions["agentNameError"]>): WorkflowScriptValidationError[] {
@@ -969,9 +961,8 @@ function validateStaticChildAgents(call: AstNode, agentNameError: NonNullable<Wo
 	for (const child of children) {
 		const staticAgent = staticChildAgent(child.params);
 		if (!staticAgent) continue;
-		const agentName = literalString(staticAgent.agent);
-		const error = agentName === undefined ? undefined : agentNameError(agentName, { cwd: staticAgent.cwd, agentScope: staticAgent.agentScope });
-		if (error) errors.push({ kind: "agent", message: `${child.owner}: ${error}`, ...nodeLocation(staticAgent.agent) });
+		const error = agentNameError(staticAgent.name, { cwd: staticAgent.cwd, agentScope: staticAgent.agentScope });
+		if (error) errors.push({ kind: "agent", message: `${child.owner}: ${error}`, ...nodeLocation(staticAgent.node) });
 	}
 	return errors;
 }

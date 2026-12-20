@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { localMachineAccess } from "../../src/runs/shared/local-machine-access.ts";
 import { REX_BUNDLE_BIN } from "../../src/runs/shared/rex-machine.ts";
 import { formatHerdrMachineRunnerUnsupported, resolveMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
-import { closeOwnedRexPane, connectRex, REX_TAB_TITLE_NAME_MAX_CHARS, rexPaneHost, RexPlacedRunOwner, rexTabTitle } from "../../src/runs/shared/rex-pane-host.ts";
+import { closeOwnedRexPane, connectRex, rexPaneHost, RexPlacedRunOwner, rexTabTitle } from "../../src/runs/shared/rex-pane-host.ts";
 import type { RexMachineReference } from "../../src/shared/types.ts";
 
 // A fake `rex` on disk: it logs its argv, prints <kind>.out when present, and exits with the next scripted code for each command kind.
@@ -120,7 +120,7 @@ describe("Rex pane host exit codes and cleanup", { skip: process.platform === "w
 		assert.equal(rexTabTitle(" \n\t ", "run_0123456789abcdef"), "subagent-89abcdef");
 		assert.equal(rexTabTitle("worker:\n  map\ttests", "run_0123456789abcdef"), "worker: map tests · 89abcdef");
 		const long = rexTabTitle("x".repeat(100), "run_0123456789abcdef");
-		assert.equal(long, `${"x".repeat(REX_TAB_TITLE_NAME_MAX_CHARS - 1)}… · 89abcdef`);
+		assert.equal(long, `${"x".repeat(39)}… · 89abcdef`);
 	});
 
 	it("keeps the bridge socket path within the macOS 103-byte limit for a 65-character run id", async () => {
@@ -165,6 +165,11 @@ describe("machine 'local' resolution", { skip: process.platform === "win32" }, (
 		assert.deepEqual(fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n"), ["--autostart=false -S unix:///tmp/fake-rex.sock block inspect block:parent --json", `--autostart=false -S unix:///tmp/fake-rex.sock session inspect ${session} --json`]);
 		fs.rmSync(path.join(dir, "inspect.out")); fs.writeFileSync(path.join(dir, "inspect"), "3\n");
 		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: blockOnly }), /not running inside Rex/u);
+	});
+
+	it("reports an unreachable Rex server when only REX_BLOCK is set, not running outside Rex", () => {
+		fs.writeFileSync(path.join(dir, "inspect"), "4\n");
+		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: parentEnv({ REX_BLOCK: "block:parent", REX_SERVER: "unix:///tmp/fake-rex.sock" }) }), /Machine 'local' needs the Rex server, but it is unreachable\./u);
 	});
 
 	it("reports a missing Rex CLI as such when only REX_BLOCK is set, not as running outside Rex", (t) => {

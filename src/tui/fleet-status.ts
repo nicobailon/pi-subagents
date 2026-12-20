@@ -4,7 +4,7 @@ import { snapshotExternalRuns } from "../api/external-runs.ts";
 import { formatModelThinking } from "../shared/formatters.ts";
 import { formatToolUseStat } from "../shared/run-facts.ts";
 import type { AsyncJobState, AsyncJobStep, FleetViewPlacement, HerdrProjectPaneSnapshot, HostStepState, HostStepVerdict, NestedRunSummary, NestedStepSummary, SubagentState } from "../shared/types.ts";
-import { projectAsyncWorkflowRows, workflowChildOwners, workflowOwnerRunId, type AsyncStatusWorkflowRow } from "../runs/shared/async-status-projection.ts";
+import { projectAsyncWorkflowRows, workflowChildOwners, workflowChildrenByOwner, type AsyncStatusWorkflowRow } from "../runs/shared/async-status-projection.ts";
 import { contextModeLabel } from "../runs/shared/context-mode.ts";
 import { formatWorkflowJsonPreview } from "../workflows/scripted-workflow.ts";
 import { hostStepReportName, hostStepVerdictLabel } from "../runs/shared/host-step-status.ts";
@@ -386,14 +386,14 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 	const materializedChildrenByWorkflow = new Map<string, Set<string>>();
 	for (const job of state.asyncJobs.values()) {
 		if (!isActiveState(job.status) || !job.parentWorkflowRunId) continue;
-		const parentKey = linkedWorkflowParentKey(workflowOwnerRunId(job.asyncId, job.parentWorkflowRunId, childOwners), activeWorkflowKeys);
+		const parentKey = linkedWorkflowParentKey(childOwners.get(job.asyncId) ?? job.parentWorkflowRunId, activeWorkflowKeys);
 		if (!parentKey) continue;
 		const childIds = materializedChildrenByWorkflow.get(parentKey) ?? new Set<string>();
 		for (const identity of asyncJobIdentityCandidates(job)) childIds.add(identity);
 		materializedChildrenByWorkflow.set(parentKey, childIds);
 	}
 	for (const control of state.foregroundControls.values()) {
-		const linkedParentKey = linkedWorkflowParentKey(workflowOwnerRunId(control.runId, control.parentWorkflowRunId, childOwners), activeWorkflowKeys);
+		const linkedParentKey = linkedWorkflowParentKey(childOwners.get(control.runId) ?? control.parentWorkflowRunId, activeWorkflowKeys);
 		if (control.activeChildren) {
 			const nestedChildren = control.nestedChildren ?? [];
 			const nestedChildrenByParentStep = new Map<number, NestedRunSummary[]>();
@@ -444,7 +444,7 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 	for (const job of state.asyncJobs.values()) {
 		if (!isActiveState(job.status)) continue;
 		const startedAt = job.startedAt ?? job.updatedAt ?? now;
-		const linkedParentKey = linkedWorkflowParentKey(workflowOwnerRunId(job.asyncId, job.parentWorkflowRunId, childOwners), activeWorkflowKeys);
+		const linkedParentKey = linkedWorkflowParentKey(childOwners.get(job.asyncId) ?? job.parentWorkflowRunId, activeWorkflowKeys);
 		if (job.mode === "workflow") {
 			const latestEmit = job.workflow?.emits?.length ? formatWorkflowJsonPreview(job.workflow.emits.at(-1), 120) : undefined;
 			const workflowSteps = workflowStepsWithoutMaterializedChildren(job.steps, materializedChildrenByWorkflow.get(`async:${job.asyncId}`));
@@ -626,15 +626,7 @@ export class SubagentFleetStatus {
 		this.entries = collectFleetStatusEntries(this.state);
 		this.workflowSnapshots.clear();
 		if (this.active && !this.inspectorOpen && !this.state.fleetInspectorOpen && this.onWorkflowCoverageChange) {
-			const childOwners = workflowChildOwners(this.state.asyncJobs.values());
-			const childrenByParent = new Map<string, AsyncJobState[]>();
-			for (const child of this.state.asyncJobs.values()) {
-				const ownerRunId = workflowOwnerRunId(child.asyncId, child.parentWorkflowRunId, childOwners);
-				if (!ownerRunId) continue;
-				const children = childrenByParent.get(ownerRunId) ?? [];
-				children.push(child);
-				childrenByParent.set(ownerRunId, children);
-			}
+			const childrenByParent = workflowChildrenByOwner(this.state.asyncJobs.values(), workflowChildOwners(this.state.asyncJobs.values()));
 			const attachedByParent = new Map<string, FleetStatusEntry[]>();
 			for (const entry of this.entries) {
 				if (!entry.parentKey) continue;

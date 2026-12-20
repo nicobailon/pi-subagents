@@ -26,7 +26,6 @@ interface DoctorPaths {
 }
 
 interface DoctorDeps {
-	/** Returns the blocking reason when async launch is unavailable, or undefined when it is available. */
 	asyncUnavailableReason: () => string | undefined;
 	discoverAgentsAll: typeof discoverAgentsAll;
 	discoverAvailableSkills: typeof discoverAvailableSkills;

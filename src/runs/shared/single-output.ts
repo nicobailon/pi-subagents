@@ -145,7 +145,7 @@ function countLines(text: string): number {
 	return (newlineMatches?.length ?? 0) + (/[\r\n]$/.test(text) ? 0 : 1);
 }
 
-function formatByteSize(bytes: number): string {
+export function formatByteSize(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	const units = ["KB", "MB", "GB", "TB"];
 	let value = bytes / 1024;

@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Key } from "@earendil-works/pi-tui";
-import { FLEET_KEYBINDING_ACTIONS, RUNNER_LAUNCHER_NAME_PATTERN, RUNNER_LAUNCHER_NAME_RULE, type ArtifactDirPreference, type ExtensionConfig } from "../shared/types.ts";
+import { FLEET_KEYBINDING_ACTIONS, RUNNER_LAUNCHER_NAME_PATTERN, RUNNER_LAUNCHER_NAME_RULE, SESSION_SWITCH_ANSWERS, type ArtifactDirPreference, type ExtensionConfig } from "../shared/types.ts";
 import { validateMissionStoreConfig } from "../missions/store.ts";
 import { validateAuthorityPolicy } from "../policy/authority.ts";
 import { getAgentDir } from "../shared/utils.ts";
@@ -17,9 +17,9 @@ import { validateDisabledFeatures } from "../shared/disabled-features.ts";
 const FAIL_CLOSED_CONFIG_KEYS = ["worktreeProvider", "worktreeBranchPrefix", "modelResponseAliases", "modelExclusions", "checkpointBeforeDeadlineMs", "disabledFeatures", "scheduledRuns", "authorityPolicy", "permissions", "toolBudget", "runnerLaunchers", "globalConcurrencyLimit"];
 
 const REMOVED_CONFIG_KEYS: Record<string, string> = {
-	toolActivation: "subagent and the subagent_* tools are fixed: the core ones are always declared, the rare ones load through tool search; remove the key",
-	toolDescriptionMode: "the subagent tool descriptions are fixed; remove the key",
-	waitTool: "waiting is subagent_wait; remove the key",
+	toolActivation: "the core subagent tools are always declared and the rare ones load through tool search",
+	toolDescriptionMode: "tool descriptions are fixed",
+	waitTool: "use subagent_wait",
 };
 
 const ARTIFACT_DIR_PREFERENCES = new Set<ArtifactDirPreference>(["project", "session", "temp"]);
@@ -128,7 +128,7 @@ function validateSessionSwitchConfig(value: unknown): void {
 	for (const key of Object.keys(config)) {
 		if (key !== "promptTimeoutMs" && key !== "timeoutAnswer") throw new Error(`config.sessionSwitch.${key} is not supported`);
 	}
-	if (config.timeoutAnswer !== undefined && config.timeoutAnswer !== "take" && config.timeoutAnswer !== "leave" && config.timeoutAnswer !== "stay") {
+	if (config.timeoutAnswer !== undefined && !SESSION_SWITCH_ANSWERS.some((answer) => answer === config.timeoutAnswer)) {
 		throw new Error('config.sessionSwitch.timeoutAnswer must be "take", "leave", or "stay"');
 	}
 	if (config.promptTimeoutMs !== undefined
@@ -173,7 +173,7 @@ function validateMainWindowRendererConfig(value: unknown): void {
 
 function validateConfig(config: Record<string, unknown>): void {
 	for (const [key, replacement] of Object.entries(REMOVED_CONFIG_KEYS)) {
-		if (Object.hasOwn(config, key)) throw new Error(`config.${key} was removed: ${replacement}.`);
+		if (Object.hasOwn(config, key)) throw new Error(`config.${key} was removed: ${replacement}. Delete the key.`);
 	}
 	if (config.worktree !== undefined && typeof config.worktree !== "boolean") {
 		throw new Error("config.worktree must be a boolean");

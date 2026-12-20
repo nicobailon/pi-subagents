@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { Compile } from "typebox/compile";
 import { disabledFeatureUseError, resolveDisabledFeatureSurface } from "../../src/shared/disabled-features.ts";
 import { normalizePublicSubagentExecution } from "../../src/extension/public-execution.ts";
-import { createSubagentParamsSchema } from "../../src/extension/schemas.ts";
+import { SubagentExtraFields } from "../../src/extension/schemas.ts";
 import { SUBAGENT_RPC_PROTOCOL_VERSION, SUBAGENT_RPC_REQUEST_EVENT, registerSubagentRpcBridge, subagentRpcReplyEvent } from "../../src/extension/rpc.ts";
 import { createSubagentExecutor, type SubagentParamsLike } from "../../src/runs/foreground/subagent-executor.ts";
 import { createChildSafeState } from "../../src/extension/fanout-child.ts";
@@ -41,18 +41,17 @@ function resultText(result: { content: Array<{ type: string; text?: string }> })
 }
 
 describe("workflow-scripts tool surface", () => {
-	it("accepts chain and tasks shapes with a small schema", () => {
-		const schema = createSubagentParamsSchema(surface);
-		const validator = Compile(schema);
-		assert.equal(validator.Check({ task: "ship it", tasks: [{ agent: "scout", task: "a" }, { agent: "reviewer", task: "b" }] }), true);
-		assert.equal(validator.Check({ task: "ship it", chain: [{ agent: "scout", task: "{task}", as: "scan" }, { parallel: [{ agent: "reviewer", task: "{outputs.scan}" }] }, { agent: "writer" }] }), true);
-		assert.equal(validator.Check({ tasks: [{ agent: "scout", task: "a", cwd: "/repo", model: "p/m", label: "Scout results" }], chain: [{ agent: "a", task: "t", cwd: "/r", model: "p/m" }, { parallel: [{ agent: "b", task: "t", cwd: "/r", model: "p/m" }] }] }), true, "tasks accept cwd, model, and label");
-		assert.equal(validator.Check({ tasks: [{ agent: "scout", task: "a", label: "x".repeat(81) }] }), false, "task labels are limited to 80 characters");
-		assert.equal(validator.Check({ tasks: [{ agent: "scout" }] }), false, "tasks items require task");
-		assert.equal(validator.Check({ chain: [{ agent: "scout", thinking: "x" }] }), false, "chain steps reject other fields");
-		assert.equal(validator.Check({ chain: [] }), false, "chain needs a step");
-		const serialized = JSON.stringify({ tasks: schema.properties.tasks, chain: schema.properties.chain });
-		assert.ok(serialized.length <= 925, `chain/tasks schema is ${serialized.length} chars`);
+	it("accepts chain and tasks shapes", () => {
+		const tasks = Compile(SubagentExtraFields.tasks);
+		const chain = Compile(SubagentExtraFields.chain);
+		assert.equal(tasks.Check([{ agent: "scout", task: "a" }, { agent: "reviewer", task: "b" }]), true);
+		assert.equal(chain.Check([{ agent: "scout", task: "{task}", as: "scan" }, { parallel: [{ agent: "reviewer", task: "{outputs.scan}" }] }, { agent: "writer" }]), true);
+		assert.equal(tasks.Check([{ agent: "scout", task: "a", cwd: "/repo", model: "p/m", label: "Scout results" }]), true, "tasks accept cwd, model, and label");
+		assert.equal(chain.Check([{ agent: "a", task: "t", cwd: "/r", model: "p/m" }, { parallel: [{ agent: "b", task: "t", cwd: "/r", model: "p/m" }] }]), true, "chain steps accept cwd and model");
+		assert.equal(tasks.Check([{ agent: "scout", task: "a", label: "x".repeat(81) }]), false, "task labels are limited to 80 characters");
+		assert.equal(tasks.Check([{ agent: "scout" }]), false, "tasks items require task");
+		assert.equal(chain.Check([{ agent: "scout", thinking: "x" }]), false, "chain steps reject other fields");
+		assert.equal(chain.Check([]), false, "chain needs a step");
 	});
 });
 

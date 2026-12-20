@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
-import { getSingleResultOutput, readStatus } from "../../shared/utils.ts";
+import { getSingleResultOutput, readStatus, usageHasValue } from "../../shared/utils.ts";
 import {
 	DIRS,
 	SUBAGENT_ASYNC_COMPLETE_EVENT,
@@ -42,9 +42,7 @@ export function promotePausedWorkflowIfSettled(status: AsyncStatus): AsyncStatus
 }
 
 function usageWithValue(usage: SingleResult["usage"] | undefined): SingleResult["usage"] | undefined {
-	return usage && (usage.input !== 0 || usage.output !== 0 || usage.cacheRead !== 0 || usage.cacheWrite !== 0 || usage.cost !== 0 || usage.turns !== 0)
-		? usage
-		: undefined;
+	return usage && usageHasValue(usage) ? usage : undefined;
 }
 
 function workflowResultChildren(status: AsyncStatus, childRunId: string, result: SingleResult, existingResults: unknown, receipt?: WorkflowReceipt): unknown {

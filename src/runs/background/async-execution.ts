@@ -7,7 +7,7 @@ import * as nodeModule from "node:module";
 import * as hostSdk from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ParentProviderRegistry } from "../shared/child-session.ts";
-import { agentRunDescription, discoverAgents, formatUnknownAgentError, unknownAgentDiagnosticContext, type AgentConfig, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
+import { agentRunDescription, discoverAgents, formatUnknownAgentError, unknownAgentDiagnosticContext, type AgentConfig, type SubagentWorktreeSetupSettings, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
 import { createAtomicJsonWriter, writePrivateAtomicJson } from "../../shared/atomic-json.ts";
 import { childCacheRetentionEnv } from "../../shared/child-cache-retention.ts";
 import { buildEffectiveSystemPrompt } from "../shared/effective-system-prompt.ts";
@@ -96,7 +96,6 @@ import { omitGitRoutingEnv } from "../shared/git-environment.ts";
 import { assertWorkflowLaneKey, normalizeWorkflowLaneMetadata } from "../shared/lane-metadata.ts";
 import { recoveryDescriptorPath } from "../shared/run-launch-folder.ts";
 import { assertRequiredChildExtensionsAdmitted, resolveRequiredChildExtensions, writeRetainedRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
-import { waitCall } from "../../shared/wait-call.ts";
 import { toolCall } from "../../shared/tool-call.ts";
 
 const require = nodeModule.createRequire(import.meta.url);
@@ -212,7 +211,7 @@ function parentExtensionProviderForChild(ctx: AsyncExecutionContext, disableAmbi
 
 export const DEFAULT_ASYNC_TIMEOUT_MS = 30 * 60 * 1000;
 
-interface AsyncChainParams {
+interface AsyncChainParams extends SubagentWorktreeSetupSettings {
 	chain: ChainStep[];
 	task?: string;
 	/** Raw caller-facing goal used only by the started event. */
@@ -241,9 +240,6 @@ interface AsyncChainParams {
 	progressDir?: string;
 	dynamicFanoutMaxItems?: number;
 	maxSubagentDepth: number;
-	worktreeSetupHook?: string;
-	worktreeSetupHookTimeoutMs?: number;
-	worktreeSetupHookFromProject?: true;
 	worktreeBaseDir?: string;
 	baseRef?: string;
 	worktreeProvider?: import("../../shared/types.ts").WorktreeProvider;
@@ -277,7 +273,7 @@ interface AsyncChainParams {
 	configTimeoutMs?: number;
 }
 
-interface AsyncSingleParams {
+interface AsyncSingleParams extends SubagentWorktreeSetupSettings {
 	/** Originating executor invocation, distinct from the async run id. */
 	toolCallId?: string;
 	agent: string;
@@ -322,9 +318,6 @@ interface AsyncSingleParams {
 	thinkingOverride?: AgentConfig["thinking"];
 	availableModels?: AvailableModelInfo[];
 	maxSubagentDepth: number;
-	worktreeSetupHook?: string;
-	worktreeSetupHookTimeoutMs?: number;
-	worktreeSetupHookFromProject?: true;
 	worktreeBaseDir?: string;
 	baseRef?: string;
 	worktreeProvider?: import("../../shared/types.ts").WorktreeProvider;
@@ -440,7 +433,7 @@ export function formatAsyncStartedMessage(headline: string, interactive: boolean
 			`One-shot check: ${toolCall("subagent_status", { id: "..." })}.`,
 		]
 		: [
-			`Detached non-interactive run: Pi auto-drains current-session subagent work at agent_end. Do not run sleep timers or polling loops. Use ${waitCall()} only when this turn needs the result, and ${toolCall("subagent_status", { id: "..." })} for a one-shot check.`,
+			`Detached non-interactive run: Pi auto-drains current-session subagent work at agent_end. Do not run sleep timers or polling loops. Use ${toolCall("subagent_wait")} only when this turn needs the result, and ${toolCall("subagent_status", { id: "..." })} for a one-shot check.`,
 		];
 	return [headline, "", ...guidance].join("\n");
 }

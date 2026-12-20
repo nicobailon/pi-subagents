@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import { errorResult } from "../../extension/typed-tools.ts";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
 import { FILL_IN, toolCall } from "../../shared/tool-call.ts";
 import { DIRS, type AsyncStatus, type Details, type SubagentState } from "../../shared/types.ts";
@@ -88,10 +89,6 @@ export function dismissRecoveredWorkflow(
 	};
 }
 
-function dismissError(text: string): AgentToolResult<Details> {
-	return { content: [{ type: "text", text }], isError: true, details: { mode: "management", results: [] } };
-}
-
 /** A stopped run, or one whose every child was stopped, cannot be resumed (resolveAsyncResumeTarget), so dismiss offers no resume. */
 export function stoppedRun(status: AsyncStatus | null | undefined): boolean {
 	if (!status) return false;
@@ -104,18 +101,18 @@ export function stoppedRun(status: AsyncStatus | null | undefined): boolean {
  * `resume` continues the child later with its context, in a new pane when the resume names a machine.
  * Undefined when the run has no open placed pane, so other dismiss handling applies.
  */
-export async function dismissPlacedRunPane(state: SubagentState, runId: string, asyncDir: string | null, options: { running?: boolean } = {}): Promise<AgentToolResult<Details> | undefined> {
+export async function dismissPlacedRunPane(state: SubagentState, runId: string, asyncDir: string | null, running = false): Promise<AgentToolResult<Details> | undefined> {
 	let open: number;
-	try { open = openPlacedRunPanes({ sourceRunId: runId }).length; } catch (error) { return dismissError(`Cannot dismiss run '${runId}': ${error instanceof Error ? error.message : String(error)}`); }
+	try { open = openPlacedRunPanes({ sourceRunId: runId }).length; } catch (error) { return errorResult(`Cannot dismiss run '${runId}': ${error instanceof Error ? error.message : String(error)}`); }
 	if (open === 0) return undefined;
 	const status = asyncDir ? readStatus(asyncDir) : undefined;
-	if (status && !ownsRun(state.currentSessionId, status.sessionId)) return dismissError(`Run '${runId}' belongs to another session; only that session can close its pane.`);
-	const running = options.running === true ? "running" : status && (status.state === "running" || status.state === "queued") ? status.state : undefined;
-	if (running) return dismissError(`Run '${runId}' is still ${running}; its pane closes when you stop it, or dismiss it once it finishes.`);
+	if (status && !ownsRun(state.currentSessionId, status.sessionId)) return errorResult(`Run '${runId}' belongs to another session; only that session can close its pane.`);
+	const activeState = running ? "running" : status && (status.state === "running" || status.state === "queued") ? status.state : undefined;
+	if (activeState) return errorResult(`Run '${runId}' is still ${activeState}; its pane closes when you stop it, or dismiss it once it finishes.`);
 	let result: { closed: number; failures: string[] };
-	try { result = await closePlacedRunPanes({ sourceRunId: runId }); } catch (error) { return dismissError(`Cannot dismiss run '${runId}': ${error instanceof Error ? error.message : String(error)}`); }
+	try { result = await closePlacedRunPanes({ sourceRunId: runId }); } catch (error) { return errorResult(`Cannot dismiss run '${runId}': ${error instanceof Error ? error.message : String(error)}`); }
 	const { closed, failures } = result;
-	if (failures.length) return dismissError(`Could not close the pane of run '${runId}': ${failures.join("; ")}`);
+	if (failures.length) return errorResult(`Could not close the pane of run '${runId}': ${failures.join("; ")}`);
 	const resumeHint = stoppedRun(status) ? "" : ` Its session is kept: ${toolCall("subagent_resume", { id: runId, message: FILL_IN })} continues it with its context.`;
 	return {
 		content: [{ type: "text", text: `Closed the pane of run '${runId}'${closed > 1 ? ` (${closed} panes)` : ""}.${resumeHint}` }],

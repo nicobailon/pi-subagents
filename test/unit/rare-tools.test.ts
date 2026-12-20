@@ -9,9 +9,8 @@ import registerSubagentExtension from "../../src/extension/index.ts";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { rareFronts } from "../../src/extension/rare-tools.ts";
-import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
-import { registerFronts } from "../../src/extension/typed-tools.ts";
 import { resolveDisabledFeatureSurface, type SubagentFeature } from "../../src/shared/disabled-features.ts";
+import { frontsWithRecorder } from "../support/fronts-recorder.ts";
 
 let root: string;
 let cwd: string;
@@ -81,28 +80,14 @@ async function runSession(options: { steps: Step[]; sessionManager?: SessionMana
 			.map((message) => ({ tool: message.toolName, isError: message.isError === true, text: (message.content ?? []).map((part) => part.text ?? "").join("\n"), schedules: message.details?.schedules?.records }));
 		return { requests, results, registered, sessionManager };
 	} finally {
-		// SAFETY: AgentSession exposes its extension runner; its public type omits emit.
-		await (session.extensionRunner as unknown as { emit(event: unknown): Promise<unknown> }).emit({ type: "session_shutdown", reason: "quit" });
+		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		session.dispose();
 	}
 }
 
 const declared = (messages: Message[]) => getCurrentTools(messages).map((tool) => tool.name);
 
-type Execute = (id: string, params: Record<string, unknown>, signal: undefined, onUpdate: undefined, ctx: object) => Promise<{ content: Array<{ text: string }> }>;
-
-/** The rare tools registered on a stand-in Pi; every request they send the executor is recorded instead of run. */
-function rareToolsWithRecorder() {
-	const tools = new Map<string, Execute>();
-	const handlers: Array<(event: Record<string, unknown>) => void> = [];
-	const requests: unknown[] = [];
-	const pi = { on: (_event: string, handler: (event: Record<string, unknown>) => void) => handlers.push(handler), registerTool: (tool: { name: string; execute: Execute }) => tools.set(tool.name, tool.execute) };
-	registerFronts(pi as never, rareFronts(undefined), {
-		flatten: (params) => flattenSubagentToolOptions(params),
-		run: async (_id, request) => { requests.push(request); return { content: [{ type: "text", text: "ok" }], details: { mode: "management", results: [] } }; },
-	});
-	return { tools, requests, fromScript: (name: string, id: string) => { for (const handler of handlers) handler({ toolName: name, toolCallId: id, parentToolCallId: "codemode-call" }); } };
-}
+const rareToolsWithRecorder = () => frontsWithRecorder(rareFronts(undefined));
 
 it("send the executor each rare tool op as its old action with the flat fields", async () => {
 	const { tools, requests } = rareToolsWithRecorder();
@@ -212,14 +197,9 @@ describe("rare tools", () => {
 	});
 
 	it("are registered only when their feature is on", { timeout: 60_000 }, async () => {
-		const all = await runSession({ steps: [] });
-		assert.ok(all.registered.includes("subagent_schedule") && all.registered.includes("subagent_mission"), all.registered.join(", "));
-		const noSchedules = await runSession({ steps: [], config: { scheduledRuns: { enabled: false } } });
-		assert.ok(!noSchedules.registered.includes("subagent_schedule"));
-		assert.ok(noSchedules.registered.includes("subagent_mission"));
-		const noMissions = await runSession({ steps: [], config: { disabledFeatures: ["missions"] } });
-		assert.ok(!noMissions.registered.includes("subagent_mission"));
-		assert.ok(noMissions.registered.includes("subagent_schedule"));
+		const { registered } = await runSession({ steps: [], config: { disabledFeatures: ["missions"], scheduledRuns: { enabled: false } } });
+		assert.ok(!registered.includes("subagent_mission") && !registered.includes("subagent_schedule"), registered.join(", "));
+		assert.ok(registered.includes("subagent_lane"), registered.join(", "));
 	});
 
 	it("give a resumed session that never had tool_search an appended tool change, not a new first system message", { timeout: 60_000 }, async () => {

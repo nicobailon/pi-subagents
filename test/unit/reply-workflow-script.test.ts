@@ -39,7 +39,7 @@ describe("reply workflow block", () => {
 			[branch({ type: "text", text: `${block}\n${block}` }, call("call-1")), /found 2/],
 			[branch({ type: "text", text: "```js workflow\nreturn 1;" }, call("call-1")), /not closed/],
 			[branch({ type: "text", text: block }, call("call-1"), call("call-2")), /2 calls that run its ```js workflow block/],
-			[branch({ type: "text", text: block }, call("other-call")), /only works from a model subagent tool call/],
+			[branch({ type: "text", text: block }, call("other-call")), /only works from a model tool call/],
 		] as const) {
 			const result = readReplyWorkflowScript(manager, "call-1");
 			assert.ok("error" in result && pattern.test(result.error), JSON.stringify(result));

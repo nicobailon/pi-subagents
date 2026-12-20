@@ -111,8 +111,8 @@ export function createCompletionBatcher<T>(options: CompletionBatcherOptions<T>)
 	}
 
 	let pending: T[] = [];
-	let debounceTimer: unknown | null = null;
-	let maxWaitTimer: unknown | null = null;
+	let debounceTimer: unknown = null;
+	let maxWaitTimer: unknown = null;
 	let straggler = false;
 	let lastEmitAt: number | null = null;
 

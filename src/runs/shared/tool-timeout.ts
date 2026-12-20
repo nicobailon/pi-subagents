@@ -1,4 +1,4 @@
-import { SUBAGENT_TOOL_NAMES } from "../../shared/subagent-tool-names.ts";
+import { SUBAGENT_TOOL_NAMES } from "../../shared/tool-call.ts";
 
 export const TOOL_TIMEOUT_ENV = "PI_SUBAGENT_TOOL_TIMEOUT_MS";
 

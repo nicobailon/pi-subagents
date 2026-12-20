@@ -189,7 +189,7 @@ async function openRexWindow(connection: RexConnection, label: string, cwd: stri
 }
 
 /** Longest name part of a Rex tab title; longer session names are cut with an ellipsis. */
-export const REX_TAB_TITLE_NAME_MAX_CHARS = 40;
+const REX_TAB_TITLE_NAME_MAX_CHARS = 40;
 
 /**
  * A placed child's Rex tab title: its session name on one line, then the run-id suffix

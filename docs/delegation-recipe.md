@@ -1,6 +1,6 @@
 # How the delegation block was measured
 
-pi-subagents lets a Pi session, the parent, start child sessions called subagents and hand them work. The built-in `scout` subagent reads and searches code; the built-in `worker` makes changes. The [README](../README.md#delegating-by-default) offers a short block for a project's `AGENTS.md` that tells the parent when to hand work to them. This page describes how that block was tested and what happened.
+The [README](../README.md#delegating-by-default) offers a short `AGENTS.md` block that tells the parent session when to hand work to the builtin `scout` (reads and searches code) and `worker` (makes changes) subagents. This page describes how that block was tested and what happened.
 
 ## The test
 

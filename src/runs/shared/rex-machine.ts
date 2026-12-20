@@ -51,11 +51,14 @@ function sessionOfBlock(env: NodeJS.ProcessEnv, server: string | undefined): str
 	// A missing Rex CLI keeps its own error (with install guidance) rather than reading as "not inside Rex".
 	const rex = resolveRexBinary(env);
 	const result = spawnSync(rex, [...rexGlobalArgs(server), "block", "inspect", block, "--json"], { encoding: "utf8", env: rexCommandEnv(env), timeout: REX_CALL_TIMEOUT_MS, maxBuffer: REX_MAX_OUTPUT, windowsHide: true });
-	if (result.error || result.status !== 0) return undefined;
-	try {
-		const parsed: { session_id?: unknown } | null = JSON.parse(result.stdout);
-		return typeof parsed?.session_id === "string" && parsed.session_id ? parsed.session_id : undefined;
-	} catch { return undefined; }
+	if (result.error) throw new Error(`Could not ask Rex about this Pi's block: ${result.error.message}`, { cause: result.error });
+	// Only a block the server does not know means this Pi is not inside Rex; an unreachable server is not that.
+	if (result.status === REX_EXIT_GONE) return undefined;
+	if (result.status === REX_EXIT_UNREACHABLE) throw new Error("Machine 'local' needs the Rex server, but it is unreachable.");
+	if (result.status !== 0) throw new Error(`rex block inspect exited with code ${result.status}: ${(result.stderr || result.stdout).trim().slice(0, 512)}`);
+	let parsed: { session_id?: unknown } | null;
+	try { parsed = JSON.parse(result.stdout); } catch (error) { throw new Error(`The Rex server returned malformed data for block ${block}.`, { cause: error }); }
+	return typeof parsed?.session_id === "string" && parsed.session_id ? parsed.session_id : undefined;
 }
 
 /**
