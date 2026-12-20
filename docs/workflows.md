@@ -328,7 +328,7 @@ The first named resource version supports only `npm test` and `npm run typecheck
 
 ### Steering a workflow child
 
-Use `await runs.steer(key, message, options?)` after `runs.run` or `runs.all` has launched that stable key. Scripts do not target raw run ids. The optional fields are `mode: "steer" | "follow_up" | "auto"`, a non-negative child `index`, and a positive `ackTimeoutMs`.
+Use `await runs.steer(key, message, options?)` after `runs.run` or `runs.all` has launched that stable key. Scripts do not target raw run ids. The optional fields are `mode: "steer" | "follow_up" | "auto"`, a non-negative child `index`, and a positive `ackTimeoutMs`. The promise resolves to `{ key, state, requestId?, deliveryStatus?, targets?, error? }`.
 
 ```js workflow
 const writer = runs.run("writer", { agent: "worker", task: "Implement the change" });
