@@ -6,6 +6,7 @@ import {
 } from "../../shared/types.ts";
 
 const MAX_GRANT_HISTORY = 20;
+const SESSION_CHANGED_ERROR = "The parent session changed before this call could use its spawn budget, so nothing was started or granted. Run it again from the current session.";
 
 function sessionState(state: SubagentState, config: ExtensionConfig, sessionId: string | null) {
 	let counters = state.subagentSpawns;
@@ -17,7 +18,9 @@ function sessionState(state: SubagentState, config: ExtensionConfig, sessionId: 
 			granted: 0,
 			grantHistory: [],
 		};
-		state.subagentSpawns = counters;
+		// Only the current session takes over the counters. A launch that waited across a session switch
+		// gets a view that is not stored, so it cannot wipe the new session's usage.
+		if (!state.subagentSpawns || typeof state.currentSessionId !== "string" || state.currentSessionId === sessionId) state.subagentSpawns = counters;
 	}
 	if (counters.configuredLimit === undefined) {
 		counters.configuredLimit = resolveMaxSubagentSpawnsPerSession(config.maxSubagentSpawnsPerSession) ?? null;
@@ -78,7 +81,9 @@ export function reserveSpawnBudget(
 ): { snapshot: SpawnBudgetSnapshot; error?: string } {
 	const checked = preflightSpawnBudget(state, config, sessionId, requested);
 	if (checked.error || requested <= 0 || checked.snapshot.limit === null) return checked;
-	state.subagentSpawns!.count += requested;
+	const counters = state.subagentSpawns;
+	if (counters?.sessionId !== sessionId) return { snapshot: checked.snapshot, error: SESSION_CHANGED_ERROR };
+	counters.count += requested;
 	return { snapshot: getSpawnBudgetSnapshot(state, config, sessionId) };
 }
 
@@ -117,7 +122,8 @@ export function grantSpawnBudget(
 	if (before.limit === null) {
 		return { snapshot: before, error: "The current session has no configured spawn cap, so it does not need a budget grant." };
 	}
-	const counters = state.subagentSpawns!;
+	const counters = state.subagentSpawns;
+	if (counters?.sessionId !== sessionId) return { snapshot: before, error: SESSION_CHANGED_ERROR };
 	counters.granted = (counters.granted ?? 0) + additional;
 	const limit = before.limit + additional;
 	counters.grantHistory = [

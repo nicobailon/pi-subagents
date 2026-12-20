@@ -224,6 +224,7 @@ function commitRunFanoutBatch<T>(descriptor: RunFanoutBudgetDescriptor, paths: s
 		const created: string[] = [];
 		try {
 			for (const claimPath of qualified) {
+				let claimed = false;
 				for (let slot = 0; slot < valid.limit; slot++) {
 					const slotPath = path.join(valid.directory, "claims", `${String(slot).padStart(6, "0")}.json`);
 					try {
@@ -233,12 +234,16 @@ function commitRunFanoutBatch<T>(descriptor: RunFanoutBudgetDescriptor, paths: s
 							const claim: FanoutBudgetClaim = { version: 1, claimId: randomUUID(), path: claimPath, claimedAt: Date.now() };
 							fs.writeFileSync(fd, `${JSON.stringify(claim)}\n`, "utf-8");
 						} finally { fs.closeSync(fd); }
+						claimed = true;
 						break;
 					} catch (error) {
 						if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
 						throw error;
 					}
 				}
+				// Every slot is taken although the check above saw room, so another admission got in. Only a claim
+				// file admits a path; the catch below gives back this batch's claims.
+				if (!claimed) throw new RunFanoutLimitError({ code: "RUN_FANOUT_LIMIT", path: claimPath, requested: qualified.length, used: valid.limit, limit: valid.limit, remaining: 0 });
 			}
 			return commit(getRunFanoutBudgetSnapshot(valid));
 		} catch (error) {
