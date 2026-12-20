@@ -1,6 +1,6 @@
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Details, SubagentState } from "../../shared/types.ts";
+import type { Details, SubagentState, Usage } from "../../shared/types.ts";
 import { waitForSubagents, type SubagentWaitParams } from "./subagent-wait.ts";
 import type { WaitSubscriptionManager } from "./wait-subscriptions.ts";
 import { finalizeToolResult } from "../../extension/tool-result.ts";
@@ -16,6 +16,7 @@ export function createWaitExecute(
 ): WaitExecute {
 	// Messages typed while the agent is busy (steer or follow-up) end open waits so they reach the model.
 	const userInputWaits = new Set<AbortController>();
+	const usageDelivered = new Map<string, Usage>();
 	pi.on("input", (event) => {
 		if (event.source === "extension" || !event.streamingBehavior) return;
 		for (const controller of userInputWaits) controller.abort();
@@ -30,6 +31,7 @@ export function createWaitExecute(
 				events: pi.events,
 				hasPendingSupervisorRequest,
 				userInputSignal: userInput.signal,
+				usageDelivered,
 				onUpdate,
 				...(subscriptions && ctx?.hasUI ? { subscribe: (input) => subscriptions.arm(input) } : {}),
 			}));

@@ -118,6 +118,27 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 	pi.on("tool_call", (event) => {
 		if (names.has(event.toolName) && event.parentToolCallId) nestedCallIds.add(event.toolCallId);
 	});
+	// A refused call depends only on its arguments, so sending it again gets the same refusal; a model
+	// that keeps resending it loops until someone aborts (#3542). The same refusal for the very next
+	// call ends the turn. Any tool call in between, another extension's too, starts the count again,
+	// so each call remembers the top-level call that started before it.
+	// Refusals from prepare are not counted: Pi reports them before execute and lets no such result end the turn.
+	let lastRefusal: { callId: string; key: string } | undefined;
+	let previousCallId: string | undefined;
+	const predecessors = new Map<string, string | undefined>();
+	pi.on("agent_start", () => { lastRefusal = undefined; });
+	pi.on("tool_execution_start", (event) => {
+		if (event.parentToolCallId !== undefined) return;
+		if (names.has(event.toolName)) predecessors.set(event.toolCallId, previousCallId);
+		previousCallId = event.toolCallId;
+	});
+	pi.on("tool_execution_end", (event) => { predecessors.delete(event.toolCallId); });
+	const repeated = (callId: string, name: string, args: unknown, text: string): boolean => {
+		const key = JSON.stringify([name, args, text]);
+		const repeat = lastRefusal?.key === key && predecessors.has(callId) && predecessors.get(callId) === lastRefusal.callId;
+		lastRefusal = { callId, key };
+		return repeat;
+	};
 	for (const front of fronts) {
 		const { prepare } = front;
 		const tool: ToolDefinition<TSchema, Details> = {
@@ -149,7 +170,10 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 					request = deps.flatten(defined({ ...call, id: ids ? ids[0] : id }));
 					if (workflowScript !== undefined) request = { ...request, workflowScript: workflowScript as string };
 				} catch (error) {
-					return finalizeToolResult(errorResult(error instanceof Error ? error.message : String(error)));
+					const text = error instanceof Error ? error.message : String(error);
+					// Pi drops terminate on a codemode script's calls; the script sees the error and decides.
+					if (nested || !repeated(toolCallId, front.name, params, text)) return finalizeToolResult(errorResult(text));
+					return { ...errorResult(`${text}\nThis turn stopped: ${front.name} was refused the same call twice in a row, so nothing ran: ${JSON.stringify(params)}. Fix the call as the error says before calling again.`), terminate: true };
 				}
 				const runOne = async (one: SubagentParamsLike, runCtx: ExtensionContext = ctx): Promise<AgentToolResult<Details>> => {
 					try {
