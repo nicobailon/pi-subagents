@@ -8563,6 +8563,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				startedLaunches = selectedAgentNames.map((agent) => ({ agent }));
 			}
 			const agentsForSummary = startedLaunches.map((launch) => launch.agent);
+			const singleSessionFile = foregroundMode === "single" && effectiveParams.agent ? childSessionFileForTask(effectiveParams.agent, 0) : undefined;
 			const leafIntercomTarget = agentsForSummary[0] && intercomBridgeAppliesToAgent(intercomBridge, contextPolicy, agentsForSummary[0])
 				? resolveSubagentIntercomTarget(runId, agentsForSummary[0], 0)
 				: undefined;
@@ -8585,6 +8586,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						mode: foregroundMode,
 						state,
 						agent: agentsForSummary[0],
+						...(singleSessionFile ? { sessionFile: singleSessionFile } : {}),
 						...(details?.results.length === 1 && details.results[0]?.sessionName ? { sessionName: details.results[0].sessionName } : {}),
 						agents: agentsForSummary,
 						...(agentsForSummary.length === 1 && (type === "subagent.nested.started" ? startedLaunches[0]?.model : details?.results[0]?.model) ? { model: type === "subagent.nested.started" ? startedLaunches[0]?.model : details?.results[0]?.model } : {}),
@@ -8600,6 +8602,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 								status: "running" as const,
 								...(launch.model ? { model: launch.model } : {}),
 								...(launch.thinking ? { thinking: launch.thinking } : {}),
+								...(singleSessionFile ? { sessionFile: singleSessionFile } : {}),
 							})) }
 							: details?.results.length
 								? { steps: details.results.map((child) => ({
