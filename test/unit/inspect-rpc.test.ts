@@ -549,6 +549,98 @@ describe("inspect-rpc reply content", () => {
 		assert.equal(reply.error, undefined);
 		assert.equal(reply.finalOutput, "part one\npart two");
 	});
+	it("strips internal acceptance reports from inspected assistant messages and session-backed output", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-acceptance-strip-"));
+		const childSession = path.join(root, "acceptance-session.jsonl");
+		const longEvidence = "e".repeat(1_200);
+		const acceptanceFence = [
+			"```acceptance-report",
+			JSON.stringify({ criteriaSatisfied: [{ id: "c1", status: "satisfied", evidence: longEvidence }] }),
+			"```",
+		].join("\n");
+		const normalJsonMessage = "Config snippet:\n```json\n{\"ok\":true}\n```";
+		fs.writeFileSync(childSession, [
+			JSON.stringify({ message: userMessage("Check config\n\n```acceptance-report\n{\"criteriaSatisfied\":[]}\n```") }),
+			JSON.stringify({ message: assistantMessage(normalJsonMessage) }),
+			JSON.stringify({ message: assistantMessage(acceptanceFence) }),
+			JSON.stringify({
+				message: {
+					role: "assistant",
+					content: [
+						{ type: "text", text: `Verified config cleanly.\n\n${acceptanceFence}` },
+						{ type: "text", text: acceptanceFence },
+					],
+				},
+			}),
+		].join("\n") + "\n", "utf-8");
+		const { resultsDir } = makeRun(root, {
+			runId: "run-acceptance-strip",
+			mode: "workflow",
+			steps: [{ agent: "worker", status: "complete", workflowKey: "worker", startedAt: 100, endedAt: 150, sessionFile: childSession }],
+		});
+		recordWaitCompletion(makeState(root), "run-acceptance-strip", {
+			runId: "run-acceptance-strip",
+			sessionId: SESSION_ID,
+			results: [{ sessionFile: childSession }],
+		}, Date.now(), 60_000, { resultsDir, sessionId: SESSION_ID });
+		const reply = buildInspectReply({ requestId: "r-acceptance", asyncId: "run-acceptance-strip", childId: "worker" }, makeDeps(root, resultsDir));
+		assert.equal(reply.error, undefined);
+		assert.equal(reply.finalOutput, "Verified config cleanly.");
+		assert.deepEqual(
+			reply.messages?.filter((message) => message.role === "assistant").map((message) => message.text),
+			[normalJsonMessage, "Verified config cleanly."],
+		);
+		// User messages that mention an acceptance report fence must remain untouched.
+		assert.match(reply.messages?.[0]?.text ?? "", /acceptance-report/);
+	});
+	it("omits session-backed finalOutput when the terminal assistant message is only an acceptance report", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-acceptance-only-"));
+		const childSession = path.join(root, "acceptance-only-session.jsonl");
+		fs.writeFileSync(childSession, [
+			JSON.stringify({ message: userMessage("Run check") }),
+			JSON.stringify({ message: assistantMessage("```acceptance-report\n{\"criteriaSatisfied\":[]}\n```") }),
+		].join("\n") + "\n", "utf-8");
+		const { resultsDir } = makeRun(root, {
+			runId: "run-acceptance-only",
+			mode: "workflow",
+			steps: [{ agent: "worker", status: "complete", workflowKey: "worker", startedAt: 100, endedAt: 150, sessionFile: childSession }],
+		});
+		recordWaitCompletion(makeState(root), "run-acceptance-only", {
+			runId: "run-acceptance-only",
+			sessionId: SESSION_ID,
+			results: [{ sessionFile: childSession }],
+		}, Date.now(), 60_000, { resultsDir, sessionId: SESSION_ID });
+		const reply = buildInspectReply({ requestId: "r-acceptance-only", asyncId: "run-acceptance-only", childId: "worker" }, makeDeps(root, resultsDir));
+		assert.equal(reply.error, undefined);
+		assert.equal(reply.finalOutput, undefined);
+		assert.deepEqual(reply.messages?.filter((message) => message.role === "assistant"), []);
+	});
+	it("keeps failed session-backed children inspectable when the terminal assistant message is only an acceptance report", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-failed-acceptance-only-"));
+		const childSession = path.join(root, "failed-acceptance-only-session.jsonl");
+		fs.writeFileSync(childSession, [
+			JSON.stringify({ message: userMessage("Run check") }),
+			JSON.stringify({ message: toolCallMessage("bash", { command: "npm test" }) }),
+			JSON.stringify({ message: assistantMessage("```acceptance-report\n{\"criteriaSatisfied\":[]}\n```") }),
+		].join("\n") + "\n", "utf-8");
+		const { resultsDir } = makeRun(root, {
+			runId: "run-failed-acceptance-only",
+			state: "failed",
+			mode: "workflow",
+			steps: [{ agent: "worker", status: "failed", error: "Acceptance check failed", workflowKey: "worker", startedAt: 100, endedAt: 150, sessionFile: childSession }],
+		});
+		recordWaitCompletion(makeState(root), "run-failed-acceptance-only", {
+			runId: "run-failed-acceptance-only",
+			sessionId: SESSION_ID,
+			results: [{ sessionFile: childSession }],
+		}, Date.now(), 60_000, { resultsDir, sessionId: SESSION_ID });
+		const reply = buildInspectReply({ requestId: "r-failed-acceptance-only", asyncId: "run-failed-acceptance-only", childId: "worker" }, makeDeps(root, resultsDir));
+		assert.equal(reply.error, undefined);
+		assert.equal(reply.status, "failed");
+		assert.equal(reply.task, "Run check");
+		assert.equal(reply.finalOutput, undefined);
+		assert.deepEqual(reply.messages?.map((message) => message.kind), ["text", "toolCall"]);
+	});
 	it("reports an internal error when a current-version replay record fails validation", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-replay-invalid-"));
 		const runId = "run-replay-invalid";
