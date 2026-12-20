@@ -22,7 +22,11 @@ let agentDir: string;
 const childPrompts = () => fs.readdirSync(mockPi.dir).filter((name) => name.startsWith("call-")).sort()
 	.map((name) => (JSON.parse(fs.readFileSync(path.join(mockPi.dir, name), "utf-8")) as { args: string[] }).args.at(-1)!);
 
-// Like an extension that rewrites briefs: it changes a workflow child's task in its tool_call handler.
+/** The first tool each child started with, in start order; it tells probe (read) from probe-backup (grep). */
+const childTools = () => fs.readdirSync(mockPi.dir).filter((name) => name.startsWith("call-")).sort()
+	.map((name) => { const { args } = JSON.parse(fs.readFileSync(path.join(mockPi.dir, name), "utf-8")) as { args: string[] }; return args[args.indexOf("--tools") + 1]!.split(",")[0]; });
+
+// Like extensions that rewrite briefs or route around exhausted providers: they change a workflow child's task or agent in their tool_call handler.
 async function startParent(config: Record<string, unknown> = {}): Promise<Parent> {
 	const configPath = path.join(agentDir, "extensions", "subagent", "config.json");
 	fs.mkdirSync(path.dirname(configPath), { recursive: true });
@@ -40,8 +44,9 @@ async function startParent(config: Record<string, unknown> = {}): Promise<Parent
 		extensionFactories: [registerSubagentExtension, (pi) => {
 			pi.registerProvider(faux.provider);
 			pi.on("tool_call", async (event) => {
-				const input = event.input as { task?: string };
+				const input = event.input as { agent?: string; task?: string };
 				if (event.toolName === "subagent_launch" && input.task?.startsWith("/better ")) input.task = `Deepened: ${input.task.slice(8)}`;
+				if (event.toolName === "subagent_launch" && input.agent === "probe" && input.task?.startsWith("/backup ")) input.agent = "probe-backup";
 			});
 			pi.events.on(SUBAGENT_ASYNC_COMPLETE_EVENT, () => { state.completions += 1; state.completed?.(); });
 		}],
@@ -66,6 +71,7 @@ before(() => {
 	agentDir = path.join(root, "agent");
 	fs.mkdirSync(path.join(agentDir, "agents"), { recursive: true });
 	fs.writeFileSync(path.join(agentDir, "agents", "probe.md"), "---\nname: probe\ndescription: Probe\ntools: read\ndefaultContext: fresh\n---\nDo the task.\n");
+	fs.writeFileSync(path.join(agentDir, "agents", "probe-backup.md"), "---\nname: probe-backup\ndescription: Probe backup\ntools: grep\ndefaultContext: fresh\n---\nDo the task.\n");
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	mockPi.install();
 });
@@ -112,4 +118,18 @@ it("a chain step's task is offered after {previous} is filled in, and the change
 	assert.equal(prompts.length, 2);
 	assert.equal(prompts[0], "Task: first step");
 	assert.match(prompts[1]!, /^Task: Deepened: build on done/);
+});
+
+it("an agent a tool_call handler sets on subagent_launch is the agent a fresh workflow child starts as", { timeout: 60_000 }, async () => {
+	const parent = await startParent();
+	await callTool(parent, "subagent_workflow", { async: false, script: `return (await runs.all([{ key: "routed", agent: "probe", task: "/backup scan" }, { key: "kept", agent: "probe", task: "scan" }])).map((r) => r.output);` });
+	assert.deepEqual(childTools().sort(), ["grep", "read"]);
+
+	// A background workflow launches its children from the other launch site.
+	mockPi.reset();
+	mockPi.onCall({ output: "done" });
+	const target = parent.completions + 1;
+	await callTool(parent, "subagent_workflow", { async: true, script: `return (await runs.run("bg", { agent: "probe", task: "/backup in the background" })).output;` });
+	while (parent.completions < target) await new Promise<void>((resolve) => { parent.completed = resolve; });
+	assert.deepEqual(childTools(), ["grep"]);
 });
