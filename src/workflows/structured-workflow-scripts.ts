@@ -31,7 +31,7 @@ const SCRIPT_CHILD_FIELDS = new Set(["key", "label", "phase", "resume", "async",
 
 /** Recovery advice per rejected field, so a retry keeps the caller's intent instead of dropping the field. */
 export function unsupportedChildFieldAdvice(fields: readonly string[], scripts: boolean): string {
-	const perChild = scripts ? "use workflow: true with runs.all items" : "you need workflow scripts, which disabledFeatures has turned off";
+	const perChild = scripts ? "use subagent_workflow with runs.all items" : "you need workflow scripts, which disabledFeatures has turned off";
 	const advice: string[] = [];
 	const itemFields = fields.filter((field) => (CHILD_FIELDS as readonly string[]).includes(field));
 	if (itemFields.length > 0) advice.push(`Set ${itemFields.join(", ")} on each item, or on the subagent call itself to give every child the same value.`);
