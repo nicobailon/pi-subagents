@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { buildAsyncRunnerSteps, assertClaudeCodeOverrideIsLocal, DEFAULT_ASYNC_TIMEOUT_MS, emitProcessTerminalEvent, executeAsyncSingle, formatAsyncStartedMessage, resolveAsyncRunnerLogPaths } from "../../src/runs/background/async-execution.ts";
+import { buildAsyncRunnerSteps, assertClaudeCodeOverrideIsLocal, DEFAULT_ASYNC_TIMEOUT_MS, emitProcessTerminalEvent, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerLogPaths, resolveAsyncRunnerPreflight } from "../../src/runs/background/async-execution.ts";
+import { acquireActiveAsyncCapacity, getActiveAsyncCapacitySnapshot } from "../../src/runs/background/active-async-capacity.ts";
 import type { AgentConfig } from "../../src/agents/agents.ts";
-import { DEFAULT_ARTIFACT_CONFIG, SUBAGENT_PROCESS_TERMINAL_EVENT } from "../../src/shared/types.ts";
+import { DEFAULT_ARTIFACT_CONFIG, DIRS, SUBAGENT_PROCESS_TERMINAL_EVENT } from "../../src/shared/types.ts";
 import { registerRequiredChildExtensions } from "../../src/api/required-child-extensions.ts";
 
 const agent = (name: string, toolBudget?: AgentConfig["toolBudget"]): AgentConfig => ({
@@ -398,6 +402,153 @@ describe("async runner execution", () => {
 			maxSubagentDepth: 1,
 			availableModels,
 		}), refusal);
+	});
+
+	it("requires the runner source before treating a .js sibling as JavaScript support", (t) => {
+		const exists = fs.existsSync;
+		let jsExists = false;
+		t.mock.method(fs, "existsSync", (file: fs.PathLike) => {
+			const name = path.basename(String(file));
+			if (name === "subagent-runner-bootstrap.ts") return false;
+			if (name === "subagent-runner-bootstrap.js") return jsExists;
+			return exists(file);
+		});
+		syncBuiltinESMExports();
+		try {
+			const missing = resolveAsyncRunnerPreflight();
+			assert.ok("error" in missing);
+			assert.match(missing.error, /Background runner source not found/);
+			assert.equal(isAsyncAvailable(), false);
+			jsExists = true;
+			const compiled = resolveAsyncRunnerPreflight();
+			assert.ok(!("error" in compiled));
+			assert.equal(compiled.runnerIsJavaScript, true);
+			assert.equal(isAsyncAvailable(), true);
+		} finally {
+			t.mock.restoreAll();
+			syncBuiltinESMExports();
+		}
+	});
+
+	it("releases active async capacity before emitting a missing-pid terminal event", { timeout: 5_000 }, async (t) => {
+		const id = `spawn-failure-capacity-${Date.now().toString(36)}`;
+		const sessionId = `session-${id}`;
+		const asyncDir = path.join(DIRS.async, id);
+		const capacity = acquireActiveAsyncCapacity({ sessionId, limit: 1, runId: id, kind: "runner", asyncDir });
+		assert.ok(capacity);
+		let capacityAtTerminal: { used: number; limit: number } | undefined;
+		let resolveTerminal!: () => void;
+		const terminalSeen = new Promise<void>((resolve) => { resolveTerminal = resolve; });
+		const spawn = t.mock.method(childProcess, "spawn", () => {
+			const child = new EventEmitter() as EventEmitter & { pid?: number };
+			process.nextTick(() => {
+				child.emit("error", Object.assign(new Error("spawn missing-runner ENOENT"), { code: "ENOENT" }));
+				child.emit("close", -2, null);
+			});
+			return child as never;
+		});
+		syncBuiltinESMExports();
+		try {
+			const result = await executeAsyncSingle(id, {
+				agent: "worker",
+				task: "Do work",
+				agentConfig: agent("worker"),
+				ctx: {
+					...ctx,
+					currentSessionId: sessionId,
+					pi: { events: { emit: (name: string) => {
+						if (name === SUBAGENT_PROCESS_TERMINAL_EVENT) {
+							capacityAtTerminal = getActiveAsyncCapacitySnapshot(sessionId, 1);
+							resolveTerminal();
+						}
+					} } } as unknown as ExtensionAPI,
+				},
+				artifactConfig: { ...DEFAULT_ARTIFACT_CONFIG, enabled: false },
+				shareEnabled: false,
+				sessionRoot: path.join(os.tmpdir(), `pi-subagents-${id}`),
+				maxSubagentDepth: 1,
+				acceptance: false,
+				activeAsyncCapacity: capacity,
+			});
+			assert.equal(result.isError, true);
+			assert.match(result.content[0]?.text ?? "", /async runner failed to spawn for cwd:.*spawn missing-runner ENOENT/);
+			await terminalSeen;
+			assert.deepEqual(capacityAtTerminal, { used: 0, limit: 1 });
+			assert.deepEqual(getActiveAsyncCapacitySnapshot(sessionId, 1), { used: 0, limit: 1 });
+		} finally {
+			spawn.mock.restore();
+			syncBuiltinESMExports();
+			if (getActiveAsyncCapacitySnapshot(sessionId, 1).used > 0) capacity.rollback();
+			fs.rmSync(asyncDir, { recursive: true, force: true });
+		}
+	});
+
+	it("bounds a missing-pid spawn that emits no error or close and rolls back capacity", { timeout: 5_000 }, async (t) => {
+		const id = `spawn-timeout-${Date.now().toString(36)}`;
+		const asyncDir = path.join(DIRS.async, id);
+		let rolledBack = 0;
+		const spawn = t.mock.method(childProcess, "spawn", () => new EventEmitter() as never);
+		syncBuiltinESMExports();
+		try {
+			const result = await executeAsyncSingle(id, {
+				agent: "worker",
+				task: "Do work",
+				agentConfig: agent("worker"),
+				ctx: { ...ctx, pi: { events: { emit() {} } } as unknown as ExtensionAPI },
+				artifactConfig: { ...DEFAULT_ARTIFACT_CONFIG, enabled: false },
+				shareEnabled: false,
+				sessionRoot: path.join(os.tmpdir(), `pi-subagents-${id}`),
+				maxSubagentDepth: 1,
+				acceptance: false,
+				activeAsyncCapacity: {
+					owner: {},
+					markStarted() {},
+					markWorkflowStarted() {},
+					rollback() { rolledBack += 1; return true; },
+					rollbackBeforeRunnerProceed() { return false; },
+					reconcile() { return { used: 0, limit: 1 }; },
+				} as never,
+			});
+			assert.equal(result.isError, true);
+			assert.match(result.content[0]?.text ?? "", /async runner did not produce a pid/);
+			assert.equal(result.details.startFailed, true);
+			assert.equal(rolledBack, 1);
+		} finally {
+			spawn.mock.restore();
+			syncBuiltinESMExports();
+			fs.rmSync(asyncDir, { recursive: true, force: true });
+		}
+	});
+
+	it("reports a runner that closes before producing a pid", async (t) => {
+		const id = `spawn-close-${Date.now().toString(36)}`;
+		const asyncDir = path.join(DIRS.async, id);
+		const spawn = t.mock.method(childProcess, "spawn", () => {
+			const child = new EventEmitter() as EventEmitter & { pid?: number };
+			process.nextTick(() => child.emit("close", 7, null));
+			return child as never;
+		});
+		syncBuiltinESMExports();
+		try {
+			const result = await executeAsyncSingle(id, {
+				agent: "worker",
+				task: "Do work",
+				agentConfig: agent("worker"),
+				ctx: { ...ctx, pi: { events: { emit() {} } } as unknown as ExtensionAPI },
+				artifactConfig: { ...DEFAULT_ARTIFACT_CONFIG, enabled: false },
+				shareEnabled: false,
+				sessionRoot: path.join(os.tmpdir(), `pi-subagents-${id}`),
+				maxSubagentDepth: 1,
+				acceptance: false,
+			});
+			assert.equal(result.isError, true);
+			assert.match(result.content[0]?.text ?? "", /async runner exited before producing a pid for cwd: .*\(exit code 7, signal none\)/);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+		} finally {
+			spawn.mock.restore();
+			syncBuiltinESMExports();
+			fs.rmSync(asyncDir, { recursive: true, force: true });
+		}
 	});
 });
 

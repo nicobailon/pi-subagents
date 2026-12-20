@@ -6,6 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, toToolDeclaration, type Message } from "@earendil-works/pi-ai";
 import { createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, createAgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Value } from "typebox/value";
+import { Type } from "typebox";
 import registerSubagentExtension from "../../src/extension/index.ts";
 import { CHILD_LAUNCH_FACT, coreFronts, forkedReviewer, launchFacts, waitFront, type CoreToolOptions } from "../../src/extension/core-tools.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
@@ -329,6 +330,42 @@ describe("the parent session's subagent tools", () => {
 		await withoutSearch.prompt("go");
 		assert.deepEqual(results(withoutSearch).map((reply) => reply.text), results(withSearch).map((reply) => reply.text), "without tool_search the texts are the same");
 		assert.equal(mockPi.callCount(), 0, "nothing launched");
+	});
+
+	it("tell a call that names no child how to name one, and end the turn when the same refused call comes again", { timeout: 60_000 }, async () => {
+		mockPi.reset();
+		mockPi.onCall({ output: "done" });
+		const empty: Call = ["subagent", { options: {} }];
+		const steps: Step[] = [empty, empty];
+		let requests = 0;
+		const session = await startParent(steps, { onRequest: () => { requests++; } });
+		await session.prompt("go");
+		const [first, repeated] = results(session);
+		assert.equal(first!.text, 'subagent: this call names no child, so nothing ran. Pass agent and task for one, subagent({agent, task}), or tasks:[{agent, task}] for several in parallel; run a workflow script, or this reply\'s ```js workflow block, with subagent_workflow.');
+		assert.equal(repeated!.text, `${first!.text}\nThis turn stopped: subagent was refused the same call twice in a row, so nothing ran: {"options":{}}. Fix the call as the error says before calling again.`);
+		assert.ok(first!.isError && repeated!.isError);
+		assert.equal(requests, 2, "no model request after the repeat");
+
+		steps.push(empty, ["subagent", { agent: "probe", task: "Inspect", async: false }], empty, "done");
+		await session.prompt("go");
+		const later = results(session).slice(2);
+		assert.equal(requests, 6, "a new prompt and a valid call each start the count again");
+		assert.deepEqual(later.map((reply) => reply.isError), [true, false, true]);
+		assert.ok(later.every((reply) => !reply.text.includes("This turn stopped")), JSON.stringify(later));
+		assert.equal(mockPi.callCount(), 1);
+	});
+
+	it("start the count again when another extension's tool runs between two refused calls", { timeout: 60_000 }, async () => {
+		mockPi.reset();
+		const empty: Call = ["subagent", { options: {} }];
+		let requests = 0;
+		const noop: ExtensionFactory = (pi) => pi.registerTool({ name: "noop", label: "Noop", description: "Does nothing.", parameters: Type.Object({}), execute: async () => ({ content: [{ type: "text", text: "nothing" }], details: undefined }) });
+		const session = await startParent([empty, ["noop", {}], empty, "done"], { extensions: [noop], onRequest: () => { requests++; } });
+		await session.prompt("go");
+		const replies = results(session);
+		assert.deepEqual(replies.map((reply) => [reply.tool, reply.isError]), [["subagent", true], ["noop", false], ["subagent", true]]);
+		assert.equal(replies[2]!.text, replies[0]!.text, "the second refusal does not stop the turn");
+		assert.equal(requests, 4);
 	});
 
 	for (const scripts of [true, false]) it(`corrects malformed batch calls before hooks or launches with workflow scripts ${scripts ? "on" : "off"}`, { timeout: 60_000 }, async () => {

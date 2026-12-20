@@ -7,6 +7,7 @@ import type { DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { closestMatch } from "../shared/edit-distance.ts";
 import { RESUME_OPTION_KEYS } from "../shared/resume-options.ts";
 import { SUBAGENT_TOOL_NAMES } from "../shared/subagent-tool-names.ts";
+import { FILL_IN, toolCall } from "../shared/tool-call.ts";
 import type { Details } from "../shared/types.ts";
 import { defined, scriptPath, type Front } from "./typed-tools.ts";
 
@@ -74,6 +75,9 @@ function launchResult(result: AgentToolResult<Details>): Record<string, unknown>
 const RARE_TOOLS_HINT = ' Schedules, missions, worktrees, agent files and the rest have tools of their own, such as subagent_schedule. If they are not in your tool list, find them with tool_search, by what you want to do (for example "schedule").';
 const WORKFLOW_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.";
 const STRUCTURED_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}], or steps in order as options.chain.";
+const NO_CHILD = `subagent: this call names no child, so nothing ran. Pass agent and task for one, ${toolCall("subagent", { agent: FILL_IN, task: FILL_IN })}, or tasks:[{agent, task}] for several in parallel`;
+const NO_CHILD_REFUSAL = `${NO_CHILD}; run a workflow script, or this reply's \`\`\`js workflow block, with subagent_workflow.`;
+const NO_CHILD_STRUCTURED_REFUSAL = `${NO_CHILD}, or steps in order as options.chain.`;
 
 /**
  * The subagent tools a codemode script calls in place of the model: the declared ones of the nine but
@@ -171,6 +175,7 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 			// A tool_call hook can still change the validated input.
 			if (tasks !== undefined) rejectMixedBatch(agent, task);
 			const { chain, ...launchOptions } = checkOptions("subagent", rawOptions, [...LAUNCH_OPTION_KEYS, ...TASKS_OPTION_KEYS, ...(scripts ? [] : ["chain"])]) ?? {};
+			if (tasks === undefined && chain === undefined && (agent === undefined || agent === null) && (task === undefined || task === null)) throw new Error(scripts ? NO_CHILD_REFUSAL : NO_CHILD_STRUCTURED_REFUSAL);
 			// Pi's validation leaves "false" a string here, since output also takes a path.
 			const flat = { ...rest, output: output === "false" ? false : output, ...(chain !== undefined ? { chain } : {}), ...(Object.keys(launchOptions).length ? { options: launchOptions } : {}) };
 			if (tasks === undefined) return defined({ agent, task, ...flat });

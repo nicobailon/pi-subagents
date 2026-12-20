@@ -50,7 +50,7 @@ import {
 	type SequentialStep,
 } from "../../shared/settings.ts";
 import { normalizeSkillInput } from "../../agents/skills.ts";
-import { buildAsyncRunnerSteps, DEFAULT_ASYNC_TIMEOUT_MS, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
+import { buildAsyncRunnerSteps, DEFAULT_ASYNC_TIMEOUT_MS, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerPreflight, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
 import { updateActiveRunIndex } from "../background/active-run-index.ts";
 import { steeringReceipt } from "../background/steering.ts";
 import type { WaitExecute } from "../background/wait-tool.ts";
@@ -2289,11 +2289,8 @@ async function resumeAsyncRun(input: {
 			};
 		}
 		if (!isAsyncAvailable()) {
-			return {
-				content: [{ type: "text", text: "Async mode requires upstream jiti for TypeScript execution but it could not be found. Ensure the pi-subagents package dependencies are installed." }],
-				isError: true,
-				details: { mode: "chain", results: [] },
-			};
+			const preflight = resolveAsyncRunnerPreflight();
+			if ("error" in preflight) return { content: [{ type: "text", text: preflight.error }], isError: true, details: { mode: "chain", results: [] } };
 		}
 		const acceptanceErrors = validateExecutionAcceptance(projectEffectiveAcceptanceSchemas(input.params, agents));
 		if (acceptanceErrors.length > 0) {
@@ -3829,11 +3826,8 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 
 
 	if (!isAsyncAvailable()) {
-		return {
-			content: [{ type: "text", text: "Async mode requires upstream jiti for TypeScript execution but it could not be found. Ensure the pi-subagents package dependencies are installed." }],
-			isError: true,
-			details: { mode: "single" as const, results: [] },
-		};
+		const preflight = resolveAsyncRunnerPreflight();
+		if ("error" in preflight) return { content: [{ type: "text", text: preflight.error }], isError: true, details: { mode: "single" as const, results: [] } };
 	}
 	const id = data.asyncRunId;
 	const parentModel = data.parentModel;
@@ -4254,6 +4248,40 @@ function workflowChildOutputClaims(input: {
 		childClaims.set(key, claimPath);
 	}
 	return { claims, childClaims, overrides };
+}
+
+/**
+ * Admission claimed this child's output for the agent the script named. A tool_call handler that changed the agent
+ * can change the agent-default output, so claim it again as admission would have for that agent: shared inherited
+ * paths move to per-child files, and other collisions refuse the launch.
+ */
+function reclaimWorkflowChildOutput(input: Omit<Parameters<typeof workflowChildOutputClaims>[0], "entries"> & {
+	key: string;
+	childParams: Record<string, unknown>;
+	request: SubagentParamsLike;
+	childClaimPaths: Map<string, string>;
+	outputOverrides: Map<string, string>;
+}): void {
+	const rawOutput = input.childParams.output;
+	const explicitOutput = typeof rawOutput === "string" || typeof rawOutput === "boolean";
+	// The condition under which resolveWorkflowChildOutputPath reads the agent's output.
+	if (!(rawOutput === true || rawOutput === "true" || (!explicitOutput && !input.aggregateOutputPath))) return;
+	const { key } = input;
+	const params = { ...input.childParams, agent: input.request.agent };
+	const others = new Map(input.claimedOutputPaths);
+	const ownClaim = input.childClaimPaths.get(key);
+	if (ownClaim !== undefined && others.get(ownClaim) === key) others.delete(ownClaim);
+	const claims = workflowChildOutputClaims({ ...input, claimedOutputPaths: others, entries: [{ key, params }] });
+	if (claims.error) throw new Error(claims.error);
+	applyWorkflowChildOutputClaims(input.claimedOutputPaths, claims.claims!);
+	const claimPath = claims.childClaims?.get(key);
+	const override = claims.overrides?.get(key);
+	if (claimPath !== undefined) input.childClaimPaths.set(key, claimPath); else input.childClaimPaths.delete(key);
+	if (override !== undefined) input.outputOverrides.set(key, override); else input.outputOverrides.delete(key);
+	// As prepareWorkflowChildLaunchParams sets it: an unresolved `output: true` stays as the script sent it.
+	const output = override ?? resolveWorkflowChildOutputPath({ ...input, params }).path ?? rawOutput;
+	if (output !== undefined) input.request.output = output as string | boolean; else delete input.request.output;
+	if (claimPath !== undefined) input.request.workflowOutputClaimPath = claimPath; else delete input.request.workflowOutputClaimPath;
 }
 
 function applyWorkflowChildOutputClaims(target: Map<string, string>, claims: Map<string, string>): void {
@@ -6794,8 +6822,14 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									preparedChildParams = childRequest;
 									const approval = await approveWorkflowChildLaunch(ctx, () => workflowChildLaunchArgs(workflowRunId, key, childRequest, childParams.agent, parentCwd, discoverWorkflowAgents), workflowSignal);
 									if ("refusal" in approval) return buildRequestedModeError(childRequest, approval.refusal);
-									// Assigned in place: the WeakMaps below are keyed on this object. A resume's task is its message, which stays as sent.
-									if (approval.task !== undefined && childRequest.action !== "resume") childRequest.task = approval.task;
+									// Assigned in place: the WeakMaps below are keyed on this object. A resume keeps its agent, and its task is its message, which stays as sent.
+									if (childRequest.action !== "resume") {
+										if (approval.agent !== undefined && approval.agent !== childRequest.agent) {
+											childRequest.agent = approval.agent;
+											reclaimWorkflowChildOutput({ ctxCwd: parentCwd, workflowCwd, artifactsDir: workflowArtifactsDir, workflowRunId, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, state: deps.state, claimedOutputPaths, key, childParams, request: childRequest, childClaimPaths: childOutputClaimPaths, outputOverrides: childOutputOverrides });
+										}
+										if (approval.task !== undefined) childRequest.task = approval.task;
+									}
 									if (workflowUsageBudget.budget) workflowOwnedUsageBudgets.set(childRequest, workflowUsageBudget.budget);
 									if (workflowRequiredExtensions) workflowRetainedRequiredExtensions.set(childRequest, workflowRequiredExtensions);
 									workflowLaunchObservers.set(childRequest, (launch) => {
@@ -7099,7 +7133,13 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 							preparedChildParams = childRequest;
 							const approval = await approveWorkflowChildLaunch(ctx, () => workflowChildLaunchArgs(foregroundWorkflowRunId, key, childRequest, childParams.agent, ctx.cwd, discoverWorkflowAgents), workflowSignal);
 							if ("refusal" in approval) return buildRequestedModeError(childRequest, approval.refusal);
-							if (approval.task !== undefined && childRequest.action !== "resume") childRequest.task = approval.task;
+							if (childRequest.action !== "resume") {
+								if (approval.agent !== undefined && approval.agent !== childRequest.agent) {
+									childRequest.agent = approval.agent;
+									reclaimWorkflowChildOutput({ ctxCwd: ctx.cwd, workflowCwd, artifactsDir: workflowArtifactsDir, workflowRunId: foregroundWorkflowRunId, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, state: deps.state, claimedOutputPaths, key, childParams, request: childRequest, childClaimPaths: childOutputClaimPaths, outputOverrides: childOutputOverrides });
+								}
+								if (approval.task !== undefined) childRequest.task = approval.task;
+							}
 							if (workflowUsageBudget.budget) workflowOwnedUsageBudgets.set(childRequest, workflowUsageBudget.budget);
 							if (workflowRequiredExtensions) workflowRetainedRequiredExtensions.set(childRequest, workflowRequiredExtensions);
 							if (delegatedWorkflowPermit) {
