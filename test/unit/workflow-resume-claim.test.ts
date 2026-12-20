@@ -72,6 +72,34 @@ describe("workflow resume claim", () => {
 		});
 	});
 
+	it("gives one owner when the generation a taker read was claimed, released and passed meanwhile", () => {
+		withRun((asyncDir, files) => {
+			writeClaim(asyncDir, 1, foreignClaim);
+			let inner: ReturnType<typeof claimWorkflowResume> | undefined;
+			// Taker B judges claim 1 dead; meanwhile taker A claims generation 2, gives it back and claims 3.
+			const outer = claimWorkflowResume(asyncDir, { newRunId: "taker-b", trigger: "manual", liveness: () => {
+				if (!inner) {
+					claimWorkflowResume(asyncDir, { newRunId: "taker-a1", trigger: "manual", liveness: () => "dead" });
+					releaseWorkflowResumeClaim(asyncDir, "taker-a1");
+					inner = claimWorkflowResume(asyncDir, { newRunId: "taker-a2", trigger: "manual" });
+				}
+				return "dead";
+			} });
+			assert.deepEqual(inner, { kind: "owner" });
+			assert.deepEqual(outer, { kind: "busy", pid: process.pid });
+			assert.equal(readWorkflowResumeClaim(asyncDir)?.newRunId, "taker-a2");
+			assert.deepEqual(files().map((name) => name.replace(/released-.*/, "released-*")), ["resumed-by.1.json", "resumed-by.2.json.released-*", "resumed-by.2.json.released-*", "resumed-by.3.json"]);
+		});
+		withRun((asyncDir) => {
+			// A claim created at a released generation, as such a late taker leaves it, blocks nothing.
+			writeClaim(asyncDir, 2, { ...foreignClaim, newRunId: "late-run" });
+			fs.writeFileSync(path.join(asyncDir, "resumed-by.2.json.released-x"), JSON.stringify(foreignClaim));
+			assert.deepEqual(workflowResumeClaimState(asyncDir, { liveness: () => "alive" }), { kind: "none" });
+			assert.deepEqual(claimWorkflowResume(asyncDir, { newRunId: "next-run", trigger: "manual", liveness: () => "alive" }), { kind: "owner" });
+			assert.equal(readGeneration(asyncDir, 3).newRunId, "next-run");
+		});
+	});
+
 	it("reports a claim whose new run started as resumed, whatever its claimant", () => {
 		withRun((asyncDir) => {
 			writeClaim(asyncDir, 1, foreignClaim);

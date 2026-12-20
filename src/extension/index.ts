@@ -11,6 +11,7 @@ import { resolveGlobalNpmRoot } from "../agents/global-npm-root.ts";
 import { clearRuntimeAgentsForPi, listRuntimeAgentConfigs, mergeRuntimeAgents } from "../agents/runtime-agent-registry.ts";
 import { registerRuntimeAgentEventListener } from "../agents/runtime-agent-events.ts";
 import { ensureAccessibleDir } from "../shared/accessible-dir.ts";
+import { FileLeaseBusyError } from "../shared/file-lease.ts";
 import { cleanupAllArtifactDirs, cleanupOldArtifacts, getArtifactsDir } from "../shared/artifacts.ts";
 import { resolveCurrentSessionId } from "../shared/session-identity.ts";
 import { recordSessionReplacement, recordSessionStart } from "../shared/session-succession.ts";
@@ -889,7 +890,12 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			&& fs.existsSync(resultFilePath(DIRS.results, job.asyncId))) holdOwedResult(job);
 		refreshResultDelivery();
 		refreshActiveAsyncCapacity();
-		scheduledRunManager.handleAsyncCompletion(payload);
+		try {
+			scheduledRunManager.handleAsyncCompletion(payload);
+		} catch (error) {
+			// The run stays observed, so the result watcher retries this completion from its result file.
+			if (!(error instanceof FileLeaseBusyError)) throw error;
+		}
 		fleetStatus?.refresh();
 	};
 	const eventUnsubscribes = [

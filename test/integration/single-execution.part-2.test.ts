@@ -1308,6 +1308,20 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(mockPi.callCount(), 1);
 	});
 
+	it("counts a scheduled launch in the live session against that session's quota", async () => {
+		mockPi.onCall({ output: "scheduled call completed" });
+		const executor = makeExecutor([makeAgent("echo")], { maxSubagentSpawnsPerSession: 1 }, false, { sessionId: "session-123", count: 0 });
+		const ctx = makeMinimalCtx(tempDir);
+
+		const scheduled = await executor.executeScheduled("scheduled", { agent: "echo", task: "Scheduled call", async: false }, new AbortController().signal, ctx);
+		const live = await executor.execute("live", { agent: "echo", task: "Live call" }, new AbortController().signal, undefined, ctx);
+
+		assert.equal(scheduled.isError, undefined, scheduled.content[0]?.text);
+		assert.equal(live.isError, true);
+		assert.match(live.content[0]?.text ?? "", /Subagent spawn limit reached for this session \(1\/1 used, 1 requested\)/);
+		assert.equal(mockPi.callCount(), 1);
+	});
+
 	it("qualifies inherited nested claims with the generated nested run id", async () => {
 		mockPi.onCall({ output: "nested completed" });
 		const descriptor = createRunFanoutBudget("root-run", 2);

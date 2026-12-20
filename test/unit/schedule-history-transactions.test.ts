@@ -84,11 +84,32 @@ it("keeps concurrent skip and active receipts so completion still matches", { ti
 		observer.handleAsyncCompletion({ id: "owner-async", success: true });
 		history = JSON.parse(fs.readFileSync(path.join(dir, "history.json"), "utf-8")).runs;
 		assert.equal(history.find((run: any) => run.id === "owner-1").state, "completed");
-		assert.equal(fs.existsSync(path.join(dir, "active.lock")), false);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "schedule.json"), "utf-8")).activeRunId, undefined);
 		assert.equal(fs.existsSync(path.join(dir, "history.json.write-lock")), false);
 	} finally {
 		a.child.kill(); b.child.kill(); observer.stop(); fs.rmSync(root, { recursive: true, force: true });
 	}
+});
+
+it("keeps a completion to retry when another session holds the schedule's lease", async () => {
+	const { root, ctx, manager, dir, read } = setup("schedule-lease-busy-");
+	let release = () => {};
+	try {
+		await manager.handleToolCall({ action: "schedule.create", id: "check", every: "1h", workflowScript: "return 1" }, ctx);
+		await manager.handleToolCall({ action: "schedule.run", id: "check" }, ctx);
+		const lease = path.join(fs.realpathSync.native(path.dirname(dir)), ".check.write-lock");
+		fs.mkdirSync(lease);
+		fs.writeFileSync(path.join(lease, "owner.json"), JSON.stringify({ token: "other-session", pid: process.pid, hostname: os.hostname() }));
+		release = () => fs.rmSync(lease, { recursive: true, force: true });
+		// The result watcher retries an observer that throws, and only for a run that is still observed.
+		assert.throws(() => manager.handleAsyncCompletion({ id: "attached", success: true }), /Timed out waiting for another process/);
+		assert.deepEqual([...manager.observedCompletionRunIds()], ["attached"]);
+		release();
+		manager.handleAsyncCompletion({ id: "attached", success: true });
+		assert.equal(read("schedule.json").activeRunId, undefined);
+		assert.equal(read(path.join("runs", "run-1.json")).state, "completed");
+		assert.deepEqual([...manager.observedCompletionRunIds()], []);
+	} finally { release(); manager.stop(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 it("keeps and completes an active run that history.json no longer lists", async () => {
@@ -100,10 +121,8 @@ it("keeps and completes an active run that history.json no longer lists", async 
 		fs.writeFileSync(path.join(dir, "history.json"), JSON.stringify({ schemaVersion: 1, runs: [] }));
 		restored.bindSession(ctx);
 		assert.equal(read("schedule.json").activeRunId, "run-1", "restore keeps the running claim");
-		assert.equal(fs.existsSync(path.join(dir, "active.lock")), true);
 		restored.handleAsyncCompletion({ id: "attached", success: true });
 		assert.equal(read("schedule.json").activeRunId, undefined);
-		assert.equal(fs.existsSync(path.join(dir, "active.lock")), false);
 		assert.equal(read(path.join("runs", "run-1.json")).state, "completed");
 	} finally { manager.stop(); restored.stop(); fs.rmSync(root, { recursive: true, force: true }); }
 });
@@ -121,7 +140,6 @@ it("releases an unlaunched claim but keeps a launched one when history.json stay
 		const unlaunched = await manager.handleToolCall({ action: "schedule.run", id: "check" }, ctx);
 		assert.equal(unlaunched.isError, true);
 		assert.equal(read("schedule.json").activeRunId, undefined);
-		assert.equal(fs.existsSync(path.join(dir, "active.lock")), false);
 		release();
 
 		holdDuringLaunch = true;
@@ -129,12 +147,10 @@ it("releases an unlaunched claim but keeps a launched one when history.json stay
 		assert.equal(launched.isError, true);
 		assert.match(launched.content[0]!.type === "text" ? launched.content[0]!.text : "", /attached to async run 'attached'/);
 		assert.equal(read("schedule.json").activeRunId, "run-2");
-		assert.equal(fs.existsSync(path.join(dir, "active.lock")), true);
 
 		const armed = timers.length;
 		manager.handleAsyncCompletion({ id: "attached", success: true });
 		assert.equal(read("schedule.json").activeRunId, undefined);
-		assert.equal(fs.existsSync(path.join(dir, "active.lock")), false);
 		assert.equal(read(path.join("runs", "run-2.json")).state, "completed");
 		assert.equal(timers.length, armed + 1, "the released schedule is armed again");
 	} finally { release(); manager.stop(); fs.rmSync(root, { recursive: true, force: true }); }
@@ -158,13 +174,12 @@ it("never strands or steals a claim when history.json times out", async () => {
 		manager.handleAsyncCompletion({ id: "async-1", success: true });
 		assert.equal(read("schedule.json").activeRunId, "run-2", "a repeated old completion leaves the new claim alone");
 		assert.equal(read("history.json").runs.find((run: { id: string }) => run.id === "run-1").state, "completed", "the next history update replaces the stale running entry");
-		assert.equal(fs.existsSync(path.join(dir, "active.lock")), true);
 		manager.handleAsyncCompletion({ id: "async-2", success: true });
 
 		failLaunch = true;
 		const failed = await manager.handleToolCall({ action: "schedule.run", id: "check" }, ctx);
 		assert.equal(failed.isError, true);
-		assert.equal(fs.existsSync(path.join(dir, "active.lock")), false, "a failed launch releases its lock");
+		assert.equal(read("schedule.json").activeRunId, undefined, "a failed launch releases its claim");
 		release();
 		failLaunch = false;
 		const retried = await manager.handleToolCall({ action: "schedule.run", id: "check" }, ctx);
@@ -173,31 +188,26 @@ it("never strands or steals a claim when history.json times out", async () => {
 });
 
 it("does not release a replacement owner's claim when an unlaunched claim is cleaned up", async () => {
-	const { root, ctx, manager, create, dir, read } = setup("schedule-history-owner-");
-	const replacement = create();
+	const { root, ctx, manager, dir, read } = setup("schedule-history-owner-");
 	const mkdir = nodeFs.mkdirSync;
 	let release = () => {};
-	let replacementRun: Promise<unknown> | undefined;
 	try {
 		await manager.handleToolCall({ action: "schedule.create", id: "check", every: "1h", workflowScript: "return 1" }, ctx);
 		nodeFs.mkdirSync = ((file: nodeFs.PathLike, ...args: unknown[]) => {
-			// After run-1's claim is saved and before its receipt exists, another session
-			// restores the claim as abandoned and launches run-2.
-			if (!replacementRun && String(file) === path.join(dir, "runs") && read("schedule.json").activeRunId === "run-1") {
-				replacement.bindSession(ctx);
-				replacementRun = replacement.handleToolCall({ action: "schedule.run", id: "check" }, ctx);
+			// After run-1's claim is saved and before its history entry is, another session recovers
+			// the claim and saves run-2's; history.json then stays locked, so run-1 fails before launch.
+			if (String(file) === path.join(dir, "runs") && read("schedule.json").activeRunId === "run-1") {
+				fs.writeFileSync(path.join(dir, "schedule.json"), JSON.stringify({ ...read("schedule.json"), activeRunId: "run-2" }));
 				release = holdHistoryLease(dir);
 			}
 			return (mkdir as Function).call(nodeFs, file, ...args);
 		}) as typeof nodeFs.mkdirSync;
 		syncBuiltinESMExports();
 		const first = await manager.handleToolCall({ action: "schedule.run", id: "check" }, ctx);
-		await replacementRun;
 		assert.equal(first.isError, true);
 		assert.equal(read("schedule.json").activeRunId, "run-2");
-		assert.equal(fs.readFileSync(path.join(dir, "active.lock"), "utf-8"), "run-2");
 	} finally {
 		nodeFs.mkdirSync = mkdir; syncBuiltinESMExports();
-		release(); manager.stop(); replacement.stop(); fs.rmSync(root, { recursive: true, force: true });
+		release(); manager.stop(); fs.rmSync(root, { recursive: true, force: true });
 	}
 });
