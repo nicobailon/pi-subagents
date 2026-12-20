@@ -353,7 +353,7 @@ describe("project schedule management", () => {
 		assert.equal("ownerSessionFile" in detailRecords(listedToOther)[0]!, false);
 		assert.equal(otherLaunches.length, 0);
 		assert.equal(listScheduledRunSummaries(owner.ctx.cwd, path.join(owner.root, "stores"))[0]?.ownerSessionFile, owner.ctx.sessionManager.getSessionFile());
-		assert.equal(fs.existsSync(path.join(root, "owner-only", "active.lock")), false);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(root, "owner-only", "schedule.json"), "utf-8")).activeRunId, undefined);
 
 		const ownerTimers = new FakeTimers();
 		const ownerAgain = createScheduledRunManager({
@@ -1036,7 +1036,7 @@ describe("recurring schedule execution", () => {
 		assert.deepEqual([...h.manager.observedCompletionRunIds()], []);
 		history = await h.manager.handleToolCall({ action: "schedule.history", id: "hourly" }, h.ctx);
 		assert.match(text(history), /completed.*async async-1/);
-		assert.equal(fs.existsSync(path.join(dir, "active.lock")), false);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "schedule.json"), "utf-8")).activeRunId, undefined);
 		const shown = await h.manager.handleToolCall({ action: "schedule.show", id: "hourly" }, h.ctx);
 		assert.match(text(shown), /2030-01-01T02:00:00.000Z/, "next occurrence advances from the planned time without completion drift");
 	});
@@ -1167,7 +1167,7 @@ describe("recurring schedule execution", () => {
 		const history = await h.manager.handleToolCall({ action: "schedule.history", id: "project-a" }, h.ctx);
 		assert.match(text(history), /completed.*async async-a/);
 		const projectARoot = scheduledRunStorePath(h.ctx.cwd, undefined, path.join(h.root, "stores"));
-		assert.equal(fs.existsSync(path.join(projectARoot, "project-a", "active.lock")), false);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(projectARoot, "project-a", "schedule.json"), "utf-8")).activeRunId, undefined);
 	});
 
 	it("uses only a bound target session for an explicit cross-project cwd", async () => {
@@ -1240,7 +1240,7 @@ describe("recurring schedule execution", () => {
 		}
 		const history = await manager.handleToolCall({ action: "schedule.history", id: "owner" }, ownerCtx);
 		assert.match(text(history), /completed.*async owner-async/);
-		assert.equal(fs.existsSync(path.join(ownerRoot, "owner", "active.lock")), false);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(ownerRoot, "owner", "schedule.json"), "utf-8")).activeRunId, undefined);
 	});
 
 	it("reconciles a terminal async status after a new session binds", async () => {
@@ -1420,7 +1420,7 @@ describe("active runs whose async runner died", () => {
 		assert.equal(JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf-8")).state, "failed");
 		const schedule = JSON.parse(fs.readFileSync(path.join(scheduleDir(h, "dead"), "schedule.json"), "utf-8"));
 		assert.notEqual(schedule.activeRunId, runId);
-		assert.equal(fs.readFileSync(path.join(scheduleDir(h, "dead"), "active.lock"), "utf-8"), schedule.activeRunId);
+		assert.ok(schedule.activeRunId);
 		assert.equal(schedule.trigger.nextRunAt, "2030-01-01T03:00:00.000Z", "the fire advances the interval once");
 		assert.deepEqual(events(h, "dead").filter((event) => event.event === "schedule.skipped_overlap"), []);
 		assert.equal(events(h, "dead").filter((event) => event.event === "schedule.run.started" && event.runId === schedule.activeRunId).length, 1);
@@ -1444,14 +1444,12 @@ describe("active runs whose async runner died", () => {
 
 		assert.equal(receipt(h, "restore", runId).state, "failed_run");
 		assert.equal(JSON.parse(fs.readFileSync(path.join(scheduleDir(h, "restore"), "schedule.json"), "utf-8")).activeRunId, undefined);
-		assert.equal(fs.existsSync(path.join(scheduleDir(h, "restore"), "active.lock")), false);
 		assert.equal(timers.values.size, 1, "the released schedule is armed for its next fire");
 	});
 
 	it("keeps skipping while the runner is alive and its status is fresh", async () => {
 		const h = harness({ kill });
 		const { runId, asyncDir } = await attach(h, "live", LIVE_PID);
-		const lock = fs.readFileSync(path.join(scheduleDir(h, "live"), "active.lock"));
 		const status = fs.readFileSync(path.join(asyncDir, "status.json"));
 		h.clock.now = nextRun(h, "live");
 		h.timers.fireAll();
@@ -1459,7 +1457,7 @@ describe("active runs whose async runner died", () => {
 
 		assert.equal(h.launches.length, 1);
 		assert.equal(receipt(h, "live", runId).state, "running");
-		assert.deepEqual(fs.readFileSync(path.join(scheduleDir(h, "live"), "active.lock")), lock);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(scheduleDir(h, "live"), "schedule.json"), "utf-8")).activeRunId, runId);
 		assert.deepEqual(fs.readFileSync(path.join(asyncDir, "status.json")), status);
 		assert.equal(events(h, "live").filter((event) => event.event === "schedule.skipped_overlap").length, 1);
 	});
@@ -1474,19 +1472,6 @@ describe("active runs whose async runner died", () => {
 
 		assert.equal(h.launches.length, 2);
 		assert.equal(receipt(h, "trimmed", runId).state, "failed_run");
-	});
-
-	it("keeps a lock another session took after releasing the dead run", async () => {
-		const h = harness({ kill });
-		const { runId } = await attach(h, "raced", DEAD_PID);
-		fs.writeFileSync(path.join(scheduleDir(h, "raced"), "active.lock"), "other-run", "utf-8");
-		h.clock.now = nextRun(h, "raced");
-		h.timers.fireAll();
-		await flush();
-
-		assert.equal(h.launches.length, 1, "the other session's claim wins this fire");
-		assert.equal(receipt(h, "raced", runId).state, "failed_run");
-		assert.equal(fs.readFileSync(path.join(scheduleDir(h, "raced"), "active.lock"), "utf-8"), "other-run");
 	});
 
 	it("keeps an overdue occurrence when a restore releases a dead runner's claim", async () => {
@@ -1581,7 +1566,6 @@ describe("active runs whose async runner died", () => {
 			// Session A releases the dead run and claims this occurrence while this fire reconciles it.
 			const file = path.join(scheduleDir(h, "shared"), "schedule.json");
 			fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf-8")), activeRunId: "run-a" }), "utf-8");
-			fs.writeFileSync(path.join(scheduleDir(h, "shared"), "active.lock"), "run-a", "utf-8");
 			return kill(pid);
 		};
 		h = harness({ kill: otherSessionClaims });
@@ -1592,7 +1576,6 @@ describe("active runs whose async runner died", () => {
 
 		assert.equal(h.launches.length, 1, "this session launches nothing");
 		assert.equal(JSON.parse(fs.readFileSync(path.join(scheduleDir(h, "shared"), "schedule.json"), "utf-8")).activeRunId, "run-a");
-		assert.equal(fs.readFileSync(path.join(scheduleDir(h, "shared"), "active.lock"), "utf-8"), "run-a");
 		assert.equal(receipt(h, "shared", runId).state, "running", "the session that released the run records its failure");
 		assert.equal(h.timers.values.size, 1, "the schedule stays armed");
 	});

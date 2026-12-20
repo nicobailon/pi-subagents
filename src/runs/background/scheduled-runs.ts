@@ -401,6 +401,18 @@ class ScheduleStore {
 		writePrivateAtomicJson(path.join(scheduleDir(this.root, record.id, true, this.projectCwd), "schedule.json"), record);
 	}
 
+	/**
+	 * Runs `change` on the record as it is on disk now, under the schedule's lease. Every change to a
+	 * schedule goes through here, so a session acting on an older read cannot overwrite another
+	 * session's claim; `activeRunId` is the claim. `change` must be synchronous and short.
+	 */
+	update<T>(id: string, change: (latest: ScheduleRecord | undefined) => T): T {
+		assertScheduleRoot(this.root, this.projectCwd, false);
+		if (!fs.existsSync(this.root)) return change(undefined);
+		// The lease sits in the root, not the schedule's directory, so a deleted schedule is never recreated.
+		return withFileLease(path.join(this.root, `.${validateScheduleId(id)}`), () => change(this.find(id)));
+	}
+
 	delete(id: string): void {
 		fs.rmSync(scheduleDir(this.root, id, false, this.projectCwd), { recursive: true, force: true });
 	}
@@ -423,9 +435,15 @@ class ScheduleStore {
 		return run;
 	}
 
-	writeRun(schedule: ScheduleRecord, run: ScheduleRunRecord, event: string): void {
+	/** Writes only the run's own receipt, for use under {@link update}; history.json has its own lease. */
+	writeReceipt(schedule: ScheduleRecord, run: ScheduleRunRecord): string {
 		const dir = scheduleDir(this.root, schedule.id, true, this.projectCwd);
 		writePrivateAtomicJson(path.join(dir, "runs", `${run.id}.json`), run);
+		return dir;
+	}
+
+	writeRun(schedule: ScheduleRecord, run: ScheduleRunRecord, event: string): void {
+		const dir = this.writeReceipt(schedule, run);
 		// Sessions sharing this project update history.json from their own snapshots.
 		withFileLease(path.join(dir, "history.json"), () => {
 			// An earlier update may have timed out; a run's own receipt is newer than a "running" entry.
@@ -469,6 +487,11 @@ function nextRunAt(schedule: ScheduleRecord): number | undefined {
 	const parsed = Date.parse(value);
 	if (!Number.isFinite(parsed)) throw new Error(`Schedule '${schedule.id}' has invalid nextRunAt.`);
 	return parsed;
+}
+
+/** Whether `latest` still waits for the occurrence a session saw in `seen`, so no other session consumed it. */
+function sameCursor(latest: ScheduleTrigger, seen: ScheduleTrigger): boolean {
+	return latest.nextRunAt === seen.nextRunAt && (latest.kind !== "calendar" || seen.kind !== "calendar" || latest.nextLocalDate === seen.nextLocalDate);
 }
 
 function duePlannedAt(schedule: ScheduleRecord, now: number): number | undefined {
@@ -748,16 +771,21 @@ export class ScheduledRunManager {
 	}
 
 	private pause(params: SubagentParamsLike, paused: boolean): AgentToolResult<Details> {
-		const schedule = this.resolve(params);
-		if (schedule.paused === paused) return textResult(`Schedule ${schedule.id} is already ${paused ? "paused" : "active"}.`, [schedule]);
-		schedule.paused = paused;
-		// A record paused without a next run must get one back here, or resuming would leave a
-		// schedule that is active and never fires.
-		if (!paused && schedule.trigger.kind === "interval" && schedule.trigger.nextRunAt === undefined) schedule.trigger.nextRunAt = timestamp(this.now() + schedule.trigger.everyMs);
-		schedule.updatedAt = timestamp(this.now());
-		this.requireStore().write(schedule);
-		this.requireStore().appendEvent(schedule, paused ? "schedule.paused" : "schedule.resumed");
 		const store = this.requireStore();
+		const id = this.resolve(params).id;
+		const { schedule, changed } = store.update(id, (latest) => {
+			if (!latest) throw new Error(`Schedule '${id}' not found.`);
+			if (latest.paused === paused) return { schedule: latest, changed: false };
+			latest.paused = paused;
+			// A record paused without a next run must get one back here, or resuming would leave a
+			// schedule that is active and never fires.
+			if (!paused && latest.trigger.kind === "interval" && latest.trigger.nextRunAt === undefined) latest.trigger.nextRunAt = timestamp(this.now() + latest.trigger.everyMs);
+			latest.updatedAt = timestamp(this.now());
+			store.write(latest);
+			return { schedule: latest, changed: true };
+		});
+		if (!changed) return textResult(`Schedule ${schedule.id} is already ${paused ? "paused" : "active"}.`, [schedule]);
+		store.appendEvent(schedule, paused ? "schedule.paused" : "schedule.resumed");
 		if (paused) this.clearTimer(store, schedule.id); else this.restoreOne(store, schedule);
 		return textResult(`${paused ? "Paused" : "Resumed"} schedule ${schedule.id}.`, [schedule]);
 	}
@@ -772,18 +800,21 @@ export class ScheduledRunManager {
 		if (params.quiet !== undefined && typeof params.quiet !== "boolean") return textResult("quiet must be a boolean.", undefined, undefined, true);
 		const manualTrigger = schedule.trigger;
 		const run = await this.launch(store, schedule, this.now(), "manual", false, params.quiet === true);
-		const updated = store.get(schedule.id);
 		if (run.state === "running") {
 			const now = this.now();
-			if (updated.trigger.kind === "calendar") {
-				if (manualTrigger.kind !== "calendar") throw new Error("Schedule trigger changed during manual launch.");
-				const consumed = latestCalendarOccurrence(manualTrigger, now, manualTrigger.nextLocalDate)?.nextRunAt ?? manualTrigger.nextRunAt;
-				const advanced = nextAfter(manualTrigger, Date.parse(consumed), now) as CalendarTrigger;
-				if (advanced.nextLocalDate > updated.trigger.nextLocalDate) updated.trigger = advanced;
-			} else if (updated.trigger.kind === "interval") updated.trigger.nextRunAt = timestamp(now + updated.trigger.everyMs);
-			else updated.trigger.nextRunAt = undefined;
-			updated.updatedAt = timestamp(now);
-			store.write(updated);
+			const updated = store.update(schedule.id, (latest) => {
+				if (!latest) throw new Error(`Schedule '${schedule.id}' not found.`);
+				if (latest.trigger.kind === "calendar") {
+					if (manualTrigger.kind !== "calendar") throw new Error("Schedule trigger changed during manual launch.");
+					const consumed = latestCalendarOccurrence(manualTrigger, now, manualTrigger.nextLocalDate)?.nextRunAt ?? manualTrigger.nextRunAt;
+					const advanced = nextAfter(manualTrigger, Date.parse(consumed), now) as CalendarTrigger;
+					if (advanced.nextLocalDate > latest.trigger.nextLocalDate) latest.trigger = advanced;
+				} else if (latest.trigger.kind === "interval") latest.trigger.nextRunAt = timestamp(now + latest.trigger.everyMs);
+				else latest.trigger.nextRunAt = undefined;
+				latest.updatedAt = timestamp(now);
+				store.write(latest);
+				return latest;
+			});
 			store.appendEvent(updated, "schedule.manual_satisfied");
 			this.arm(updated, store);
 		}
@@ -797,28 +828,33 @@ export class ScheduledRunManager {
 		const runs: ScheduleRunRecord[] = [];
 		for (const schedule of due) {
 			const planned = duePlannedAt(schedule, this.now())!;
-			if (!schedule.activeRunId && schedule.catchUp === "none" && planned < this.now()) runs.push(this.recordMissed(store, schedule, planned, "run-due"));
-			else runs.push(await this.launch(store, schedule, planned, "run-due", true));
+			if (!schedule.activeRunId && schedule.catchUp === "none" && planned < this.now()) {
+				const { run } = this.recordMissed(store, schedule, planned, "run-due");
+				if (run) runs.push(run);
+			} else runs.push(await this.launch(store, schedule, planned, "run-due", true));
 		}
 		return textResult(runs.length ? `Processed ${runs.length} due schedule(s).` : "No schedules are due.", store.list(), runs);
 	}
 
 	private remove(params: SubagentParamsLike): AgentToolResult<Details> {
-		const schedule = this.resolve(params);
 		const store = this.requireStore();
-		if (schedule.activeRunId) {
-			const run = this.activeRun(store, schedule);
-			let terminal = false;
-			if (run?.scheduleId === schedule.id && run.state === "running" && run.asyncId && run.asyncDir) {
-				const status = readJson(path.join(run.asyncDir, "status.json"), "async status") as Partial<AsyncStatus>;
-				terminal = status.runId === run.asyncId && typeof status.state === "string" && ["complete", "failed", "stopped", "rejected"].includes(status.state);
+		const id = this.resolve(params).id;
+		return store.update(id, (schedule) => {
+			if (!schedule) throw new Error(`Schedule '${id}' not found.`);
+			if (schedule.activeRunId) {
+				const run = this.activeRun(store, schedule);
+				let terminal = false;
+				if (run?.scheduleId === schedule.id && run.state === "running" && run.asyncId && run.asyncDir) {
+					const status = readJson(path.join(run.asyncDir, "status.json"), "async status") as Partial<AsyncStatus>;
+					terminal = status.runId === run.asyncId && typeof status.state === "string" && ["complete", "failed", "stopped", "rejected"].includes(status.state);
+				}
+				if (!terminal) return textResult(`Schedule ${schedule.id} has active run ${schedule.activeRunId}; stop that run before deleting the schedule.`, [schedule], undefined, true);
 			}
-			if (!terminal) return textResult(`Schedule ${schedule.id} has active run ${schedule.activeRunId}; stop that run before deleting the schedule.`, [schedule], undefined, true);
-		}
-		this.clearTimer(store, schedule.id);
-		store.appendEvent(schedule, "schedule.deleted");
-		store.delete(schedule.id);
-		return textResult(`Deleted schedule ${schedule.id}.`);
+			this.clearTimer(store, schedule.id);
+			store.appendEvent(schedule, "schedule.deleted");
+			store.delete(schedule.id);
+			return textResult(`Deleted schedule ${schedule.id}.`);
+		});
 	}
 
 	private restore(store: ScheduleStore): void {
@@ -830,15 +866,30 @@ export class ScheduledRunManager {
 		if (schedule.trigger.kind === "calendar") {
 			const refreshed = restoreCalendarTrigger(schedule.trigger);
 			if (JSON.stringify(refreshed) !== JSON.stringify(schedule.trigger)) {
-				schedule.trigger = refreshed;
-				schedule.updatedAt = timestamp(this.now());
-				store.write(schedule);
+				const latest = store.update(schedule.id, (current) => {
+					if (current?.trigger.kind !== "calendar") return current;
+					const trigger = restoreCalendarTrigger(current.trigger);
+					if (JSON.stringify(trigger) === JSON.stringify(current.trigger)) return current;
+					current.trigger = trigger;
+					current.updatedAt = timestamp(this.now());
+					store.write(current);
+					return current;
+				});
+				if (!latest) {
+					this.clearTimer(store, schedule.id);
+					return;
+				}
+				schedule = latest;
 			}
 		}
 		if (schedule.activeRunId) {
+			const claimId = schedule.activeRunId;
 			const run = this.activeRun(store, schedule);
 			if (run?.state === "running" && run.asyncId) this.observedAsyncIds.add(run.asyncId);
-			const startedAt = run?.startedAt ? Date.parse(run.startedAt) : Number.NaN;
+			const abandoned = (claim: ScheduleRunRecord | undefined): boolean => {
+				const startedAt = claim?.startedAt ? Date.parse(claim.startedAt) : Number.NaN;
+				return !claim || claim.state !== "running" || (!claim.asyncId && Number.isFinite(startedAt) && startedAt + STALE_LAUNCH_CLAIM_MS <= this.now());
+			};
 			const outcome = this.terminalAsyncOutcome(run);
 			if (run && outcome) {
 				// Restore releases a dead or terminal claim at most once and never re-enters itself. On success it continues
@@ -862,17 +913,35 @@ export class ScheduledRunManager {
 				}
 				schedule = latest;
 			}
-			if (schedule.activeRunId && (!run || run.state !== "running" || (!run.asyncId && Number.isFinite(startedAt) && startedAt + STALE_LAUNCH_CLAIM_MS <= this.now()))) {
-				if (run?.state === "running") {
-					run.state = "failed_launch";
-					run.completedAt = timestamp(this.now());
-					run.error = "Recovered a stale launch claim before an async run was attached.";
-					store.writeRun(schedule, run, "schedule.run.failed");
+			if (schedule.activeRunId && abandoned(run)) {
+				const cleared = store.update(schedule.id, (current) => {
+					// Decide again on what is on disk now: the record may name a newer run, or this run may have attached.
+					const claim = current?.activeRunId === claimId ? this.activeRun(store, current) : undefined;
+					if (!current || current.activeRunId !== claimId || !abandoned(claim)) return { current };
+					let failed: ScheduleRunRecord | undefined;
+					if (claim?.state === "running") {
+						failed = { ...claim, state: "failed_launch", completedAt: timestamp(this.now()), error: "Recovered a stale launch claim before an async run was attached." };
+						store.writeReceipt(current, failed);
+					}
+					current.activeRunId = undefined;
+					current.updatedAt = timestamp(this.now());
+					store.write(current);
+					return { current, failed };
+				});
+				if (!cleared.current) {
+					this.clearTimer(store, schedule.id);
+					return;
 				}
-				schedule.activeRunId = undefined;
-				schedule.updatedAt = timestamp(this.now());
-				store.write(schedule);
-				fs.rmSync(path.join(store.directory(schedule.id), "active.lock"), { force: true });
+				schedule = cleared.current;
+				if (cleared.failed) {
+					try {
+						store.writeRun(schedule, cleared.failed, "schedule.run.failed");
+					} catch (error) {
+						// The claim is already released; a history.json timeout must not leave it unarmed.
+						if (rearm) this.arm(schedule, store, notBefore);
+						throw error;
+					}
+				}
 			}
 		}
 		if (!rearm || schedule.paused) return;
@@ -880,7 +949,12 @@ export class ScheduledRunManager {
 		if (next === undefined) return;
 		if (!schedule.activeRunId && next < this.now() && schedule.catchUp === "none") {
 			try {
-				this.recordMissed(store, schedule, next, "timer");
+				const { latest } = this.recordMissed(store, schedule, next, "timer");
+				if (!latest) {
+					this.clearTimer(store, schedule.id);
+					return;
+				}
+				schedule = latest;
 			} catch (error) {
 				if (notBefore !== undefined) this.arm(schedule, store, notBefore);
 				throw error;
@@ -937,6 +1011,7 @@ export class ScheduledRunManager {
 
 	private async launch(store: ScheduleStore, schedule: ScheduleRecord, planned: number, dueReason: ScheduleRunRecord["dueReason"], advance: boolean, quiet?: boolean): Promise<ScheduleRunRecord> {
 		const now = this.now();
+		const seenTrigger = schedule.trigger;
 		const nextRunAtBeforeClaim = schedule.trigger.nextRunAt;
 		const nextLocalDateBeforeClaim = schedule.trigger.kind === "calendar" ? schedule.trigger.nextLocalDate : undefined;
 		const run: ScheduleRunRecord = { schemaVersion: 1, id: this.randomId(), scheduleId: schedule.id, plannedAt: timestamp(planned), dueReason, state: "running", startedAt: timestamp(now) };
@@ -960,61 +1035,54 @@ export class ScheduledRunManager {
 		if (schedule.activeRunId) {
 			run.state = "skipped";
 			run.completedAt = timestamp(now);
-			if (advance) {
-				schedule.trigger = nextAfter(schedule.trigger, planned, now);
-				schedule.updatedAt = timestamp(now);
-				store.write(schedule);
+			const latest = !advance ? schedule : store.update(schedule.id, (current) => {
+				// Skip only the occurrence this read saw, and only while a run still holds the schedule.
+				if (!current?.activeRunId || !sameCursor(current.trigger, seenTrigger)) return current;
+				current.trigger = nextAfter(current.trigger, planned, now);
+				current.updatedAt = timestamp(now);
+				store.write(current);
+				return current;
+			});
+			if (!latest) {
+				this.clearTimer(store, schedule.id);
+				return run;
 			}
-			store.writeRun(schedule, run, "schedule.skipped_overlap");
-			this.arm(schedule, store);
+			store.writeRun(latest, run, "schedule.skipped_overlap");
+			this.arm(latest, store);
 			return run;
 		}
-		const lockPath = path.join(store.directory(schedule.id, true), "active.lock");
-		fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
-		let lock: number | undefined;
+		let claimed: ScheduleRecord | undefined;
 		try {
-			lock = fs.openSync(lockPath, "wx", 0o600);
-			fs.writeFileSync(lock, run.id, "utf-8");
-			fs.closeSync(lock);
-		} catch (error) {
-			if (lock !== undefined) {
-				// An empty or partial claim would make every later launch skip. Keep the
-				// descriptor open until the inode check so a replacement owner's lock survives.
-				try {
-					// Bigint stats: Windows file ids exceed 2^53, so number inodes of nearby files can compare equal.
-					const owned = fs.fstatSync(lock, { bigint: true });
-					const current = fs.lstatSync(lockPath, { bigint: true });
-					if (owned.ino !== 0n && owned.dev === current.dev && owned.ino === current.ino) fs.rmSync(lockPath);
-				} catch { /* Preserve the original error. */ }
-				try { fs.closeSync(lock); } catch { /* Preserve the original error. */ }
-				throw error;
-			}
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			return this.skipLostClaim(store, schedule.id, run, planned, now);
-		}
-		schedule.activeRunId = run.id;
-		schedule.lastRunId = run.id;
-		if (advance) schedule.trigger = nextAfter(schedule.trigger, planned, now);
-		schedule.updatedAt = timestamp(now);
-		try {
-			store.write(schedule);
-			store.writeRun(schedule, run, "schedule.run.started");
+			claimed = store.update(schedule.id, (latest) => {
+				// Another session may have claimed this occurrence, or run it to completion, since this read.
+				if (!latest || latest.activeRunId || (advance && !sameCursor(latest.trigger, seenTrigger))) return undefined;
+				latest.activeRunId = run.id;
+				latest.lastRunId = run.id;
+				if (advance) latest.trigger = nextAfter(latest.trigger, planned, now);
+				latest.updatedAt = timestamp(now);
+				// The receipt goes first: a restore treats a claim without one as abandoned.
+				store.writeReceipt(latest, run);
+				store.write(latest);
+				return latest;
+			});
+			if (claimed) store.writeRun(claimed, run, "schedule.run.started");
 		} catch (error) {
 			// No child has launched: release this run's claim, then report the original error.
-			// Another session may already have recovered the claim and launched its own run.
 			try {
-				const latest = store.find(schedule.id);
-				if (latest?.activeRunId === run.id) {
+				store.update(schedule.id, (latest) => {
+					// Another session may already have recovered the claim and launched its own run.
+					if (latest?.activeRunId !== run.id) return;
 					latest.activeRunId = undefined;
 					latest.updatedAt = timestamp(this.now());
 					store.write(latest);
-				}
-				if (fs.readFileSync(lockPath, "utf-8") === run.id) fs.rmSync(lockPath);
+				});
 			} catch (cleanupError) {
 				console.warn(`[pi-subagents] Could not release schedule claim '${run.id}': ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`);
 			}
 			throw error;
 		}
+		if (!claimed) return this.skipLostClaim(store, schedule.id, run, planned, now);
+		schedule = claimed;
 		try {
 			const result = await this.deps.launch(executionParams(schedule, dueReason === "manual" ? quiet === true : schedule.quiet === true), this.requireContext(store), new AbortController().signal);
 			const asyncId = result.details?.asyncId ?? result.details?.runId;
@@ -1031,21 +1099,28 @@ export class ScheduledRunManager {
 			run.state = "failed_launch";
 			run.completedAt = timestamp(this.now());
 			run.error = error instanceof Error ? error.message : String(error);
-			const latest = store.get(schedule.id);
-			latest.activeRunId = undefined;
-			if (!advance && nextRunAtBeforeClaim) {
-				if (latest.trigger.kind === "calendar") {
-					// An overlapping timer may have advanced both cursor fields while
-					// this manual attachment was pending. Failure satisfies neither.
-					if (nextLocalDateBeforeClaim !== undefined) {
-						latest.trigger.nextLocalDate = nextLocalDateBeforeClaim;
-						latest.trigger.nextRunAt = nextRunAtBeforeClaim;
-					}
-				} else latest.trigger.nextRunAt = nextRunAtBeforeClaim;
+			const latest = store.update(schedule.id, (current) => {
+				// A restore may have recovered this claim as stale, and another run may hold the schedule now.
+				if (current?.activeRunId !== run.id) return current;
+				current.activeRunId = undefined;
+				if (!advance && nextRunAtBeforeClaim) {
+					if (current.trigger.kind === "calendar") {
+						// An overlapping timer may have advanced both cursor fields while
+						// this manual attachment was pending. Failure satisfies neither.
+						if (nextLocalDateBeforeClaim !== undefined) {
+							current.trigger.nextLocalDate = nextLocalDateBeforeClaim;
+							current.trigger.nextRunAt = nextRunAtBeforeClaim;
+						}
+					} else current.trigger.nextRunAt = nextRunAtBeforeClaim;
+				}
+				current.updatedAt = timestamp(this.now());
+				store.write(current);
+				return current;
+			});
+			if (!latest) {
+				this.clearTimer(store, schedule.id);
+				return run;
 			}
-			latest.updatedAt = timestamp(this.now());
-			store.write(latest);
-			fs.rmSync(lockPath, { force: true });
 			try {
 				store.writeRun(latest, run, "schedule.run.failed");
 			} finally {
@@ -1057,51 +1132,52 @@ export class ScheduledRunManager {
 
 	/**
 	 * `releaseOnly` releases a dead run's claim and leaves the pending occurrence to the caller: it neither skips nor re-arms it.
-	 * It acts only while the schedule on disk still names that run, and returns the record it wrote, or undefined when another
-	 * session already released or re-claimed it.
+	 * Either way it changes the schedule only while the record on disk still names that run, and returns the record it wrote,
+	 * or undefined when another session already released or re-claimed it.
 	 */
 	private finishRun(store: ScheduleStore, schedule: ScheduleRecord, run: ScheduleRunRecord, success: boolean, error?: string, releaseOnly = false): ScheduleRecord | undefined {
 		const now = this.now();
 		if (run.asyncId) this.observedAsyncIds.delete(run.asyncId);
-		if (releaseOnly) {
-			const latest = store.find(schedule.id);
+		const released = store.update(schedule.id, (latest) => {
 			if (latest?.activeRunId !== run.id) return undefined;
-			schedule = latest;
-		}
-		const next = nextRunAt(schedule);
-		let skipped: ScheduleRunRecord | undefined;
-		if (!releaseOnly && next !== undefined && next <= now) {
-			const planned = duePlannedAt(schedule, now)!;
-			skipped = {
-				schemaVersion: 1,
-				id: this.randomId(),
-				scheduleId: schedule.id,
-				plannedAt: timestamp(planned),
-				dueReason: "timer",
-				state: "skipped",
-				completedAt: timestamp(now),
-			};
-			schedule.trigger = nextAfter(schedule.trigger, planned, now);
-		}
+			const next = nextRunAt(latest);
+			let skipped: ScheduleRunRecord | undefined;
+			if (!releaseOnly && next !== undefined && next <= now) {
+				const planned = duePlannedAt(latest, now)!;
+				skipped = {
+					schemaVersion: 1,
+					id: this.randomId(),
+					scheduleId: latest.id,
+					plannedAt: timestamp(planned),
+					dueReason: "timer",
+					state: "skipped",
+					completedAt: timestamp(now),
+				};
+				latest.trigger = nextAfter(latest.trigger, planned, now);
+			}
+			latest.activeRunId = undefined;
+			latest.updatedAt = timestamp(now);
+			store.write(latest);
+			return { schedule: latest, skipped };
+		});
+		// The session that released this run recorded its outcome.
+		if (releaseOnly && !released) return undefined;
 		run.state = success ? "completed" : "failed_run";
 		run.completedAt = timestamp(now);
 		if (!success && error) run.error = error;
-		schedule.activeRunId = undefined;
-		schedule.updatedAt = timestamp(now);
-		store.write(schedule);
-		const lockPath = path.join(store.directory(schedule.id), "active.lock");
-		// A released dead run's lock may already belong to another session's newer claim.
-		let holder: string | undefined;
-		if (releaseOnly) try { holder = fs.readFileSync(lockPath, "utf-8"); } catch { /* No readable lock names this run. */ }
-		if (!releaseOnly || holder === run.id) fs.rmSync(lockPath, { force: true });
+		// A completion still records the run's own outcome when a restore already recovered its claim.
+		if (!released) {
+			store.writeRun(schedule, run, success ? "schedule.run.completed" : "schedule.run.failed");
+			return undefined;
+		}
 		// The schedule is already released; a history.json timeout must not leave it unarmed.
 		try {
-			store.writeRun(schedule, run, success ? "schedule.run.completed" : "schedule.run.failed");
-			if (skipped) store.writeRun(schedule, skipped, "schedule.skipped_overlap");
+			store.writeRun(released.schedule, run, success ? "schedule.run.completed" : "schedule.run.failed");
+			if (released.skipped) store.writeRun(released.schedule, released.skipped, "schedule.skipped_overlap");
 		} finally {
-			if (!releaseOnly) this.arm(schedule, store);
+			if (!releaseOnly) this.arm(released.schedule, store);
 		}
-		return schedule;
+		return released.schedule;
 	}
 
 	private skipLostClaim(store: ScheduleStore, scheduleId: string, run: ScheduleRunRecord, planned: number, now: number): ScheduleRunRecord {
@@ -1117,8 +1193,8 @@ export class ScheduledRunManager {
 		if (latest.trigger.kind === "once") {
 			this.clearTimer(store, latest.id);
 		} else {
-			// The owner may hold the lock before persisting its cursor. Back off
-			// locally without consuming that pending occurrence on disk.
+			// The owner may hold the claim before it moves the cursor, as a manual run
+			// does after its launch. Back off locally without consuming that occurrence on disk.
 			const next = nextRunAt(latest);
 			const notBefore = next !== undefined && next <= now
 				? Date.parse(nextAfter(latest.trigger, duePlannedAt(latest, now) ?? planned, now).nextRunAt!)
@@ -1128,21 +1204,28 @@ export class ScheduledRunManager {
 		return run;
 	}
 
-	private recordMissed(store: ScheduleStore, schedule: ScheduleRecord, planned: number, dueReason: ScheduleRunRecord["dueReason"]): ScheduleRunRecord {
-		const run: ScheduleRunRecord = {
-			schemaVersion: 1,
-			id: this.randomId(),
-			scheduleId: schedule.id,
-			plannedAt: timestamp(planned),
-			dueReason,
-			state: "missed",
-			completedAt: timestamp(this.now()),
-		};
-		schedule.trigger = nextAfter(schedule.trigger, planned, this.now());
-		schedule.updatedAt = timestamp(this.now());
-		store.write(schedule);
-		store.writeRun(schedule, run, "schedule.missed");
-		return run;
+	/** Returns the record as it is on disk now, and the missed run when this read's occurrence was still pending. */
+	private recordMissed(store: ScheduleStore, schedule: ScheduleRecord, planned: number, dueReason: ScheduleRunRecord["dueReason"]): { latest?: ScheduleRecord; run?: ScheduleRunRecord } {
+		const now = this.now();
+		const missed = store.update(schedule.id, (latest) => {
+			// Another session may have claimed this occurrence, or moved past it, since this read.
+			if (!latest || latest.activeRunId || !sameCursor(latest.trigger, schedule.trigger)) return { latest };
+			const run: ScheduleRunRecord = {
+				schemaVersion: 1,
+				id: this.randomId(),
+				scheduleId: latest.id,
+				plannedAt: timestamp(planned),
+				dueReason,
+				state: "missed",
+				completedAt: timestamp(now),
+			};
+			latest.trigger = nextAfter(latest.trigger, planned, now);
+			latest.updatedAt = timestamp(now);
+			store.write(latest);
+			return { latest, run };
+		});
+		if (missed.latest && missed.run) store.writeRun(missed.latest, missed.run, "schedule.missed");
+		return missed;
 	}
 
 	private selectProject(cwd: string, ctx: ExtensionContext): void {
