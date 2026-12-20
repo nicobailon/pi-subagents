@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { it } from "node:test";
@@ -78,4 +79,22 @@ it("a process killed while releasing the lease leaves it free for the next calle
 	const release = tryLease(lockPath);
 	assert.ok(release, "the next caller gets the lease");
 	release();
+});
+
+it("a call that loses the lock to a holder who releases right after still waits and gets the lease", () => {
+	const file = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-file-lease-"))), "settings.json");
+	const nodeFs = createRequire(import.meta.url)("node:fs") as typeof fs;
+	const rename = nodeFs.renameSync;
+	let armed = true;
+	nodeFs.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
+		if (!armed || !String(from).includes(".candidate-")) return rename(from, to);
+		armed = false;
+		// Another caller takes the lease just before this rename and releases it just after the rename fails.
+		const releaseOther = tryLease(`${file}.write-lock`)!;
+		try { return rename(from, to); } finally { releaseOther(); }
+	}) as typeof fs.renameSync;
+	syncBuiltinESMExports();
+	try { assert.equal(withFileLease(file, () => "updated", 200), "updated"); }
+	finally { nodeFs.renameSync = rename; syncBuiltinESMExports(); }
+	assert.equal(armed, false);
 });

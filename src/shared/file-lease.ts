@@ -42,8 +42,10 @@ function placeLease(lockPath: string, owner: Owner): boolean {
 			fs.renameSync(candidate, lockPath);
 			return true;
 		} catch (error) {
-			// Another call's lease reached the path first: a rename onto a nonempty directory fails.
-			if (fs.existsSync(lockPath)) return false;
+			// Another call's lease reached the path first, and may already be released again: a rename onto a
+			// nonempty directory fails with ENOTEMPTY or EEXIST, or on Windows with EPERM, EACCES or EBUSY.
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === "ENOTEMPTY" || code === "EEXIST" || code === "EPERM" || code === "EACCES" || code === "EBUSY" || fs.existsSync(lockPath)) return false;
 			throw error;
 		}
 	} finally {
