@@ -1747,7 +1747,43 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			const started = records.find((record) => record.type === "subagent.nested.started");
 			assert.equal(started?.child.model, "openai/gpt-5-mini");
 			assert.equal(started?.child.thinking, "high");
-			assert.deepEqual(started?.child.steps, [{ agent: "echo", status: "running", model: "openai/gpt-5-mini", thinking: "high" }]);
+			assert.deepEqual(started?.child.steps, [{ agent: "echo", status: "running", model: "openai/gpt-5-mini", thinking: "high", sessionFile: result.details.results[0]?.sessionFile }]);
+		} finally {
+			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
+		}
+	});
+
+	it("names a nested foreground single child's session file from its start", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+		mockPi.onCall({ output: "nested result" });
+		const route = createNestedRoute("root-nested-session-file");
+		try {
+			const executor = makeExecutor([makeAgent("echo")], {}, false, undefined, true, new Map(), undefined, undefined, createEventBus(), undefined, {
+				fanoutChild: true,
+				depth: 1,
+				fast: false,
+				nestedRoute: route,
+				nestedParent: { parentRunId: "parent-run", parentChildIndex: 0, depth: 1, path: [] },
+			});
+
+			const result = await executor.execute(
+				"nested-session-file",
+				{ agent: "echo", task: "Nested task" },
+				new AbortController().signal,
+				undefined,
+				makeMinimalCtx(tempDir),
+			);
+
+			assert.equal(result.isError, undefined);
+			const sessionFile = result.details.results[0]?.sessionFile;
+			assert.ok(sessionFile);
+			const records = fs.readdirSync(route.eventSink)
+				.sort()
+				.flatMap((name) => parseNestedEventRecords(fs.readFileSync(path.join(route.eventSink, name), "utf-8"), route));
+			const started = records.find((record) => record.type === "subagent.nested.started");
+			const completed = records.find((record) => record.type === "subagent.nested.completed");
+			assert.equal(started?.child.sessionFile, sessionFile);
+			assert.equal(started?.child.steps?.[0]?.sessionFile, sessionFile);
+			assert.equal(completed?.child.sessionFile, sessionFile);
 		} finally {
 			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
 		}
