@@ -69,6 +69,20 @@ for (const [kind, trigger] of [['interval', { every: '1h' }], ['calendar', { eve
         assert.equal(h.launches(), 0);
         assert.equal(h.timers.size, 0);
     }));
+for (const [kind, trigger] of [['interval', { every: '1h' }], ['calendar', { every: 'day', at: '09:00', timezone: 'Asia/Taipei' }], ['once', { at: '+1h' }]])
+    it(`waits for the next occurrence after losing the claim to a manual run: ${kind}`, async () => setup(trigger, async (h) => {
+        // A manual run claims the schedule and moves its cursor only after its launch, so this occurrence stays due.
+        h.interleave('mkdirSync', anyMkdir, () => h.write({ activeRunId: 'manual-run' }));
+        const before = h.read();
+        await h.manager.handleToolCall({ action: 'schedule.run-due' }, h.ctx);
+        assert.deepEqual(h.read(), { ...before, activeRunId: 'manual-run' });
+        assert.equal(h.launches(), 0);
+        const delays = [...h.timers.values()].map(timer => timer.delay);
+        if (kind === 'once')
+            assert.deepEqual(delays, []);
+        else
+            assert.equal(delays.length === 1 && delays[0] > 0, true);
+    }));
 it('does not launch an occurrence another session already ran after this session read the schedule', async () => setup({ every: '1h' }, async (h) => {
     h.interleave('mkdirSync', anyMkdir, () => h.write({ trigger: { ...h.read().trigger, nextRunAt: '2030-01-01T02:00:00.000Z' }, lastRunId: 'other' }));
     await h.manager.handleToolCall({ action: 'schedule.run-due' }, h.ctx);
