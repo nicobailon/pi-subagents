@@ -13,7 +13,7 @@ import { collectWaitCompletions } from "../../src/runs/background/wait-completio
 import registerSubagentNotify from "../../src/runs/background/notify.ts";
 import { createResultDeliveryOwnership } from "../../src/runs/background/result-delivery-ownership.ts";
 import { recordSessionReplacement } from "../../src/shared/session-succession.ts";
-import { missionObserverIndexPath, resultPayloadPathForMissionObserverRun, writeAsyncResultFile, writePendingAsyncResultFile } from "../../src/runs/background/result-files.ts";
+import { missionObserverIndexPath, resultPayloadPathForMissionObserverRun, retireResultSnapshot, writeAsyncResultFile, writePendingAsyncResultFile } from "../../src/runs/background/result-files.ts";
 import { tryLease } from "../../src/shared/file-lease.ts";
 import { encodeIndexSegment, MAX_INDEX_SEGMENT_BYTES } from "../../src/runs/background/index-segment.ts";
 import { createScheduledRunManager, scheduledRunStorePath } from "../../src/runs/background/scheduled-runs.ts";
@@ -352,6 +352,73 @@ describe("result watcher", () => {
 				assert.equal(fs.existsSync(path.join(resultsDir, "other-session.json")), true);
 			} finally {
 				watcher.stopResultWatcher();
+			}
+		} finally {
+			fs.rmSync(resultsDir, { recursive: true, force: true });
+		}
+	});
+
+	it("does not bring back a dead owner's result another window delivered and retired after this window read it", async () => {
+		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-result-watcher-retired-takeover-"));
+		try {
+			const resultPath = path.join(resultsDir, "run-1.json");
+			const exitedPid = spawnSync(process.execPath, ["-e", ""]).pid;
+			writeAsyncResultFile(resultPath, { id: "run-1", sessionId: "session-shared", success: true, summary: "done", completionOwnerId: "owner-exited-launcher", completionOwnerProcess: { pid: exitedPid } });
+			const read = fs.readFileSync(resultPath, "utf-8");
+			const state = createState();
+			state.currentSessionId = "session-shared";
+			state.completionOwnerId = "owner-second";
+			const delivered: string[] = [];
+			const watcher = createResultWatcher({ events: { on: () => () => {}, emit() {} } }, state, resultsDir, 60_000, {
+				deliverIntercomResults: false,
+				ownership: createResultDeliveryOwnership(state),
+				// Runs after this window read the result: meanwhile another window delivered it and retired it.
+				observeCompletion: () => { retireResultSnapshot(resultPath, { runId: "run-1", sessionId: "session-shared", snapshot: read }); },
+				notifier: { async deliver(result) { delivered.push(String(result.id)); return true; } },
+			});
+			try {
+				await watcher.deliverPendingResults();
+				assert.deepEqual(delivered, []);
+				assert.equal(fs.existsSync(resultPath), false);
+			} finally {
+				watcher.stopResultWatcher();
+			}
+		} finally {
+			fs.rmSync(resultsDir, { recursive: true, force: true });
+		}
+	});
+
+	it("delivers a result once when two Pi windows reopen the session of the exited Pi that launched it", async () => {
+		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-result-watcher-two-windows-"));
+		try {
+			const delivered: string[] = [];
+			let releaseFirst!: (accepted: boolean) => void;
+			// The first window's notice is still in its batch hold when the second window reads the result.
+			const window = (owner: string, deliver: () => Promise<boolean>) => {
+				const state = createState();
+				state.currentSessionId = "session-shared";
+				state.completionOwnerId = owner;
+				return createResultWatcher({ events: { on: () => () => {}, emit() {} } }, state, resultsDir, 60_000, {
+					deliverIntercomResults: false,
+					ownership: createResultDeliveryOwnership(state),
+					notifier: { deliver() { delivered.push(owner); return deliver(); } },
+				});
+			};
+			const first = window("owner-first", () => new Promise((resolve) => { releaseFirst = resolve; }));
+			const second = window("owner-second", async () => true);
+			const exitedPid = spawnSync(process.execPath, ["-e", ""]).pid;
+			writeAsyncResultFile(path.join(resultsDir, "run-1.json"), { id: "run-1", sessionId: "session-shared", success: true, summary: "done", completionOwnerId: "owner-exited-launcher", completionOwnerProcess: { pid: exitedPid } });
+			try {
+				const firstDelivery = first.deliverPendingResults();
+				assert.deepEqual(delivered, ["owner-first"]);
+				await second.deliverPendingResults();
+				releaseFirst(true);
+				await firstDelivery;
+				assert.deepEqual(delivered, ["owner-first"]);
+				assert.equal(fs.existsSync(path.join(resultsDir, "run-1.json")), false);
+			} finally {
+				first.stopResultWatcher();
+				second.stopResultWatcher();
 			}
 		} finally {
 			fs.rmSync(resultsDir, { recursive: true, force: true });
@@ -1043,7 +1110,8 @@ describe("result watcher", () => {
 			await manager.handleToolCall({ action: "schedule.create", id: "retained", every: "1h", workflowScript: "return runs.run('main', { agent: 'worker' })" }, ctx);
 			await manager.handleToolCall({ action: "schedule.run", id: "retained" }, ctx);
 			const scheduleDir = path.join(scheduledRunStorePath(project, undefined, path.join(root, "stores")), "retained");
-			assert.equal(fs.existsSync(path.join(scheduleDir, "active.lock")), true);
+			const activeRunId = () => JSON.parse(fs.readFileSync(path.join(scheduleDir, "schedule.json"), "utf-8")).activeRunId;
+			assert.ok(activeRunId());
 
 			const emitted: Array<{ event: string; data: unknown }> = [];
 			const state = createState();
@@ -1070,7 +1138,7 @@ describe("result watcher", () => {
 
 			assert.equal(state.currentSessionId, "session-b");
 			assert.equal(emitted.length, 0);
-			assert.equal(fs.existsSync(path.join(scheduleDir, "active.lock")), false);
+			assert.equal(activeRunId(), undefined);
 			assert.match(fs.readFileSync(path.join(scheduleDir, "history.json"), "utf-8"), /"state": "completed"/);
 			assert.equal(fs.existsSync(resultPath), true, "the owning session keeps delivery ownership of its result file");
 		} finally {

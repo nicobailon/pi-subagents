@@ -13,7 +13,7 @@ const wait = (...files) => {
 	}
 };
 const writeFileSync = fs.writeFileSync;
-const mkdirSync = fs.mkdirSync;
+const existsSync = fs.existsSync;
 let paused = false;
 // Agent overrides save through a temp file beside the target; Profile and Watchdog write the target directly.
 const name = path.basename(target);
@@ -28,14 +28,15 @@ fs.writeFileSync = function (file, ...args) {
 	return writeFileSync.call(fs, file, ...args);
 };
 let attempted = false;
-fs.mkdirSync = function (dir, ...args) {
+// The lease's first step is checking whether its lock directory exists.
+fs.existsSync = function (dir, ...args) {
 	// Compare names: the lease resolves the directory natively, which can differ in form on Windows.
 	if (role === "second" && !attempted && path.basename(String(dir)) === `${name}.write-lock`) {
 		attempted = true;
 		writeFileSync.call(fs, path.join(barriers, "second.attempted"), "");
 		process.send({ type: "lock-attempt" });
 	}
-	return mkdirSync.call(fs, dir, ...args);
+	return existsSync.call(fs, dir, ...args);
 };
 syncBuiltinESMExports();
 const agents = await import("../../src/agents/agents.ts");
