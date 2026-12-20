@@ -296,6 +296,11 @@ export function resultSnapshotReplaced(publicPath: string, read: ResultSnapshot)
 	});
 }
 
+/** Call under the run's lease: whether the payload the consumer read is still there, so no consumer has retired it. */
+export function resultSnapshotPresent(publicPath: string, read: ResultSnapshot, payloadPath = publicPath): boolean {
+	return [...new Set([...resultPayloadCandidates(publicPath, read), payloadPath])].some((candidate) => readResultPayload(candidate) === read.snapshot);
+}
+
 /**
  * Removes the payload a consumer read, the older public payload it saw beside it, and the run's
  * indexes. When a newer payload replaced it, the shared payload paths and indexes stay and only
