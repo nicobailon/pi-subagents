@@ -399,7 +399,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.match(chainResult.content[0]?.text ?? "", /cwd does not exist/);
 	});
 
-	it("returns a tool error when the async runner process cannot spawn", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
+	it("returns a tool error when the async runner process cannot spawn", { skip: !isAsyncAvailable() ? "jiti not available" : undefined, timeout: 15_000 }, async () => {
 		const originalExecPath = process.execPath;
 		const pathKey = process.platform === "win32" ? "Path" : "PATH";
 		const originalPath = process.env[pathKey];
@@ -407,7 +407,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		process.env[pathKey] = tempDir;
 		try {
 			const id = `async-spawn-fail-${Date.now().toString(36)}`;
-			const result = executeAsyncSingle(id, {
+			const result = await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Do work",
 				agentConfig: makeAgent("worker"),
@@ -427,7 +427,8 @@ setTimeout(() => process.exit(90), 15000).unref();
 
 			assert.equal(result.isError, true);
 			assert.match(result.content[0]?.text ?? "", /Failed to start async run/);
-			assert.match(result.content[0]?.text ?? "", /async runner did not produce a pid/);
+			assert.match(result.content[0]?.text ?? "", /async runner failed to spawn for cwd:/);
+			assert.match(result.content[0]?.text ?? "", /ENOENT|EACCES|EAGAIN/);
 		} finally {
 			process.execPath = originalExecPath;
 			if (originalPath === undefined) {

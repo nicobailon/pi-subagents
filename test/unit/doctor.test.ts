@@ -77,7 +77,7 @@ describe("buildDoctorReport", () => {
 				expandTilde: (value) => value.replace(/^~\//, `${root}/home/`),
 				paths,
 				deps: {
-					isAsyncAvailable: () => true,
+					asyncUnavailableReason: () => undefined,
 					discoverAgentsAll: () => ({
 						builtin: [makeAgent("builtin-a", "builtin")],
 						user: [makeAgent("user-a", "user")],
@@ -143,7 +143,7 @@ describe("buildDoctorReport", () => {
 				state: makeState(root),
 				...NO_USAGE,
 				deps: {
-					isAsyncAvailable: () => true,
+					asyncUnavailableReason: () => undefined,
 					discoverAgentsAll: () => ({ builtin: [], user: [], project: [], chains: [], userDir: root, projectDir: root, userChainDir: root, projectChainDir: root, userSettingsPath: path.join(root, "user.json"), projectSettingsPath: path.join(root, "project.json") }),
 					discoverAvailableSkills: () => [],
 					diagnoseIntercomBridge: () => ({ active: false, mode: "off", wantsIntercom: false, supervisorChannelAvailable: false, extensionDir: "none" }),
@@ -164,7 +164,7 @@ describe("buildDoctorReport", () => {
 		const report = () => buildDoctorReport({
 			cwd: root, config: {}, state: makeState(root), ...NO_USAGE,
 			deps: {
-				isAsyncAvailable: () => true,
+				asyncUnavailableReason: () => undefined,
 				discoverAgentsAll: () => ({ builtin: [], user: [], project: [], chains: [], userDir: root, projectDir: root, userChainDir: root, projectChainDir: root, userSettingsPath: path.join(root, "user.json"), projectSettingsPath: path.join(root, "project.json") }),
 				discoverAvailableSkills: () => [],
 				diagnoseIntercomBridge: () => ({ active: false, mode: "off", wantsIntercom: false, supervisorChannelAvailable: false, extensionDir: "none" }),
@@ -211,7 +211,7 @@ describe("buildDoctorReport", () => {
 					chainRunsDir: path.join(root, "missing-chains"),
 				},
 				deps: {
-					isAsyncAvailable: () => false,
+					asyncUnavailableReason: () => "Background children require the host npm package; missing peers",
 					discoverAgentsAll: () => {
 						throw new Error("discovery exploded");
 					},
@@ -227,7 +227,7 @@ describe("buildDoctorReport", () => {
 				},
 			});
 
-			assert.match(report, /- async support: unavailable/);
+			assert.match(report, /- async support: unavailable: Background children require the host npm package; missing peers/);
 			assert.match(report, /- async runs: failed .*Error: not a directory:/);
 			assert.match(report, /- results: missing /);
 			assert.match(report, /- agents: failed — Error: discovery exploded/);

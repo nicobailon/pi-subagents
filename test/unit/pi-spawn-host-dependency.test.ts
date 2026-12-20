@@ -244,6 +244,16 @@ test("selected host SDK missing entry, blocked export and import errors never lo
 	assert.throws(() => getPiSpawnCommand([], { platform: "linux" }), /no runnable CLI script/);
 });
 
+test("an invalid host exports manifest is reported as unavailable instead of throwing past preflight", async (t) => {
+	const { tmp, pi } = fixture(t);
+	writePeers(pi);
+	fs.writeFileSync(path.join(pi, "package.json"), JSON.stringify({ name: PI_CODING_AGENT_PACKAGE, exports: false }));
+	const { result, calls } = await captureBackground(t, tmp);
+	assert.equal(result.isError, true);
+	assert.match(result.content[0]!.text, /Cannot use 'in' operator/);
+	assert.equal(calls.length, 0, "invalid host manifest must fail before spawn");
+});
+
 test("a host root removed after load is reported as gone, not as missing its peers", async (t) => {
 	const { tmp, pi } = fixture(t);
 	const override = path.join(tmp, "override");
