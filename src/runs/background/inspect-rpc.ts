@@ -8,6 +8,7 @@ import { completionReplayPath, readCompletionArchive, readCompletionReplay } fro
 import { resultPayloadPathForSessionRun } from "./result-files.ts";
 import { resolveSubagentRunId } from "./run-id-resolver.ts";
 import { reconcileAsyncRun, reconcileNestedAsyncDescendants } from "./stale-run-reconciler.ts";
+import { stripAcceptanceReport } from "../shared/acceptance.ts";
 import { ownsRun } from "../shared/run-ownership.ts";
 
 /** On-demand inspection of current-session async children. Re-reads canonical artifacts after the same reconciliation as status; nothing is persisted or broadcast. */
@@ -221,7 +222,7 @@ function readOutputArtifact(outputPath: string): { output?: string; errorText?: 
 	}
 }
 
-function readSessionBackedOutput(sessionPath: string, trustedRoots: string[], trustedSessionFileRoot?: string): { output?: string } {
+function readSessionBackedOutput(sessionPath: string, trustedRoots: string[], trustedSessionFileRoot?: string): { output?: string; resolved?: boolean } {
 	if (trustedRoots.length === 0 && !trustedSessionFileRoot) return {};
 	// The archive retains the child's session file as its output record. The
 	// final answer is the terminal assistant message's text — all text parts
@@ -229,11 +230,15 @@ function readSessionBackedOutput(sessionPath: string, trustedRoots: string[], tr
 	const tail = readSessionMessagesTail(sessionPath, MAX_MESSAGE_LINES, trustedRoots, [sessionPath], trustedSessionFileRoot);
 	const last = tail.messages.findLast((message) => message.role === "assistant" && message.kind === "text");
 	if (!last) return {};
-	const parts = tail.messages.filter((message) => message.recordIndex === last.recordIndex && message.kind === "text");
-	return { output: parts.map((part) => part.text).join("\n") };
+	const parts = tail.messages
+		.filter((message) => message.recordIndex === last.recordIndex && message.kind === "text")
+		.map((part) => stripAcceptanceReport(part.text))
+		.filter((text) => text.trim().length > 0);
+	const output = stripAcceptanceReport(parts.join("\n"));
+	return output.trim() ? { output, resolved: true } : { resolved: true };
 }
 
-function readResultOutput(resultsDir: string, sessionId: string, runId: string, stepIndex: number | undefined, trustedRoots: string[], stepAgent: string | undefined, now: () => number, trustedSessionFileRoot?: string): { output?: string; errorText?: string } {
+function readResultOutput(resultsDir: string, sessionId: string, runId: string, stepIndex: number | undefined, trustedRoots: string[], stepAgent: string | undefined, now: () => number, trustedSessionFileRoot?: string): { output?: string; errorText?: string; resolved?: boolean } {
 	const resultPath = resultPayloadPathForSessionRun(resultsDir, sessionId, runId);
 	if (resultPath) return resultOutput(JSON.parse(fs.readFileSync(resultPath, "utf-8")) as unknown, stepIndex);
 	// Read the raw record first: readCompletionReplay best-effort deletes
@@ -300,11 +305,15 @@ function workflowChildRunModel(runId: string, workflowRunId: string, currentSess
 	return child.steps?.[0]?.resolvedModel;
 }
 
-function toReplyMessage(message: SessionTranscriptMessage): InspectReplyMessage {
+function toReplyMessage(message: SessionTranscriptMessage): InspectReplyMessage | undefined {
+	const text = message.role === "assistant" && message.kind === "text"
+		? stripAcceptanceReport(message.text)
+		: message.text;
+	if (message.role === "assistant" && message.kind === "text" && !text.trim()) return undefined;
 	return {
 		role: truncateDisplayText(sanitizeDisplayText(message.role), 32),
 		kind: message.kind,
-		text: boundContent(message.text, MAX_MESSAGE_TEXT_LENGTH),
+		text: boundContent(text, MAX_MESSAGE_TEXT_LENGTH),
 		...(message.name ? { name: truncateDisplayText(sanitizeDisplayText(message.name), 96) } : {}),
 		...(message.isError === true ? { isError: true } : {}),
 	};
@@ -391,7 +400,10 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 		if (sessionFile && (trustedRoots.length > 0 || deps.state?.trustedSessionFileRoot)) {
 			const tail = readSessionMessagesTail(sessionFile, lineLimit, trustedRoots, [sessionFile], deps.state?.trustedSessionFileRoot);
 			if (tail.messages.length > 0) {
-				messages = tail.messages.map(toReplyMessage);
+				messages = tail.messages.flatMap((message) => {
+					const replyMessage = toReplyMessage(message);
+					return replyMessage ? [replyMessage] : [];
+				});
 				// The delegated task is the child session's first user message, but
 				// only when it is genuinely attributable: fresh-context children
 				// (forked sessions begin with inherited parent history) whose
@@ -406,7 +418,7 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 
 		const result = readResultOutput(resultsDir, node.status.sessionId ?? currentSessionId, node.status.runId, node.stepIndex, trustedRoots, step?.agent, deps.now ?? Date.now, deps.state?.trustedSessionFileRoot);
 		const failedText = step?.error ?? node.status.error;
-		if (result.output === undefined && result.errorText === undefined && failedText !== undefined) {
+		if (!result.resolved && result.output === undefined && result.errorText === undefined && failedText !== undefined) {
 			return errorReply(request, "internal", "Inspection could not read the async run artifacts.");
 		}
 		const finalOutputRaw = result.output ?? result.errorText;

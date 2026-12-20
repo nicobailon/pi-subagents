@@ -179,6 +179,8 @@ export interface CompletionNotifier {
 }
 
 const CHILD_OUTPUT_PREVIEW_MAX_BYTES = 2_000;
+// Up to eight previews ride on one workflow notice, and the parent reads the named file for the rest.
+const FILED_CHILD_OUTPUT_PREVIEW_MAX_BYTES = 500;
 const ERROR_LINE_MAX_BYTES = 300;
 const CHILD_OUTPUT_PREVIEW_COUNT = 8;
 const PREVIEW_TRUNCATION_MARKER = "...[preview truncated]";
@@ -279,19 +281,19 @@ function firstErrorLine(error: unknown): string | undefined {
 	return line ? boundedSafeText(line, ERROR_LINE_MAX_BYTES) : undefined;
 }
 
-function childInlinePreview(child: CompletionChild): { preview?: string; truncated?: boolean; unavailableReason?: string } {
+function childInlinePreview(child: CompletionChild, textInFile = false): { preview?: string; truncated?: boolean; unavailableReason?: string } {
 	const output = typeof child.output === "string" ? child.output : "";
 	const outputReference = childSavedOutputPath(child);
 	const referenceOnly = Boolean(outputReference && output.trim().startsWith("Output saved to:"));
-	const raw = child.outputState === "absent" || referenceOnly
-		? structuredOutputText(child.structuredOutput)
-		: isDegenerateOutput(output) ? structuredOutputText(child.structuredOutput) ?? output : output;
+	const textAbsent = child.outputState === "absent" || referenceOnly;
+	const structuredText = textAbsent || isDegenerateOutput(output) ? structuredOutputText(child.structuredOutput) : undefined;
+	const raw = structuredText ?? (textAbsent ? undefined : output);
 	if (!raw?.trim()) {
 		return { unavailableReason: referenceOnly ? "saved output is file-only" : "no safe inline output" };
 	}
 	const safe = safeTerminalText(raw);
 	if (!safe.trim()) return { unavailableReason: "no safe inline output" };
-	const bounded = truncateUtf8Head(safe, CHILD_OUTPUT_PREVIEW_MAX_BYTES);
+	const bounded = truncateUtf8Head(safe, textInFile && structuredText === undefined ? FILED_CHILD_OUTPUT_PREVIEW_MAX_BYTES : CHILD_OUTPUT_PREVIEW_MAX_BYTES);
 	return { preview: bounded.text, ...(bounded.truncated ? { truncated: true } : {}) };
 }
 
@@ -812,7 +814,6 @@ export function buildCompletionDetails(result: CompletionNotification): Subagent
 	}) ?? [];
 	const childOutputs = workflowRunId && result.results?.length
 		? result.results.map((child) => {
-			const inline = childInlinePreview(child);
 			const workflowKey = typeof child.workflowKey === "string" && child.workflowKey.trim() ? child.workflowKey.trim() : undefined;
 			const runId = typeof child.runId === "string" && child.runId.trim() ? child.runId.trim() : undefined;
 			const savedOutputPath = childSavedOutputPath(child);
@@ -821,6 +822,7 @@ export function buildCompletionDetails(result: CompletionNotification): Subagent
 				? { status: "unavailable" as const }
 				: retainedChildPath(child.structuredOutputPath, child.structuredOutput !== undefined);
 			const status = childStatus(child, result.state);
+			const inline = childInlinePreview(child, status === "completed" && (savedOutputPath !== undefined || outputArtifact.status === "verified"));
 			const error = status === "completed" || status === "running" ? undefined : firstErrorLine(child.error);
 			return {
 				...(workflowKey ? { workflowKey } : {}),
