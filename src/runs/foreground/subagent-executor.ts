@@ -1986,6 +1986,7 @@ async function resumeExternalJobFollowUp(input: {
 	const requested = input.requestedTimeout.timeoutMs === undefined && input.requestedTimeout.maxRuntimeMs === undefined ? { timeoutMs: input.baseAgentConfig.defaultTimeoutMs } : input.requestedTimeout;
 	const followUpTimeout = input.absoluteDeadlineAt !== undefined ? {} : resolveSingleAgentLaunchTimeout(requested, true, resolveConfigDefaultTimeoutMs(input.deps.config.timeoutMs), input.ctx.hasUI === true);
 	if (followUpTimeout.error) return { content: [{ type: "text", text: followUpTimeout.error }], isError: true, details: { mode: "management", results: [] } };
+	const worktreeSetupConfig = worktreeSetupForLaunch(input.deps, input.effectiveCwd, sessionProjectTrust(input.ctx));
 	let activeAsyncCapacity: ActiveAsyncCapacityHandle | undefined;
 	try {
 		activeAsyncCapacity = topLevelResume ? acquireActiveAsyncCapacity({
@@ -2037,7 +2038,7 @@ async function resumeExternalJobFollowUp(input: {
 		shareEnabled: false,
 		...(input.parentSessionFile ? { sessionRoot: input.deps.getSubagentSessionRoot(input.parentSessionFile) } : {}),
 		maxSubagentDepth: resolveCurrentMaxSubagentDepth(input.deps.config.maxSubagentDepth, input.deps.childRuntime),
-		...worktreeSetupForLaunch(input.deps, input.requestCwd, sessionProjectTrust(input.ctx)),
+		...worktreeSetupConfig,
 		worktreeBaseDir: input.deps.config.worktreeBaseDir,
 		worktreeProvider: input.deps.config.worktreeProvider,
 		worktreeBranchPrefix: input.deps.config.worktreeBranchPrefix,
@@ -2308,6 +2309,7 @@ async function resumeAsyncRun(input: {
 		}
 		const runId = randomUUID();
 		const topLevelResume = depth === 0 && !inheritedNestedRoute(input.deps) && !input.params.workflowParentRunId;
+		const worktreeSetupConfig = worktreeSetupForLaunch(input.deps, effectiveCwd, sessionProjectTrust(input.ctx));
 		let activeAsyncCapacity: ActiveAsyncCapacityHandle | undefined;
 		try {
 			activeAsyncCapacity = topLevelResume ? acquireActiveAsyncCapacity({
@@ -2374,7 +2376,7 @@ async function resumeAsyncRun(input: {
 			fast: input.params.fast,
 			dynamicFanoutMaxItems: input.deps.config.chain?.dynamicFanout?.maxItems,
 			maxSubagentDepth: resolveCurrentMaxSubagentDepth(input.deps.config.maxSubagentDepth, input.deps.childRuntime),
-			...worktreeSetupForLaunch(input.deps, input.requestCwd, sessionProjectTrust(input.ctx)),
+			...worktreeSetupConfig,
 			configTimeoutMs: resolveConfigDefaultTimeoutMs(input.deps.config.timeoutMs),
 			worktreeBaseDir: input.deps.config.worktreeBaseDir,
 			baseRef: input.params.baseRef ?? target.recoveryDescriptor?.baseRef,
@@ -2593,7 +2595,7 @@ async function resumeAsyncRun(input: {
 		requiredExtensions: recoveryDescriptor?.requiredExtensions ?? (target as { requiredExtensions?: SteeringRecoveryDescriptor["requiredExtensions"] }).requiredExtensions,
 		outputBaseDir: revivalOutputBaseDir,
 		maxSubagentDepth: recoveryDescriptor?.maxSubagentDepth ?? resolveCurrentMaxSubagentDepth(input.deps.config.maxSubagentDepth, input.deps.childRuntime),
-		...worktreeSetupForLaunch(input.deps, input.requestCwd, sessionProjectTrust(input.ctx)),
+		...worktreeSetupForLaunch(input.deps, effectiveCwd, sessionProjectTrust(input.ctx)),
 		worktreeBaseDir: input.deps.config.worktreeBaseDir,
 		baseRef: input.params.baseRef ?? recoveryDescriptor?.baseRef,
 		worktreeProvider: input.deps.config.worktreeProvider,
@@ -3940,7 +3942,7 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 			thinkingCeiling: a.maxThinking,
 			maxSubagentDepth,
 			...(params.worktree === true ? { worktree: true } : {}),
-			...worktreeSetupForLaunch(deps, data.requestedCwd ?? effectiveCwd, sessionProjectTrust(ctx)),
+			...worktreeSetupForLaunch(deps, effectiveCwd, sessionProjectTrust(ctx)),
 			worktreeBaseDir: deps.config.worktreeBaseDir,
 			baseRef: params.baseRef,
 			worktreeProvider: deps.config.worktreeProvider,

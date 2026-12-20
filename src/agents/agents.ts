@@ -1422,6 +1422,11 @@ export interface SubagentWorktreeSetupSettings {
 	worktreeSetupHookTimeoutMs?: number;
 }
 
+function isMalformedSettingsFileError(error: unknown): boolean {
+	if (!(error instanceof Error)) return false;
+	return error.message.startsWith("Failed to parse settings file ") || /^Settings file '.*' must contain a JSON object\.$/u.test(error.message);
+}
+
 // Reads only the worktree keys, so a malformed unrelated setting in the same file
 // cannot break a launch that never asked for a worktree hook.
 function readWorktreeSetupSettingsFile(filePath: string | null): SubagentWorktreeSetupSettings {
@@ -1429,8 +1434,9 @@ function readWorktreeSetupSettingsFile(filePath: string | null): SubagentWorktre
 	let settings: Record<string, unknown>;
 	try {
 		settings = readSettingsFileStrict(filePath);
-	} catch {
-		return {};
+	} catch (error) {
+		if (isMalformedSettingsFileError(error)) return {};
+		throw error;
 	}
 	const subagents = settings.subagents;
 	if (!subagents || typeof subagents !== "object" || Array.isArray(subagents)) return {};
@@ -1469,7 +1475,8 @@ export function resolveSubagentWorktreeSetupSettings(cwd: string, projectTrusted
 	if (projectTrusted !== false) {
 		try {
 			projectSettingsPath = getProjectAgentSettingsPath(path.resolve(cwd));
-		} catch {
+		} catch (error) {
+			if (!isMalformedSettingsFileError(error)) throw error;
 			projectSettingsPath = null;
 		}
 	}

@@ -95,6 +95,11 @@ describe("subagents.worktreeSetupHook settings", () => {
 		assert.deepEqual(resolveSubagentWorktreeSetupSettings(tempProject, true), {});
 	});
 
+	it("reports an unreadable settings file instead of ignoring it", () => {
+		fs.mkdirSync(path.join(tempProject, ".pi", "settings.json"), { recursive: true });
+		assert.throws(() => resolveSubagentWorktreeSetupSettings(tempProject, true), /Failed to read settings file/);
+	});
+
 	it("rejects invalid values in settings", () => {
 		writeUserSettings({ subagents: { worktreeSetupHook: "  " } });
 		assert.throws(() => resolveSubagentWorktreeSetupSettings(tempProject, true), /invalid 'worktreeSetupHook'; expected a non-empty string/);
