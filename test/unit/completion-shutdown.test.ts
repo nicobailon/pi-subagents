@@ -18,12 +18,13 @@ function session() {
 	return { entries, abandoned, manager: () => ({ getSessionId: () => id, getEntries: () => [...entries, ...abandoned], getBranch: () => entries }) };
 }
 
-// A reload keeps Pi's session manager object; a new process creates a new one.
-function processOn(file: ReturnType<typeof session>, appended = false, manager = file.manager()) {
+// A reload keeps Pi's session manager object; a new process creates a new one. "throws" is a Pi that refuses the send.
+function processOn(file: ReturnType<typeof session>, appended: boolean | "throws" = false, manager = file.manager()) {
 	const sent: Array<{ message: any; options: any }> = [];
 	const notifier = registerNotify({
 		events: { on: () => () => {} }, isHeld: () => false, on: () => () => {},
 		sendMessage(message: any, options: any) {
+			if (appended === "throws") throw new Error("extension context is stale");
 			sent.push({ message, options });
 			if (appended) file.entries.push({ type: "custom_message", id: randomUUID(), customType: message.customType, content: message.content });
 			return appended;
@@ -163,6 +164,26 @@ it("lets only one of two windows opening the session together resend a saved not
 		} finally {
 			for (const window of windows) window.quit();
 		}
+	}
+});
+
+it("leaves a saved notice for the next window when a window's resend fails", async () => {
+	const file = session();
+	const first = processOn(file);
+	first.bind();
+	await first.deliver();
+	first.quit();
+	const failing = processOn(file, "throws");
+	failing.bind();
+	await tick();
+	const next = processOn(file, true);
+	next.bind();
+	await tick();
+	try {
+		assert.deepEqual(next.sent.map(({ message }) => message.content), [first.sent[0]!.message.content], "the failing window, still open, does not keep the notice");
+	} finally {
+		failing.quit();
+		next.quit();
 	}
 });
 

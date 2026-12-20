@@ -692,10 +692,10 @@ export function unreplayedPendingNotices(session: NotifySession): UnreplayedNoti
 const PENDING_NOTICE_CLAIMS_DIR = join(TEMP_ROOT_DIR, "pending-notice-claims");
 
 /**
- * Claims the resend of one pending-notice entry across Pi processes and returns `done`, to call once Pi has the
- * notice. Another process takes the claim over only if its holder dies before that, so a failed resend needs no release.
+ * Claims the resend of one pending-notice entry across Pi processes. The holder calls `done` once Pi has the notice,
+ * or `release` when the send fails; another process takes over a claim whose holder died before either.
  */
-function claimPendingNotice(sessionId: string, entryId: string): (() => void) | undefined {
+function claimPendingNotice(sessionId: string, entryId: string): { done(): void; release(): void } | undefined {
 	const base = join(PENDING_NOTICE_CLAIMS_DIR, createHash("sha256").update(`${sessionId}\0${entryId}`).digest("hex"));
 	const donePath = `${base}.done`;
 	if (existsSync(donePath)) return undefined;
@@ -707,12 +707,15 @@ function claimPendingNotice(sessionId: string, entryId: string): (() => void) | 
 		release();
 		return undefined;
 	}
-	return () => {
-		try {
-			writeFileSync(donePath, "");
-		} catch (error) {
-			console.error("Failed to mark a resent subagent completion notice as resent; a Pi window that opened the session with this one may resend it again once this one exits:", error);
-		}
+	return {
+		done() {
+			try {
+				writeFileSync(donePath, "");
+			} catch (error) {
+				console.error("Failed to mark a resent subagent completion notice as resent; a Pi window that opened the session with this one may resend it again once this one exits:", error);
+			}
+		},
+		release,
 	};
 }
 
@@ -1072,14 +1075,14 @@ export default function registerSubagentNotify(
 		for (const { entryId, message } of notices) {
 			if (unstartedWakes.includes(message.content)) continue;
 			// Another Pi window that opened the session may have read the same entry; only the claim holder resends it.
-			let resent: ReturnType<typeof claimPendingNotice>;
+			let claim: ReturnType<typeof claimPendingNotice>;
 			try {
-				resent = claimPendingNotice(sessionId, entryId);
+				claim = claimPendingNotice(sessionId, entryId);
 			} catch (error) {
 				console.error("Failed to claim an undelivered subagent completion notice recorded in the session; the next start retries it:", error);
 				continue;
 			}
-			if (!resent) continue;
+			if (!claim) continue;
 			const tracked = !pi.isHeld();
 			if (tracked) {
 				unstartedWakes.push(message.content);
@@ -1096,13 +1099,18 @@ export default function registerSubagentNotify(
 				if (pi.sendMessage(message, { triggerTurn: true }) && tracked) release();
 				// Recorded again under this process, so another process opening the session leaves this wake to it.
 				else if (tracked && unstartedWakes.includes(message.content)) recordQueuedNotice(message);
-				resent();
+				claim.done();
 			} catch (error) {
-				console.error("Failed to resend an undelivered subagent completion notice recorded in the session; the next start retries it:", error);
 				if (tracked) {
 					release();
 					unansweredCompletions.delete(message.content);
 					updateSettleSubscription();
+				}
+				try {
+					claim.release();
+					console.error("Failed to resend an undelivered subagent completion notice recorded in the session; the next start retries it:", error);
+				} catch (releaseError) {
+					console.error("Failed to resend an undelivered subagent completion notice recorded in the session; the next start after this Pi exits retries it:", error, releaseError);
 				}
 			}
 		}
