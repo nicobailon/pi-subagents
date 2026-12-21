@@ -205,7 +205,7 @@ function stripChildBoundaryInstructions(prompt: string): string {
 type InheritedPromptOptions = { inheritProjectContext: boolean; inheritGlobalContext: boolean; inheritSkills: boolean };
 type ChildBoundaryOptions = { fanoutChild?: boolean; structuredOutput?: boolean };
 
-function stripInheritedPromptText(prompt: string, options: InheritedPromptOptions): string {
+export function stripInheritedPromptText(prompt: string, options: InheritedPromptOptions): string {
 	let rewritten = prompt;
 	if (!options.inheritProjectContext) {
 		rewritten = stripProjectContext(rewritten);
@@ -219,7 +219,7 @@ function stripInheritedPromptText(prompt: string, options: InheritedPromptOption
 	return stripChildBoundaryInstructions(rewritten);
 }
 
-function childBoundary(options: ChildBoundaryOptions): string {
+export function childBoundary(options: ChildBoundaryOptions): string {
 	const boundary = options.fanoutChild ? CHILD_FANOUT_BOUNDARY_INSTRUCTIONS : CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS;
 	return options.structuredOutput ? `${boundary}\n\n${STRUCTURED_OUTPUT_INSTRUCTIONS}` : boundary;
 }
@@ -720,6 +720,49 @@ function registerStructuredOutputTool(pi: ExtensionAPI, structured: NonNullable<
 	});
 }
 
+export function registerChildRequestContext(pi: ExtensionAPI, config: Pick<ChildRuntimeConfig, "forkCacheKey" | "parentSessionId">, boundary: string | undefined): void {
+	const onRuntimeEvent = pi.on as (event: string, handler: (event: unknown, ctx?: ExtensionContext) => unknown) => void;
+	onRuntimeEvent("before_provider_request", (event: unknown, ctx?: ExtensionContext) => rewriteForkCacheProviderRequest(event as BeforeProviderRequestEvent, ctx, config.forkCacheKey));
+
+	// A fork launch sets forkCacheKey. Pi writes the fork's session header when it copies the
+	// parent's branch, so every inherited message is older and every message this child writes,
+	// also after a resume, is not.
+	// The inherited system messages and model are read from the session once: a request may hold
+	// only Pi's collapsed leading message, and what came before the fork never changes.
+	let inherited: { session: string; forkedAt: number; system: Array<{ role: string }>; model?: InheritedModel } | undefined;
+	const readInherited = (ctx: ExtensionContext | undefined) => {
+		const header = ctx?.sessionManager?.getHeader();
+		if (!header) return undefined;
+		if (inherited?.session !== header.id) {
+			const forkedAt = Date.parse(header.timestamp);
+			const { messages, entries } = Number.isFinite(forkedAt) ? ctx!.sessionManager.buildSessionProjection() : { messages: [], entries: [] };
+			inherited = { session: header.id, forkedAt, system: systemMessagesBefore(messages, forkedAt), model: modelBefore(entries, forkedAt) };
+		}
+		return Number.isFinite(inherited.forkedAt) ? inherited : undefined;
+	};
+	if (config.forkCacheKey) onRuntimeEvent("before_provider_headers", (event: unknown, ctx?: ExtensionContext) => {
+		applyForkSessionAffinity((event as { headers?: Record<string, string | null | undefined> } | undefined)?.headers, ctx?.model, config.parentSessionId, readInherited(ctx)?.model);
+	});
+	// The strip runs on context_with_system, not context: Pi treats any change a context handler
+	// makes to the message list as a rewritten conversation and folds every mid-conversation system
+	// message into the leading one, so every later request would miss the prompt cache. The strip
+	// passes system messages through unchanged.
+	onRuntimeEvent("context_with_system", (event: unknown, ctx?: ExtensionContext) => {
+		if (!event || typeof event !== "object" || !("messages" in event) || !Array.isArray(event.messages)) return undefined;
+		const fork = config.forkCacheKey ? readInherited(ctx) : undefined;
+		const sessionStart = Date.parse(ctx?.sessionManager?.getHeader()?.timestamp ?? "") || 0;
+		const stripped = stripParentOnlySubagentMessages(event.messages, {
+			sanitizeToolIds: !COMPOSITE_TOOL_ID_APIS.has(ctx?.model?.api ?? ""),
+			// Providers that reuse the Codex Responses wire under their own api id (e.g. cliproxyapi-codex-responses) split call_id|item_id the same way.
+			preserveBoundedCompositeToolIds: ctx?.model?.api?.endsWith("-codex-responses") === true,
+			ownSubagentHistorySince: sessionStart,
+			...(fork ? { inheritedBefore: fork.forkedAt } : {}),
+		});
+		const messages = fork ? projectForkRequest(stripped as Array<{ role: string }>, fork.system, fork.forkedAt, { boundary }) : stripped;
+		return messages === event.messages ? undefined : { messages };
+	});
+}
+
 export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?: ChildRuntimeConfig, drainObservation?: import("./readonly-drain-observation.ts").ReadonlyDrainObservation): void {
 	// A path-based load has no ChildRuntimeConfig. This can happen if an
 	// ambient-extension discovery path finds the runtime module in addition to
@@ -797,46 +840,7 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 	});
 	if (config.structuredOutput) registerStructuredOutputTool(pi, config.structuredOutput);
 
-	onRuntimeEvent("before_provider_request", (event: unknown, ctx?: ExtensionContext) => rewriteForkCacheProviderRequest(event as BeforeProviderRequestEvent, ctx, config.forkCacheKey));
-
-	// A fork launch sets forkCacheKey. Pi writes the fork's session header when it copies the
-	// parent's branch, so every inherited message is older and every message this child writes,
-	// also after a resume, is not.
-	// The inherited system messages and model are read from the session once: a request may hold
-	// only Pi's collapsed leading message, and what came before the fork never changes.
-	let inherited: { session: string; forkedAt: number; system: Array<{ role: string }>; model?: InheritedModel } | undefined;
-	const readInherited = (ctx: ExtensionContext | undefined) => {
-		const header = ctx?.sessionManager?.getHeader();
-		if (!header) return undefined;
-		if (inherited?.session !== header.id) {
-			const forkedAt = Date.parse(header.timestamp);
-			const { messages, entries } = Number.isFinite(forkedAt) ? ctx!.sessionManager.buildSessionProjection() : { messages: [], entries: [] };
-			inherited = { session: header.id, forkedAt, system: systemMessagesBefore(messages, forkedAt), model: modelBefore(entries, forkedAt) };
-		}
-		return Number.isFinite(inherited.forkedAt) ? inherited : undefined;
-	};
-	const boundary = rewritesChildPrompt(config) ? childBoundary({ fanoutChild: config.fanoutChild, structuredOutput: Boolean(config.structuredOutput) }) : undefined;
-	if (config.forkCacheKey) onRuntimeEvent("before_provider_headers", (event: unknown, ctx?: ExtensionContext) => {
-		applyForkSessionAffinity((event as { headers?: Record<string, string | null | undefined> } | undefined)?.headers, ctx?.model, config.parentSessionId, readInherited(ctx)?.model);
-	});
-	// The strip runs on context_with_system, not context: Pi treats any change a context handler
-	// makes to the message list as a rewritten conversation and folds every mid-conversation system
-	// message into the leading one, so every later request would miss the prompt cache. The strip
-	// passes system messages through unchanged.
-	onRuntimeEvent("context_with_system", (event: unknown, ctx?: ExtensionContext) => {
-		if (!event || typeof event !== "object" || !("messages" in event) || !Array.isArray(event.messages)) return undefined;
-		const fork = config.forkCacheKey ? readInherited(ctx) : undefined;
-		const sessionStart = Date.parse(ctx?.sessionManager?.getHeader()?.timestamp ?? "") || 0;
-		const stripped = stripParentOnlySubagentMessages(event.messages, {
-			sanitizeToolIds: !COMPOSITE_TOOL_ID_APIS.has(ctx?.model?.api ?? ""),
-			// Providers that reuse the Codex Responses wire under their own api id (e.g. cliproxyapi-codex-responses) split call_id|item_id the same way.
-			preserveBoundedCompositeToolIds: ctx?.model?.api?.endsWith("-codex-responses") === true,
-			ownSubagentHistorySince: sessionStart,
-			...(fork ? { inheritedBefore: fork.forkedAt } : {}),
-		});
-		const messages = fork ? projectForkRequest(stripped as Array<{ role: string }>, fork.system, fork.forkedAt, { boundary }) : stripped;
-		return messages === event.messages ? undefined : { messages };
-	});
+	registerChildRequestContext(pi, config, rewritesChildPrompt(config) ? childBoundary({ fanoutChild: config.fanoutChild, structuredOutput: Boolean(config.structuredOutput) }) : undefined);
 
 	// pi-intercom asks at session start for this session's intercom ID. Claiming
 	// the route there frees the session name for the readable label. An older

@@ -8,12 +8,12 @@ import type { HerdrRemoteGitStatus, PlacementMachineReference } from "../../shar
 import type { ChildSession, ChildSessionEvent, ChildSessionFactory, ChildSessionLaunch } from "./child-session.ts";
 import type { ChildRuntimeConfig } from "./child-runtime-config.ts";
 import { herdrPaneHost, HerdrPlacedRunOwner } from "./herdr-pane-host.ts";
-import { encodeHerdrPiFrame, HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES, HERDR_PI_MODE_ENV, HERDR_PI_PROTOCOL, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV, HerdrPiFrameDecoder, validateHerdrPiRunId, type HerdrPiFrame } from "./herdr-pi-protocol.ts";
+import { encodeHerdrPiFrame, HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES, HERDR_PI_MODE_ENV, HERDR_PI_PROTOCOL, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV, REX_FORK_PARENT_ENV, HerdrPiFrameDecoder, validateHerdrPiRunId, type HerdrPiFrame } from "./herdr-pi-protocol.ts";
 import { discoverPlacedBridgeManifest, type PlacedBridgeManifest, type PlacedRunOwner } from "./placed-run-owner.ts";
 import type { PlacementBridgeIdentity, PlacementPaneHost, PlacementReconnectCheck, PlacementRunState, PlacementSockets } from "./placement-host.ts";
-import { RexPlacedRunOwner } from "./rex-pane-host.ts";
+import { retainCompletedRexPane, RexPlacedRunOwner } from "./rex-pane-host.ts";
 import { ensureSupervisorChannelDir } from "../../intercom/native-supervisor-channel.ts";
-import { editsLocalDisk } from "./rex-machine.ts";
+import { editsLocalDisk, isRexLocalMachine, readRexForkHeader } from "./rex-machine.ts";
 import { PLACED_FORK_UNSUPPORTED, PLACED_RESTORE_UNSUPPORTED } from "./herdr-machine.ts";
 import { assertPlacedChildThinkingApplied } from "../../shared/child-strict-thinking.ts";
 
@@ -45,14 +45,31 @@ function excludedToolMatcher(entries: readonly string[]): (name: string) => bool
 	return (name) => names.has(name) || patterns.some((pattern) => pattern.test(name));
 }
 
-export function serializeHerdrPiLaunch(launch: ChildSessionLaunch): { args: string[]; resources: NonNullable<ChildSessionLaunch["remoteResources"]>; sessionFile?: string } {
-	// Every child is handed a local session file path. A pane on this machine saves its transcript
-	// there (`pi --session <file>`), so a resume or revival restores it in a new pane. A file that already
-	// exists is reopened only when it is the child's own saved session (restoresOwnSession); otherwise it
-	// is a fork's branched transcript, which a placed child does not support. A pane on another machine
-	// cannot reach the file, so restoring there is refused.
+function verifiedForkId(launch: ChildSessionLaunch, file: string): string {
+	const inherited = launch.inheritedFork;
+	const parent = inherited?.parentFile ?? launch.parentSessionFile;
+	// Revival leases the original branch file under a new run ID. Only first launches create a new run directory.
+	if (!parent || !launch.parentSessionFile || !launch.runtime.runId || (!launch.restoresOwnSession && (inherited || path.basename(path.dirname(file)) !== launch.runtime.runId)) ||
+		launch.forkParentId !== (inherited?.parentId ?? launch.runtime.parentSessionId) || !launch.runtime.forkCacheKey) throw new Error("Invalid Rex fork source.");
+	try {
+		const header = readRexForkHeader(file);
+		if (header.id === launch.forkParentId || !header.timestamp || !Number.isFinite(Date.parse(header.timestamp)) ||
+			header.parentSession !== parent || fs.realpathSync(parent) === fs.realpathSync(file)) throw new Error("Invalid branch header.");
+		if (inherited && (header.id !== inherited.childId || readRexForkHeader(parent).id !== inherited.parentId ||
+			header.id === launch.runtime.parentSessionId || fs.realpathSync(file) === fs.realpathSync(launch.parentSessionFile))) throw new Error("Inherited branch identity changed.");
+		return header.id;
+	} catch (cause) { throw new Error("Cannot verify the Rex fork transcript.", { cause }); }
+}
+
+export function serializeHerdrPiLaunch(launch: ChildSessionLaunch): { args: string[]; resources: NonNullable<ChildSessionLaunch["remoteResources"]>; sessionFile?: string; forkId?: string } {
 	const sessionFile = launch.storage.kind === "file" && editsLocalDisk(launch.machine) ? launch.storage.sessionFile : undefined;
-	if (launch.storage.kind === "file" && !(sessionFile && launch.restoresOwnSession) && fs.existsSync(launch.storage.sessionFile)) throw new Error(sessionFile ? PLACED_FORK_UNSUPPORTED : PLACED_RESTORE_UNSUPPORTED);
+	let forkId: string | undefined;
+	const floatingRex = isRexLocalMachine(launch.machine) && Boolean(launch.machine.parentWindowId);
+	if (launch.forkParentId && (!launch.restoresOwnSession || floatingRex)) {
+		if (!sessionFile) throw new Error(PLACED_RESTORE_UNSUPPORTED);
+		if (!floatingRex) throw new Error(PLACED_FORK_UNSUPPORTED);
+		forkId = verifiedForkId(launch, sessionFile);
+	} else if (launch.storage.kind === "file" && !(sessionFile && launch.restoresOwnSession) && fs.existsSync(launch.storage.sessionFile)) throw new Error(sessionFile ? PLACED_FORK_UNSUPPORTED : PLACED_RESTORE_UNSUPPORTED);
 	if (launch.extensionPaths.length || launch.requiredExtensions?.length) throw new Error("Pane-native remote Pi cannot transfer local extension paths; install/configure pi-subagents on the remote machine.");
 	if (launch.processEnv && Object.values(launch.processEnv).some((value) => value !== undefined && value !== "__none__")) throw new Error("Pane-native remote Pi cannot transfer local bindings, MCP selections, or process environment.");
 	if (launch.runtime.fast) throw new Error("Pane-native remote Pi cannot forward fast mode; remove machine placement or set fast: false.");
@@ -69,7 +86,7 @@ export function serializeHerdrPiLaunch(launch: ChildSessionLaunch): { args: stri
 	if (launch.model) args.push("--model", launch.model);
 	if (launch.excludeTools?.length) args.push("--exclude-tools", launch.excludeTools.join(","));
 	if (sessionFile) args.push("--session", sessionFile);
-	return { ...(sessionFile ? { sessionFile } : {}), args, resources: { agent: resources.agent, ...(resources.skills ? { skills: [...resources.skills] } : {}), ...(resources.toolCeiling ? { toolCeiling: [...resources.toolCeiling] } : {}), ...(resources.reads !== undefined ? { reads: resources.reads === false ? false : [...resources.reads] } : {}), ...(resources.acceptancePrompt ? { acceptancePrompt: resources.acceptancePrompt } : {}) } };
+	return { ...(forkId ? { forkId } : {}), ...(sessionFile ? { sessionFile } : {}), args, resources: { agent: resources.agent, ...(resources.skills ? { skills: [...resources.skills] } : {}), ...(resources.toolCeiling ? { toolCeiling: [...resources.toolCeiling] } : {}), ...(resources.reads !== undefined ? { reads: resources.reads === false ? false : [...resources.reads] } : {}), ...(resources.acceptancePrompt ? { acceptancePrompt: resources.acceptancePrompt } : {}) } };
 }
 
 export class BridgeChannel {
@@ -123,8 +140,31 @@ export class HerdrPiSession<C extends PlacementSockets = PlacementSockets> imple
 		try { fs.writeFileSync(file, JSON.stringify(request), { mode: 0o600, flag: "wx" }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; const existing = JSON.parse(fs.readFileSync(file, "utf8")) as { id?: unknown; reason?: unknown }; if (existing.id !== frame.requestId || existing.reason !== reason) throw new Error("Supervisor relay identity changed during replay."); } if (reason === "progress_update") this.bridge.supervisorDelivered(frame.requestId); }
 	async #operation(operation: string, text?: string, supervisorId?: string, supervisorError?: string): Promise<void> { const requestId = `${++this.#sequence}_${randomBytes(5).toString("hex")}`; let completion: Promise<void> = Promise.resolve(); if (operation === "prompt") completion = new Promise<void>((resolve, reject) => this.#operations.set(requestId, { resolve, reject, accepted: false, settled: false })); try { await Promise.race([this.bridge.prepare(requestId, operation, text, supervisorId, supervisorError), this.bridge.failure]); await this.host.prompt(this.connection, this.identity, `/pi-subagents-bridge ${requestId}`, operation === "abort" ? {} : { stopped: () => this.#aborted || this.#disposed }); await completion; } catch (error) { if (operation === "prompt" && this.bridge.failed) { await this.reconnect(); await completion; return; } const pending = this.#operations.get(requestId); if (pending) pending.settled = true; throw error; } finally { if (operation === "prompt") this.#operations.delete(requestId); } }
 	subscribe(listener: (event: ChildSessionEvent) => void) { this.#listeners.add(listener); return () => this.#listeners.delete(listener); }
-	prompt(text: string) { return this.#operation("prompt", text); } steer(text: string) { return this.#operation("steer", text); } followUp(text: string) { return this.#operation("follow-up", text); } async abort() { this.#aborted = true; await this.#operation("abort"); }
-	async dispose() { if (this.#disposed) return; this.#disposed = true; if (this.#replyTimer) clearInterval(this.#replyTimer); this.bridge.close(); await this.bridgeForward.close(); await this.owner.cleanup(this.#aborted); }
+	#completedAt?: number;
+	async prompt(text: string) {
+		this.#completedAt = undefined;
+		await this.#operation("prompt", text);
+		this.#completedAt = Date.now();
+	}
+	steer(text: string) { return this.#operation("steer", text); } followUp(text: string) { return this.#operation("follow-up", text); } async abort() { this.#aborted = true; await this.#operation("abort"); }
+	async dispose() {
+		if (this.#disposed) return;
+		this.#disposed = true;
+		if (this.#replyTimer) clearInterval(this.#replyTimer);
+		this.bridge.close();
+		await this.bridgeForward.close();
+		const owner = this.owner;
+		try {
+			if (!this.#aborted && this.#completedAt !== undefined && owner instanceof RexPlacedRunOwner && owner.owned && this.runtime.parentSessionId) {
+				const machine = owner.machine;
+				if ("parentWindowId" in machine && machine.parentWindowId && machine.retainCompleted !== undefined) {
+					await retainCompletedRexPane(owner.connection, owner.owned, this.runtime.parentSessionId, machine.retainCompleted, owner.runId, this.#completedAt);
+				}
+			}
+		} catch (error) {
+			console.warn("Failed to prune completed Rex panes:", error);
+		} finally { await owner.cleanup(this.#aborted); }
+	}
 	/** The transcript a pane on this machine saves (see serializeHerdrPiLaunch); undefined for a pane elsewhere. */
 	localSessionFile: string | undefined;
 	get messages() { return this.#messages; } get sessionFile() { return this.localSessionFile; } get sessionId() { return this.identity.nativeSessionId; } get modelId() { return this.model; }
@@ -170,11 +210,12 @@ async function startPlacedPiSession<C extends PlacementSockets>(launch: ChildSes
 	const machine = owner.machine, runId = owner.runId, runtimeDir = owner.runtimeDir, connection = owner.connection;
 	try {
 		let reconnectSession: { reconnect(): Promise<void> } | undefined; const agentName = `pi-${runId.slice(-20)}`;
-		const { owned, terminalId } = await owner.launch({ kind: "pi", name: agentName, ...(launch.tabTitle ? { title: launch.tabTitle } : {}), args: policy.args, environment: { [HERDR_PI_MODE_ENV]: "1", [HERDR_PI_RUN_ENV]: runId, [HERDR_PI_RUNTIME_DIR_ENV]: runtimeDir } }, () => owner.subscribe(() => {}, () => void reconnectSession?.reconnect()));
+		const { owned, terminalId } = await owner.launch({ kind: "pi", name: agentName, ...(launch.tabTitle ? { title: launch.tabTitle } : {}), args: policy.args, environment: { [HERDR_PI_MODE_ENV]: "1", [HERDR_PI_RUN_ENV]: runId, [HERDR_PI_RUNTIME_DIR_ENV]: runtimeDir, ...(policy.forkId && launch.forkParentId ? { [REX_FORK_PARENT_ENV]: launch.forkParentId } : {}) } }, () => owner.subscribe(() => {}, () => void reconnectSession?.reconnect()));
 		const manifest = await discoverPlacedBridgeManifest(owner.access, runId, runtimeDir, "The placed Pi did not start the pi-subagents bridge, so its pane was closed. Start pi in a new pane on that machine to see why: it may wait on a prompt (such as a macOS folder-access prompt for the terminal app), exit at startup, or not load the same pi-subagents version as an extension."); if (manifest.protocol !== HERDR_PI_PROTOCOL || manifest.packageVersion !== packageJson.version) throw new Error(`Remote pi-subagents bridge version mismatch (remote ${manifest.packageVersion}, local ${packageJson.version}).`);
 		const bridgeForward = await connection.forwardRemoteSocket(manifest.socketPath, "bridge"); const bridge = new BridgeChannel(bridgeForward.socketPath, runId);
 		const ready = await waitForReadyBridgeFrame(bridge, 15_000, "Remote Pi bridge handshake timed out.");
 		if (ready.packageVersion !== packageJson.version || ready.nativeSessionId !== manifest.nativeSessionId || ready.cwd !== machine.cwd) throw new Error("Remote Pi bridge handshake identity mismatch.");
+		if (policy.forkId && (ready.nativeSessionId !== policy.forkId || ready.sessionFile !== policy.sessionFile || ready.forkParentId !== launch.forkParentId)) throw new Error("Rex fork session identity mismatch.");
 		const configured = await Promise.race([bridge.configure(policy.resources), bridge.failure]);
 		if (configured.nativeSessionId !== manifest.nativeSessionId || configured.agent !== policy.resources.agent) throw new Error("Remote Pi resource resolution identity mismatch.");
 		if (!Array.isArray(configured.tools) || (policy.resources.toolCeiling && configured.tools.some((tool) => !policy.resources.toolCeiling!.includes(String(tool))))) throw new Error("Remote Pi active-tool ceiling acknowledgement mismatch.");

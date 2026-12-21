@@ -72,6 +72,7 @@ export interface BuildInProcessChildLaunchInput {
 	/** The launching session's file; a new child session records it as its parent. */
 	parentSessionFile?: string;
 	forkCacheKey?: string;
+	inheritedFork?: import("./rex-machine.ts").InheritedRexFork;
 	sessionEnabled: boolean;
 	sessionDir?: string;
 	sessionFile?: string;
@@ -339,6 +340,8 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		...(input.machine ? { remoteResources: { agent: input.childAgentName, ...(input.remoteSkillNames ? { skills: input.remoteSkillNames } : {}), ...(input.remoteReads !== undefined ? { reads: input.remoteReads } : {}), ...(toolPlan.explicitToolAllowlist ? { toolCeiling: [...toolPlan.effectiveToolAllowlist] } : toolPlan.capabilityCeiling?.allowedTools ? { toolCeiling: [...toolPlan.capabilityCeiling.allowedTools] } : {}), ...(input.acceptancePrompt ? { acceptancePrompt: input.acceptancePrompt } : {}) } } : {}),
 		storage: childStorage(input),
 		...(input.restoresOwnSession ? { restoresOwnSession: true } : {}),
+		...(config.forkCacheKey && input.parentSessionId ? { forkParentId: input.inheritedFork?.parentId ?? input.parentSessionId } : {}),
+		...(input.inheritedFork ? { inheritedFork: input.inheritedFork } : {}),
 		...(input.parentSessionFile ? { parentSessionFile: input.parentSessionFile } : {}),
 		...(input.model ? { model: input.model } : {}),
 		...(toolPlan.explicitToolAllowlist ? { tools: toolPlan.effectiveToolAllowlist } : {}),

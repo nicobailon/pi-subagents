@@ -81,9 +81,13 @@ export interface ChildSessionLaunch {
 	storage: ChildSessionStorage;
 	/**
 	 * A file `storage` is this child's own saved session, restored by a resume or an abort-recovery retry.
-	 * Only then may a placed pane reopen an existing file; a fork's branched file is refused (serializeHerdrPiLaunch).
+	 * A new fork is not a restore: its branch must be verified separately.
 	 */
 	restoresOwnSession?: boolean;
+	/** Source session of a fork prepared by the parent, not a request to open an arbitrary transcript. */
+	forkParentId?: string;
+	/** Original branch identity when the supervising session has changed. */
+	inheritedFork?: import("./rex-machine.ts").InheritedRexFork;
 	/** The launching session's file, recorded as the new child session's `parentSession` header like Pi's forks. */
 	parentSessionFile?: string;
 	/** Model reference as the agent config names it (`provider/id`, optionally `:thinking`). */

@@ -10,6 +10,9 @@ import { closePlacedRunPanes, openPlacedRunPanes, paneConfirmedGone, type Placed
 import { revivedChildLabel } from "../../src/runs/foreground/subagent-executor.ts";
 import type { PlacementPaneHost, PlacementSockets } from "../../src/runs/shared/placement-host.ts";
 import { localMachineAccess } from "../../src/runs/shared/local-machine-access.ts";
+import { recordSessionReplacement, recordSessionStart } from "../../src/shared/session-succession.ts";
+import { inheritedRexFork } from "../../src/runs/shared/rex-machine.ts";
+import { deriveForkPromptCacheKey } from "../../src/runs/shared/child-tool-plan.ts";
 
 const runtime = { runId: "run", agent: "worker", childIndex: 0, fanoutChild: false, depth: 1, maxDepth: 1, inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false, fast: false };
 const rexLocal = { provider: "rex" as const, id: "local" as const, session: "session:s1", cwd: "/repo" };
@@ -22,6 +25,62 @@ function placed(machine: ChildSessionLaunch["machine"], sessionFile: string, res
 function tempDir(): string { return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "placed-resume-"))); }
 
 describe("pane-placed children save and restore their own transcript", () => {
+	it("keeps the original fork identity separate from the session taking over the child", () => {
+		const dir = tempDir(), original = path.join(dir, "a.jsonl"), supervisor = path.join(dir, "b.jsonl"), file = path.join(dir, "branch.jsonl");
+		try {
+			const save = (file: string, id: string, parentSession?: string) => fs.writeFileSync(file, JSON.stringify({ type: "session", id, parentSession, timestamp: new Date().toISOString() }) + "\n");
+			save(original, "A"); save(supervisor, "B"); save(file, "child", original);
+			assert.equal(inheritedRexFork(supervisor, file), undefined);
+			recordSessionReplacement(supervisor, original);
+			const inheritedFork = inheritedRexFork(supervisor, file);
+			assert.deepEqual(inheritedFork, { parentFile: original, parentId: "A", childId: "child" });
+			const launch = buildRunnerChildLaunch({ agent: "worker", task: "continue", machine: { ...rexLocal, parentWindowId: "window:parent" }, context: "fork", restoresOwnSession: true, inheritedFork, parentSessionFile: supervisor, parentSessionId: "B", sessionFile: file, tools: ["read"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false }, { cwd: "/repo", id: "new-run", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {} }).session;
+			assert.equal(launch.runtime.parentSessionId, "B");
+			assert.equal(launch.parentSessionFile, supervisor);
+			assert.equal(launch.forkParentId, "A");
+			assert.equal(launch.runtime.forkCacheKey, deriveForkPromptCacheKey("A"));
+			assert.equal(serializeHerdrPiLaunch(launch).forkId, "child");
+			save(file, "other", original);
+			assert.throws(() => serializeHerdrPiLaunch(launch), /fork/u);
+			save(file, "child", supervisor);
+			assert.throws(() => serializeHerdrPiLaunch(launch), /fork/u);
+			save(file, "child", original); save(original, "replaced");
+			assert.throws(() => serializeHerdrPiLaunch(launch), /fork/u);
+			recordSessionStart(original, true);
+			assert.equal(inheritedRexFork(supervisor, file), undefined);
+		} finally { recordSessionStart(supervisor, true); fs.rmSync(dir, { recursive: true, force: true }); }
+	});
+
+	it("admits only the current run's fork in a local Rex floating layer", () => {
+		const dir = tempDir();
+		try {
+			const parentSessionFile = path.join(dir, "parent.jsonl"), sessionFile = path.join(dir, "run-own", "child.jsonl");
+			fs.mkdirSync(path.dirname(sessionFile));
+			fs.writeFileSync(parentSessionFile, '{"type":"session","id":"parent"}\n');
+			const header = { type: "session", id: "child", parentSession: parentSessionFile, timestamp: new Date().toISOString(), cwd: rexLocal.cwd };
+			fs.writeFileSync(sessionFile, JSON.stringify(header) + "\n");
+			const launch = buildRunnerChildLaunch({ agent: "worker", task: "inspect", machine: { ...rexLocal, parentWindowId: "window:parent" }, context: "fork", parentSessionFile, parentSessionId: "parent", sessionFile, tools: ["read"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false }, { cwd: "/repo", id: "run-own", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {} }).session;
+			assert.deepEqual(serializeHerdrPiLaunch(launch).args.slice(-2), ["--session", sessionFile]);
+			const resumed = { ...launch, restoresOwnSession: true, runtime: { ...launch.runtime, runId: "revival" } };
+			assert.equal(serializeHerdrPiLaunch(resumed).forkId, header.id);
+			assert.equal(serializeHerdrPiLaunch({ ...resumed, machine: rexLocal }).forkId, undefined);
+			assert.throws(() => serializeHerdrPiLaunch({ ...resumed, machine: rexSsh }), /restore|resume/u);
+			for (const machine of [rexLocal, rexSsh]) assert.throws(() => serializeHerdrPiLaunch({ ...launch, machine }), /fork/u);
+			assert.throws(() => serializeHerdrPiLaunch({ ...launch, storage: { kind: "file", sessionFile: parentSessionFile } }), /fork/u);
+			assert.throws(() => serializeHerdrPiLaunch({ ...launch, runtime: { ...launch.runtime, runId: "other" } }), /fork/u);
+			fs.writeFileSync(sessionFile, JSON.stringify({ ...header, parentSession: "other" }) + "\n");
+			assert.throws(() => serializeHerdrPiLaunch(resumed), /fork/u);
+			assert.throws(() => serializeHerdrPiLaunch(launch), /fork/u);
+			fs.unlinkSync(sessionFile);
+			assert.throws(() => serializeHerdrPiLaunch(launch), /fork/u);
+			if (process.platform !== "win32") {
+				fs.symlinkSync(parentSessionFile, sessionFile);
+				assert.throws(() => serializeHerdrPiLaunch(launch), /fork/u);
+			}
+			assert.equal(fs.readFileSync(parentSessionFile, "utf8"), '{"type":"session","id":"parent"}\n');
+		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+	});
+
 	it("hands a pane on this machine its session file, fresh or its own saved one", () => {
 		const dir = tempDir();
 		try {
