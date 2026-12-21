@@ -7,6 +7,14 @@ import { showUpgradeNotice } from "../../src/extension/upgrade-notice.ts";
 
 const CHANGELOG = "## [Unreleased]\n\n### Highlights\n\n- Unreleased.\n\n## [0.3.0]\n\n### Highlights\n\n- Newest [highlight](https://example.com).\n\n### Fixed\n\n- Not a highlight.\n\n## [0.2.0]\n\n### Highlights\n\n- Middle highlight.\n\n## [0.1.0]\n\n### Highlights\n\n- Already seen.\n";
 
+it("creates the shared state directory with the permissions required by placement locks", { skip: process.platform === "win32" }, async (t) => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-upgrade-notice-"));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const dir = path.join(root, "pi-subagents");
+	await showUpgradeNotice({ hasUI: true, ui: { notify() {} } }, dir);
+	assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+});
+
 it("announces each upgrade's highlights once, only in a UI session", async () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-upgrade-notice-"));
 	const changelog = path.join(dir, "CHANGELOG.md");

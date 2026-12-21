@@ -25,6 +25,8 @@ export async function showUpgradeNotice(
 		const current = versionNumber(version);
 		if (current === undefined || previous === current) return;
 		try {
+			// Placement locks require a private directory even when this notice creates it first.
+			await fs.promises.mkdir(stateDir, { recursive: true, mode: 0o700 });
 			writeAtomicJson(statePath, { version });
 		} catch {
 			// Read-only installs cannot record the seen version. Without it the notice would repeat on every start, so skip it.
