@@ -988,8 +988,8 @@ export function configuredPackageIdentities(cwd: string, projectTrusted: boolean
 		const entries = new Map<string, Entry>();
 		for (const entry of Array.isArray(packages) ? packages as unknown[] : []) {
 			const source = typeof entry === "string" ? entry : typeof entry === "object" && entry !== null && "source" in entry && typeof entry.source === "string" ? entry.source : undefined;
-			// Every npm or git source has a scheme, so a path with no colon, or one starting with ., / or ~, is never one of them.
-			if (source !== undefined && (!source.includes(":") || /^\s*[./~]/u.test(source))) continue;
+			// Every npm or git source has a scheme, so a path with no colon, one starting with ., / or ~, or a Windows drive path is never one of them.
+			if (source !== undefined && (!source.includes(":") || /^\s*[./~]/u.test(source) || /^\s*[A-Za-z]:[\\/]/u.test(source))) continue;
 			const identity = source === undefined ? undefined : plainPackageIdentity(source);
 			if (!identity) throw new Error(`The machine's ${file} lists the package ${JSON.stringify(source ?? entry)}, which this check cannot compare with certainty. Write it as npm:<name>[@<version>], git:<host>/<owner>/<repo>[@<ref>] or https://<host>/<owner>/<repo> there, or remove machine placement.`);
 			if (!(keep === "first" && entries.has(identity))) entries.set(identity, entry as Entry);

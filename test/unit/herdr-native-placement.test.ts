@@ -310,6 +310,8 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 			["git agent, user https string", undefined, ["https://github.com/a/b.git"], "admitted", { agent: "git-worker" }],
 			["git agent, project https extensions [] over a user git string", [{ source: "https://github.com/a/b", extensions: [] }], ["git:github.com/a/b"], "refused", { agent: "git-worker" }],
 			["local paths next to a user string", undefined, ["./local-ext", "~/other-ext", "/abs/ext", "npm:pi-lens"], "admitted"],
+			// A Windows absolute path carries a colon (the drive letter), so it must not be read as a scheme source.
+			["windows drive path next to a user string", undefined, ["F:/github/ext", "C:\\ext", "npm:pi-lens"], "admitted"],
 			["an unreadable source in an untrusted project", [" npm:pi-lens"], ["npm:pi-lens"], "admitted", { trusted: false }],
 			// Pi reads each of these sources as a different package than a plain reading would, or as the same package under another spelling.
 			["user ' npm:pi-lens' with a leading space", undefined, [" npm:pi-lens"], "unreadable"],
