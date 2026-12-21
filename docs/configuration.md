@@ -18,6 +18,22 @@ By default, `machine: "local"` opens each Rex child in a new background window (
 
 Each child opens in a separate floating layer in the window that holds the parent's `REX_BLOCK`. The layer opens without focus and is then minimized. Restore the layer in Rex to interact with the child. The parent can still supervise it while minimized. If Rex cannot identify the parent window or create and minimize the layer, the launch fails rather than opening a tab elsewhere. This setting does not affect SSH hosts or Herdr.
 
+### Retain completed floating panes
+
+Set `subagents.rex.retainCompleted` in the same user settings to limit how many completed floating children stay open. The default (`-1`) leaves them all open. Set `0` to close each completed child or a positive integer to keep that many, newest completion first.
+
+For example, to keep the last three:
+
+```json
+{
+  "subagents": {
+    "rex": { "placement": "floating", "retainCompleted": 3 }
+  }
+}
+```
+
+Each parent Pi session has its own limit in its Rex window. Only settled children count, including those that returned a model error. A focused child is spared until a later completion triggers cleanup. Moving a pane out of the parent's floating layers removes it from cleanup. Cleanup closes individual blocks, not their siblings, and does not delete transcripts or artifacts. It does not run retroactively on panes launched with retention disabled.
+
 ## Project root resolution (settings)
 
 By default, project settings resolve from the nearest parent directory that contains `.pi` or `.agents`, preserving existing nested-project behavior. Discovery stops at the user home directory, including when the home is reached through a filesystem alias such as a symlink or Windows junction, so home-level `.pi` and `.agents` remain user configuration rather than project configuration. In monorepos or git worktrees where an incidental nested `.pi` directory should not shadow the repository-level config, set this in the repository root `.pi/settings.json`:

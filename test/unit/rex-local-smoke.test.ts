@@ -111,6 +111,12 @@ describe("Rex local placement against a private Rex server and a real Pi", { ski
 			log(`finished child after dispose: block inspect exit ${keptInspect.status}; runtime dir exists ${fs.existsSync(kept.runtimeDir)}`);
 			assert.equal(keptInspect.status, 0);
 			assert.equal(fs.existsSync(kept.runtimeDir), false);
+			const transient = await factory.create({ ...launch, machine: { ...machine, parentWindowId, retainCompleted: 0 }, runtime: { ...launch.runtime, parentSessionId: "smoke-parent", runId: "rexsmoke3" } });
+			assert.ok(transient instanceof HerdrPiSession);
+			await transient.prompt("Reply with exactly the word rex-done and nothing else.");
+			await transient.dispose();
+			assert.equal(rex(["block", "inspect", "-s", session, transient.identity.paneId]).status, 3);
+			assert.equal(rex(["block", "inspect", "-s", session, kept.paneId]).status, 0);
 			const connection = await connectRex(machine, { bin: rexBin });
 			await closeOwnedRexPane(connection, { workspaceId: session, tabId: kept.tabId, paneId: kept.paneId });
 			assert.equal(rex(["block", "inspect", "-s", session, kept.paneId]).status, 3);

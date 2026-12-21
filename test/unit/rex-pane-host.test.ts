@@ -5,9 +5,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { localMachineAccess } from "../../src/runs/shared/local-machine-access.ts";
+import { placedRunJournalDir } from "../../src/runs/shared/placed-run-owner.ts";
 import { REX_BUNDLE_BIN } from "../../src/runs/shared/rex-machine.ts";
 import { formatHerdrMachineRunnerUnsupported, resolveMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
-import { closeOwnedRexPane, connectRex, rexPaneHost, RexPlacedRunOwner, rexTabTitle } from "../../src/runs/shared/rex-pane-host.ts";
+import { closeOwnedRexPane, connectRex, retainCompletedRexPane, rexPaneHost, RexPlacedRunOwner, rexTabTitle } from "../../src/runs/shared/rex-pane-host.ts";
 import type { RexMachineReference } from "../../src/shared/types.ts";
 
 // A fake `rex` on disk: it logs its argv, prints <kind>.out when present, and exits with the next scripted code for each command kind.
@@ -108,6 +109,32 @@ describe("Rex pane host exit codes and cleanup", { skip: process.platform === "w
 		} finally { restore(); }
 	});
 
+	it("retains the newest completed floats per parent, defers focus and ignores missing and running blocks", async () => {
+		const connection = await connect(), restore = withEnv({ PI_CODING_AGENT_DIR: dir });
+		const view = (focused: string, ids: string[]) => fs.writeFileSync(path.join(dir, "session.out"), JSON.stringify({ session_id: session, windows: [{ window_id: owned.tabId, focused_block_id: focused, layers: ids.map((block_id) => ({ kind: "floating", blocks: [{ block_id }] })) }] }));
+		const journal = (paneId: string) => path.join(placedRunJournalDir(), `${paneId}.json`);
+		const finish = (paneId: string, parent = "p", limit = 1) => {
+			fs.mkdirSync(placedRunJournalDir(), { recursive: true, mode: 0o700 });
+			fs.writeFileSync(journal(paneId), JSON.stringify({ state: "ready", identity: { ...owned, paneId, runId: paneId } }));
+			return retainCompletedRexPane(connection, { ...owned, paneId }, parent, limit, paneId);
+		};
+		const closed = () => calls().filter((call) => call.includes(" block close ")).map((call) => call.split(" ").at(-1));
+		try {
+			script("inspect", [0, 3, 0, 3, 0, 3]);
+			view("a", ["a", "b", "other", "running"]);
+			await finish("a"); await finish("other", "second"); await finish("b");
+			assert.deepEqual(closed(), []);
+			view("parent", ["a", "c", "other", "running"]); // b was closed manually
+			await finish("c");
+			assert.deepEqual(closed(), ["a"]);
+			view("parent", ["c", "d", "other", "running"]);
+			await finish("d", "p", 0);
+			assert.deepEqual(closed(), ["a", "c", "d"]);
+			assert.equal(JSON.parse(fs.readFileSync(journal("d"), "utf8")).state, "closed");
+			assert.equal(JSON.parse(fs.readFileSync(journal("other"), "utf8")).state, "ready");
+		} finally { restore(); }
+	});
+
 	it("closes the window a failed or unreadable window new may have opened, found by the run's tab label", async () => {
 		const connection = await connect(), restore = withEnv({ PI_SUBAGENT_PI_BINARY: "/bin/echo" }), label = "subagent-89abcdef";
 		const listing = (...windows: Array<{ id: string; label: string; block: string }>) => fs.writeFileSync(path.join(dir, "session.out"), JSON.stringify({ session_id: session, windows: windows.map((window) => ({ window_id: window.id, label: window.label, layers: [{ blocks: [{ block_id: window.block }] }] })) }));
@@ -187,6 +214,12 @@ describe("machine 'local' resolution", { skip: process.platform === "win32" }, (
 			configure("floating");
 			fs.writeFileSync(path.join(dir, "inspect.out"), JSON.stringify({ session_id: session, block: { window_id: "window:parent" } }));
 			assert.deepEqual(resolve(), { ...machine, cwd: dir, parentWindowId: "window:parent" });
+			for (const limit of [-1, 0, 3, -2, 1.5, "3"]) {
+				fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ subagents: { rex: { placement: "floating", retainCompleted: limit } } }));
+				if (limit === -1 || limit === 0 || limit === 3) assert.deepEqual(resolve(), { ...machine, cwd: dir, parentWindowId: "window:parent", ...(limit === -1 ? {} : { retainCompleted: limit }) });
+				else assert.throws(resolve, /rex.retainCompleted/u);
+			}
+			configure("floating");
 			delete insideRex.REX_BLOCK;
 			assert.throws(resolve, /REX_BLOCK/u);
 			configure("float");

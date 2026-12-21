@@ -66,7 +66,7 @@ function parentBlock(env: NodeJS.ProcessEnv, server: string | undefined): { sess
  * Resolves `machine: "local"` in the parent: records its Rex session (confirmed by the server) and server address, and the real
  * launch directory. `stepCwd` is absolute, `~`, or relative to the parent's launch directory `cwd`.
  */
-export function resolveRexLocalPlacement(input: { cwd: string; stepCwd?: string; env?: NodeJS.ProcessEnv; placement?: "window" | "floating" }): RexLocalMachineReference {
+export function resolveRexLocalPlacement(input: { cwd: string; stepCwd?: string; env?: NodeJS.ProcessEnv; placement?: "window" | "floating"; retainCompleted?: number }): RexLocalMachineReference {
 	if (process.platform === "win32") throw new Error("Machine 'local' runs the child in a Rex pane, which is not supported on Windows.");
 	const env = input.env ?? process.env, server = env.REX_SERVER?.trim();
 	const floating = input.placement === "floating";
@@ -80,7 +80,7 @@ export function resolveRexLocalPlacement(input: { cwd: string; stepCwd?: string;
 	if (result.status === REX_EXIT_UNREACHABLE) throw new Error("Machine 'local' needs the Rex server, but it is unreachable.");
 	if (result.status !== 0) throw new Error(`rex session inspect exited with code ${result.status}: ${(result.stderr || result.stdout).trim().slice(0, 512)}`);
 	if (!sessionConfirmed(result.stdout, session)) throw new Error(`The Rex server did not confirm session ${session}.`);
-	return { provider: "rex", id: REX_LOCAL_MACHINE, session, cwd: resolveLocalLaunchCwd(input.cwd, input.stepCwd), ...(server ? { server } : {}), ...(parent ? { parentWindowId: parent.windowId } : {}) };
+	return { provider: "rex", id: REX_LOCAL_MACHINE, session, cwd: resolveLocalLaunchCwd(input.cwd, input.stepCwd), ...(server ? { server } : {}), ...(parent ? { parentWindowId: parent.windowId, ...(input.retainCompleted !== undefined ? { retainCompleted: input.retainCompleted } : {}) } : {}) };
 }
 
 /** The real launch directory of a `local` child: `stepCwd` is absolute, `~`, or relative to the parent's launch directory `cwd`. */

@@ -212,14 +212,17 @@ function readMachineSettings(cwd: string, keys: readonly string[]): MachineSetti
 	return { ...user, ...project };
 }
 
-function localRexPlacement(): "window" | "floating" {
+function localRexPlacement(): { placement?: "floating"; retainCompleted?: number } {
 	const { subagents } = readJsonObject(path.join(getAgentDir(), "settings.json"));
-	const rex = (subagents as { rex?: { placement?: unknown } } | null)?.rex;
-	if (rex === undefined) return "window";
+	const rex = (subagents as { rex?: { placement?: unknown; retainCompleted?: unknown } } | null)?.rex;
+	if (rex === undefined) return {};
 	if (!rex || typeof rex !== "object" || Array.isArray(rex)) throw new Error("Expected subagents.rex to be an object.");
-	if (rex.placement === undefined || rex.placement === "window") return "window";
-	if (rex.placement === "floating") return "floating";
-	throw new Error("Expected subagents.rex.placement to be 'window' or 'floating'.");
+	if (rex.placement === undefined || rex.placement === "window") return {};
+	if (rex.placement !== "floating") throw new Error("Expected subagents.rex.placement to be 'window' or 'floating'.");
+	const limit = rex.retainCompleted;
+	if (limit === undefined || limit === -1) return { placement: "floating" };
+	if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0) throw new Error("Expected subagents.rex.retainCompleted to be -1 or a nonnegative integer.");
+	return { placement: "floating", retainCompleted: limit };
 }
 
 /** Whether user settings name `machine` as a Rex SSH host. */
@@ -399,7 +402,7 @@ export function resolveMachinePlacement(input: ResolveHerdrMachinePlacementInput
 		if (env.HERDR_ENV === "1" && env.HERDR_PANE_ID?.trim()) return { machine: resolveHerdrLocalPlacement({ cwd: input.cwd, stepCwd: input.stepCwd, env, herdrBin: input.herdrBin }) };
 		if (env.HC_TERMINAL_ID?.trim()) return { machine: resolveHerdrCoreLocalPlacement({ cwd: input.cwd, stepCwd: input.stepCwd, env, hcBin: input.hcBin }) };
 		// Newer Rex builds export only REX_BLOCK (and REX_SERVER); resolveRexLocalPlacement finds the session from it.
-		if (env.REX_SESSION?.trim() || env.REX_BLOCK?.trim()) return { machine: resolveRexLocalPlacement({ cwd: input.cwd, stepCwd: input.stepCwd, env, placement: localRexPlacement() }) };
+		if (env.REX_SESSION?.trim() || env.REX_BLOCK?.trim()) return { machine: resolveRexLocalPlacement({ cwd: input.cwd, stepCwd: input.stepCwd, env, ...localRexPlacement() }) };
 		throw new Error("Machine 'local' opens the child in the terminal this Pi runs in, but this Pi is running in neither Herdr (HERDR_ENV=1 with HERDR_PANE_ID), Herdr Core (HC_TERMINAL_ID), nor Rex (REX_SESSION or REX_BLOCK).");
 	}
 	if (settings?.rex) return { machine: { provider: "rex", id: requested, target: settings.rex.ssh, cwd: validateRemoteCwd(remoteMachineCwd(input.stepCwd, settings.cwd, requested), requested) } };

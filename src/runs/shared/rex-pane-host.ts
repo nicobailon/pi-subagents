@@ -1,13 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { Type, type StaticEncode, type TSchema } from "typebox";
 import { Compile, type Validator } from "typebox/compile";
+import { writePrivateAtomicJson } from "../../shared/atomic-json.ts";
+import { getAgentDir } from "../../shared/utils.ts";
 import type { PlacementMachineReference, RexMachineReference, RexSshMachineReference } from "../../shared/types.ts";
 import { sshMachineAccess } from "./herdr-connection.ts";
 import type { HerdrRunIdentity } from "./herdr-placed-run.ts";
 import { localMachineAccess } from "./local-machine-access.ts";
 import { getPiSpawnCommand } from "./pi-spawn.ts";
-import { createPlacedRuntimeDir, hashedRuntimeDirName, PLACED_MANIFEST_READ_SCRIPT, PlacedRunOwner, removePlacedRuntimeDir } from "./placed-run-owner.ts";
+import { createPlacedRuntimeDir, hashedRuntimeDirName, PLACED_MANIFEST_READ_SCRIPT, placedRunJournalDir, PlacedRunOwner, removePlacedRuntimeDir } from "./placed-run-owner.ts";
 import { withHerdrPaneAllocationLock, type PlacementCommandResult, type PlacementEvidenceProof, type PlacementMachineAccess, type PlacementOwnedPane, type PlacementPaneHost, type PlacementReconnectCheck, type PlacementSockets } from "./placement-host.ts";
 import { isRexLocalMachine, REX_BUNDLE_BIN, REX_CALL_TIMEOUT_MS, REX_EXIT_GONE, REX_EXIT_UNREACHABLE, REX_MAX_OUTPUT, resolveRexBinary, rexCommandEnv, rexGlobalArgs } from "./rex-machine.ts";
 
@@ -18,6 +21,11 @@ const sessionInspection = Compile(Type.Object({ session_id: Type.String() }));
 const sessionList = Compile(Type.Object({ sessions: Type.Array(Type.Object({ session_id: Type.String(), label: Type.Optional(Type.String()) })) }));
 const createdWindow = Compile(Type.Object({ window_id: Type.String(), block_ids: Type.Tuple([Type.String()]) }));
 const createdLayer = Compile(Type.Object({ layer_id: Type.String({ minLength: 1 }), block_ids: Type.Tuple([Type.String({ minLength: 1 })]) }));
+const completedPanes = Compile(Type.Array(Type.Object({ runId: Type.String({ pattern: "^[a-zA-Z0-9_-]+$" }), paneId: Type.String({ minLength: 1 }), completedAt: Type.Number() })));
+const floatingView = Compile(Type.Object({ session_id: Type.String(), windows: Type.Array(Type.Object({
+	window_id: Type.String(), focused_block_id: Type.String(),
+	layers: Type.Array(Type.Object({ kind: Type.String(), blocks: Type.Array(Type.Object({ block_id: Type.String() })) })),
+})) }));
 const sessionWindows = Compile(Type.Object({ windows: Type.Array(Type.Object({ window_id: Type.String(), label: Type.Optional(Type.String()), layers: Type.Array(Type.Object({ blocks: Type.Array(Type.Object({ block_id: Type.String() })) })) })) }));
 const blockProcess = Compile(Type.Object({ foreground: Type.Object({ pid: Type.Integer() }) }));
 const bridgeManifestPid = Compile(Type.Object({ pid: Type.Integer() }));
@@ -188,6 +196,41 @@ async function openRexWindow(connection: RexConnection, label: string, cwd: stri
 		if (!window) throw new Error(`Rex window new did not return exactly one block: ${created.stdout.trim().slice(0, 512)}`);
 		return window;
 	} catch (error) { return closeUntrackedRexWindow(connection, label, error instanceof Error ? error : new Error(String(error))); }
+}
+
+/** Detached runners share one completion queue per parent. Never infer ownership from a title or a layer's position. */
+export async function retainCompletedRexPane(connection: RexConnection, owned: PlacementOwnedPane, parent: string, limit: number, runId: string, completedAt = Date.now()): Promise<void> {
+	if (limit < 0 || !parent || owned.workspaceId !== connection.session) return;
+	const key = createHash("sha256").update(JSON.stringify([connection.server, connection.session, owned.tabId, parent])).digest("hex");
+	const file = path.join(getAgentDir(), "pi-subagents", "rex-completed", `${key}.json`);
+	await withHerdrPaneAllocationLock(`rex-completed:${key}`, async () => {
+		const queue = fs.existsSync(file) ? parseRexJson(fs.readFileSync(file, "utf8"), completedPanes, "completion queue") : [];
+		if (!queue) throw new Error("Invalid Rex completion queue.");
+		if (!queue.some((item) => item.paneId === owned.paneId)) queue.push({ runId, paneId: owned.paneId, completedAt });
+		queue.sort((a, b) => a.completedAt - b.completedAt);
+		writePrivateAtomicJson(file, queue);
+		if (queue.length <= limit) return;
+		const result = await runRex(connection, ["session", "inspect", connection.session, "--json"], "session inspect");
+		requireRexSuccess(result, "session inspect");
+		const view = parseRexJson(result.stdout, floatingView, "session inspect");
+		if (view?.session_id !== connection.session) throw new Error("Cannot confirm Rex session for completed panes.");
+		const window = view.windows.find((item) => item.window_id === owned.tabId);
+		if (!window) return;
+		const floating = new Set(window.layers.filter((layer) => layer.kind === "floating").flatMap((layer) => layer.blocks.map((block) => block.block_id)));
+		const live = queue.filter(({ paneId }) => floating.has(paneId));
+		const keep = live.filter(({ paneId }, index) => index >= live.length - limit || paneId === window.focused_block_id);
+		for (const item of live) {
+			if (keep.includes(item)) continue;
+			const journal = path.join(placedRunJournalDir(), `${item.runId}.json`);
+			const record = JSON.parse(fs.readFileSync(journal, "utf8"));
+			const id = record.identity;
+			if (record.state === "closed" || id?.runId !== item.runId || id.workspaceId !== owned.workspaceId || id.tabId !== owned.tabId || id.paneId !== item.paneId) continue;
+			await closeOwnedRexPane(connection, { ...owned, paneId: item.paneId });
+			writePrivateAtomicJson(journal, { ...record, state: "closed", updatedAt: Date.now() });
+		}
+		if (keep.length) writePrivateAtomicJson(file, keep);
+		else fs.unlinkSync(file);
+	});
 }
 
 async function openRexLayer(connection: RexConnection, windowId: string, label: string, cwd: string, command: string[]) {
