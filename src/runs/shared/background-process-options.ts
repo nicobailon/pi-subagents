@@ -1,3 +1,6 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+
 export function backgroundProcessOptions(platform: NodeJS.Platform = process.platform): {
 	detached: boolean;
 	windowsHide: true;
@@ -44,4 +47,24 @@ export function windowsRunnerCommand(
 		args: ["/d", "/v:off", "/s", "/c", `"${line}"`],
 		env: { ...env, ...Object.fromEntries(values.map((value, index) => [`${WINDOWS_RUNNER_ARG_ENV_PREFIX}${index}`, value])) },
 	};
+}
+
+/**
+ * Finds a Windows executable the way Node's spawn does (libuv `search_path`): a path as given, else the working
+ * directory and then each PATH entry, adding `.com` or `.exe` to a name without an extension. cmd.exe reports a
+ * program it cannot find only as exit code 1, so the runner's command is looked up before cmd.exe starts.
+ */
+export function findWindowsExecutable(command: string, env: NodeJS.ProcessEnv, cwd: string): string | undefined {
+	const names = path.extname(command) ? [command] : [`${command}.com`, `${command}.exe`];
+	const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH");
+	const dirs = path.isAbsolute(command) || /[\\/]/.test(command)
+		? [cwd]
+		: [cwd, ...(pathKey ? env[pathKey] ?? "" : "").split(";").map((dir) => dir.replaceAll("\"", "")).filter(Boolean)];
+	for (const dir of dirs) {
+		for (const name of names) {
+			const candidate = path.resolve(dir, name);
+			if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+		}
+	}
+	return undefined;
 }

@@ -7,6 +7,7 @@ import * as path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { PI_CODING_AGENT_PACKAGE_ROOT_ENV } from "../../src/shared/utils.ts";
+import { runnerArgv } from "../support/runner-argv.ts";
 
 test("executeAsyncSingle preloads all peer aliases before the selected runner loader when aliases exist", async (t) => {
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "async-spawn-preload-")));
@@ -69,7 +70,8 @@ test("executeAsyncSingle preloads all peer aliases before the selected runner lo
 			}
 			assert.match(result.content[0]!.text, /spawn boundary captured/);
 			assert.equal(spawn.mock.callCount(), scenario === "stable" ? 1 : 2);
-			const [command, args, options] = spawn.mock.calls.at(-1)!.arguments;
+			const [spawnCommand, spawnArgs, options] = spawn.mock.calls.at(-1)!.arguments;
+			const [command, ...args] = runnerArgv(spawnCommand, spawnArgs, options.env);
 			assert.ok(path.isAbsolute(command));
 			assert.equal(options.env[PI_CODING_AGENT_PACKAGE_ROOT_ENV], host);
 			const actualAliases = JSON.parse(options.env.JITI_ALIAS) as Record<string, string>;

@@ -101,95 +101,58 @@ test("a runner started through cmd.exe outlives the process that started it", wi
 	assert.equal(fs.existsSync(directMarker), false, "the control outlived its parent, so this machine does not kill non-detached children");
 });
 
-// Polls for visible top-level windows owned by any descendant of the pid written to rootFile, until doneFile exists.
-// A console window reports the console program attached to it as its owner.
-const WINDOW_WATCHER = String.raw`
+// Run inside a console program, it reports that program's own console: its window, if any, and every process attached.
+const CONSOLE_PROBE = String.raw`
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
-using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
-public static class WindowWatch {
-	delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
-	[DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr lParam);
-	[DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
-	[DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-	[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int size);
-	[DllImport("kernel32.dll")] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
-	[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr snapshot, ref Entry entry);
-	[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr snapshot, ref Entry entry);
-	[DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-	struct Entry { public uint size; public uint usage; public uint pid; public IntPtr heap; public uint module; public uint threads; public uint parent; public int priority; public uint flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string exe; }
-	public static readonly HashSet<uint> Tree = new HashSet<uint>();
-	public static readonly HashSet<string> Seen = new HashSet<string>();
-	public static void Scan() {
-		var parents = new Dictionary<uint, uint>();
-		IntPtr snapshot = CreateToolhelp32Snapshot(2, 0);
-		var entry = new Entry(); entry.size = (uint)Marshal.SizeOf(typeof(Entry));
-		for (bool more = Process32FirstW(snapshot, ref entry); more; more = Process32NextW(snapshot, ref entry)) parents[entry.pid] = entry.parent;
-		CloseHandle(snapshot);
-		for (bool grew = true; grew; ) { grew = false; foreach (var pair in parents) if (!Tree.Contains(pair.Key) && Tree.Contains(pair.Value)) { Tree.Add(pair.Key); grew = true; } }
-		EnumWindows((hwnd, lParam) => {
-			uint owner; GetWindowThreadProcessId(hwnd, out owner);
-			if (IsWindowVisible(hwnd) && Tree.Contains(owner)) { var name = new StringBuilder(256); GetClassName(hwnd, name, 256); Seen.Add(owner + " " + name); }
-			return true;
-		}, IntPtr.Zero);
-	}
+using System; using System.Runtime.InteropServices;
+public static class ConsoleProbe {
+	[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+	[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+	[DllImport("kernel32.dll")] public static extern uint GetConsoleProcessList(uint[] list, uint count);
 }
 '@
-[Console]::Out.WriteLine('READY'); [Console]::Out.Flush()
-while (-not (Test-Path -LiteralPath $env:WATCH_ROOT)) { Start-Sleep -Milliseconds 5 }
-[void][WindowWatch]::Tree.Add([uint32](Get-Content -LiteralPath $env:WATCH_ROOT))
-while (-not (Test-Path -LiteralPath $env:WATCH_DONE)) { [WindowWatch]::Scan(); Start-Sleep -Milliseconds 10 }
-[WindowWatch]::Scan()
-foreach ($window in [WindowWatch]::Seen) { [Console]::Out.WriteLine('WINDOW ' + $window) }
+$list = New-Object 'uint32[]' 64
+$count = [ConsoleProbe]::GetConsoleProcessList($list, 64)
+$window = [ConsoleProbe]::GetConsoleWindow()
+$processes = @(); if ($count -gt 0) { $processes = @($list[0..($count - 1)]) }
+$visible = ($window -ne [IntPtr]::Zero) -and [ConsoleProbe]::IsWindowVisible($window)
+@{ runner = [int]$env:PROBE_RUNNER_PID; probe = $PID; window = $window.ToInt64(); visible = $visible; processes = $processes } | ConvertTo-Json -Compress | Set-Content -LiteralPath $env:PROBE_OUT -Encoding ascii
 `;
 
-/** Runs start() while the watcher looks for windows in its process tree; start() resolves once the tree is done. */
-async function visibleWindows(dir: string, label: string, start: () => { pid?: number; done: Promise<unknown> }): Promise<string[]> {
-	const root = path.join(dir, `${label}.root`);
-	const done = path.join(dir, `${label}.done`);
-	const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pi-window-watch-")), "watch.ps1");
-	fs.writeFileSync(script, WINDOW_WATCHER);
-	const watcher = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: { ...process.env, WATCH_ROOT: root, WATCH_DONE: done } });
-	let stdout = "";
-	let stderr = "";
-	watcher.stdout!.on("data", (chunk) => { stdout += chunk; });
-	watcher.stderr!.on("data", (chunk) => { stderr += chunk; });
-	const watcherClosed = closed(watcher);
-	while (!stdout.includes("READY")) {
-		if (watcher.exitCode !== null) assert.fail(`window watcher failed: ${stderr}`);
-		await new Promise((resolve) => setTimeout(resolve, 20));
-	}
-	const tree = start();
-	assert.ok(tree.pid);
-	fs.writeFileSync(root, String(tree.pid));
-	await tree.done;
-	fs.writeFileSync(done, "");
-	assert.equal(await watcherClosed, 0, stderr);
-	return stdout.split(/\r?\n/).filter((line) => line.startsWith("WINDOW "));
-}
+type ConsoleReport = { runner: number; probe: number; window: number; visible: boolean; processes: number[] };
 
-test("console programs a runner starts without windowsHide open no visible window", windowsOnly, async () => {
-	const dir = fixtureDir("pi-runner-windows-");
-	// Starts a console program the way Pi's pi.exec does: no windowsHide, piped output.
-	const runner = path.join(dir, "runner.mjs");
+/** Starts a runner whose console child, started the way Pi's pi.exec does (no windowsHide, piped output), reports its console. */
+async function consoleOfRunnerChild(dir: string, label: string, start: (runner: string, probe: string, out: string) => ReturnType<typeof spawn>): Promise<ConsoleReport> {
+	const probe = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pi-console-probe-")), "probe.ps1");
+	fs.writeFileSync(probe, CONSOLE_PROBE);
+	const runner = path.join(dir, `${label}-runner.mjs`);
 	fs.writeFileSync(runner, `
 		import { spawn } from "node:child_process";
-		const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], { stdio: ["ignore", "pipe", "pipe"] });
-		child.stdout.resume(); child.stderr.resume();
-		child.on("close", () => process.exit(0));
+		import fs from "node:fs";
+		const [probe, out] = process.argv.slice(2);
+		const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", probe], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PROBE_OUT: out, PROBE_RUNNER_PID: String(process.pid) } });
+		let stderr = "";
+		child.stdout.resume();
+		child.stderr.on("data", (chunk) => { stderr += chunk; });
+		child.on("close", (code) => { if (code !== 0) fs.writeFileSync(out + ".err", "probe exit " + code + ": " + stderr); process.exit(0); });
 	`);
+	const out = path.join(dir, `${label}.json`);
+	await closed(start(runner, probe, out));
+	if (!fs.existsSync(out)) assert.fail(`the ${label} console probe wrote nothing: ${fs.existsSync(`${out}.err`) ? fs.readFileSync(`${out}.err`, "utf-8") : "no error output"}`);
+	const report = JSON.parse(fs.readFileSync(out, "utf-8")) as ConsoleReport;
+	report.processes = [report.processes].flat();
+	return report;
+}
+
+test("console programs a runner starts without windowsHide share its hidden console instead of opening a window", windowsOnly, async () => {
+	const dir = fixtureDir("pi-runner-console-");
 	if (process.env.CI) {
-		// The way #1711 flashed: a detached runner has no console, so its console child gets a new, visible one.
-		const flashed = await visibleWindows(dir, "control", () => {
-			const proc = spawn(process.execPath, [runner], { detached: true, windowsHide: true, stdio: "ignore" });
-			return { pid: proc.pid, done: closed(proc) };
-		});
-		assert.notDeepEqual(flashed, [], "the watcher saw no window from a detached runner's console child, so it cannot prove there is none");
+		// The way #1711 flashed: a detached runner has no console, so its console child gets a new one, with a window.
+		const control = await consoleOfRunnerChild(dir, "control", (runner, probe, out) => spawn(process.execPath, [runner, probe, out], { detached: true, windowsHide: true, stdio: "ignore" }));
+		assert.ok(control.window !== 0 && !control.processes.includes(control.runner), `a detached runner's console child did not get a console window of its own, so this probe cannot tell the cases apart: ${JSON.stringify(control)}`);
 	}
-	const windows = await visibleWindows(dir, "runner", () => {
-		const proc = spawnLikeRunner([process.execPath, runner]);
-		return { pid: proc.pid, done: closed(proc) };
-	});
-	assert.deepEqual(windows, []);
+	const report = await consoleOfRunnerChild(dir, "runner", (runner, probe, out) => spawnLikeRunner([process.execPath, runner, probe, out]));
+	assert.ok(report.window === 0 || !report.visible, `the console child has a visible console window: ${JSON.stringify(report)}`);
+	assert.ok(report.processes.includes(report.runner), `the console child does not share the runner's console: ${JSON.stringify(report)}`);
 });

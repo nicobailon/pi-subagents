@@ -6,17 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { executeAsyncChain, executeAsyncSingle } from "../../src/runs/background/async-execution.ts";
-import { WINDOWS_RUNNER_ARG_ENV_PREFIX } from "../../src/runs/shared/background-process-options.ts";
 import { PI_CODING_AGENT_PACKAGE, resolveHostPiPackageRoot } from "../../src/runs/shared/pi-spawn.ts";
 import { makeAgent } from "../support/helpers.ts";
-
-// On Windows cmd.exe starts the runner and gets its argv, then its two log files, in variables (windowsRunnerCommand).
-function runnerArgv(command: string, args: string[], env: Record<string, string | undefined>): string[] {
-	if (process.platform !== "win32") return [command, ...args];
-	const values: string[] = [];
-	for (let index = 0; env[`${WINDOWS_RUNNER_ARG_ENV_PREFIX}${index}`] !== undefined; index++) values.push(env[`${WINDOWS_RUNNER_ARG_ENV_PREFIX}${index}`]!);
-	return values.slice(0, -2);
-}
+import { runnerArgv } from "../support/runner-argv.ts";
 
 // Spawn-boundary tests, not substitutes for the real official Linux loader gate.
 for (const [entry, missingBootstrap] of [
@@ -170,7 +162,8 @@ test("pi-rust launches the binary bootstrap with a virtual SDK and no npm host",
 	assert.equal(availablePreflight.binaryHost, binary);
 	const result = await launch("pi-rust-present", params);
 	assert.match(result.content[0]!.text, /captured pi-rust spawn/);
-	const [command, args, options] = spawn.mock.calls[0]!.arguments;
+	const [spawnCommand, spawnArgs, options] = spawn.mock.calls[0]!.arguments;
+	const [command, ...args] = runnerArgv(spawnCommand, spawnArgs, options.env);
 	assert.equal(command, binary);
 	assert.deepEqual(args.slice(0, -1), ["--no-extensions", "--no-skills", "--no-prompt-templates", "--no-session", "--mode", "rpc", "--extension"]);
 	assert.ok(args.at(-1).endsWith("binary-bootstrap.ts"));

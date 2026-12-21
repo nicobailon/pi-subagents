@@ -116,6 +116,9 @@ export async function runConfiguredSubagent(rawConfig: unknown, options: RunnerB
 	validateSubagentRunConfig(rawConfig);
 	const config = rawConfig;
 	for (const key of Object.keys(process.env)) if (key.startsWith(WINDOWS_RUNNER_ARG_ENV_PREFIX)) delete process.env[key];
+	// config.cwd is the folder Pi spawned the runner in, but cmd.exe cannot start in a UNC folder and starts the runner
+	// in the Windows folder instead (windowsRunnerCommand).
+	if (process.platform === "win32" && process.cwd() !== config.cwd) process.chdir(config.cwd);
 	// The runner never reads the boot id from the OS (sysctl on macOS); Pi passes it to direct runners only.
 	primeBootId(typeof config.bootId === "string" && config.bootId ? config.bootId : undefined);
 	let lease: ReturnType<typeof acquireSessionLease> | undefined;

@@ -27,7 +27,7 @@ import { JITI_ALIAS_ENV, resolveHostPeerAliases } from "./runner-aliases.ts";
 import { preflightLaunchCwd } from "../shared/launch-cwd.ts";
 import { resolveNodeExecutable } from "../../shared/node-executable.ts";
 import { resolveRuntimeModulePath } from "../../shared/runtime-module-path.ts";
-import { backgroundProcessOptions, windowsRunnerCommand } from "../shared/background-process-options.ts";
+import { backgroundProcessOptions, findWindowsExecutable, windowsRunnerCommand } from "../shared/background-process-options.ts";
 import { normalizeSkillInput, resolveSkillsWithFallback } from "../../agents/skills.ts";
 import { PI_CODING_AGENT_PACKAGE_ROOT_ENV, PROMPT_REDACTED, resolveChildCwd } from "../../shared/utils.ts";
 import { resolveEffectiveSubagentModel, resolveModelOrigin, resolveModelSelection, resolveSubagentModelOverride, type AvailableModelInfo, type KnownProviders, type ModelOrigin, type ParentModel } from "../shared/model-resolution.ts";
@@ -804,7 +804,9 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 	const bootId = launcher ? undefined : currentBootId();
 	// On Windows cmd.exe starts the runner (windowsRunnerCommand), so there too the spawned pid is only the wrapper's.
 	// Unlike a launcher, cmd.exe exits only when the runner does, so its close still proves the runner's exit.
-	const wrapped = launcher !== undefined || process.platform === "win32";
+	// A launcher's argv is the user's own and is spawned as given, so a launcher run never goes through cmd.exe.
+	const viaCmd = process.platform === "win32" && !launcher;
+	const wrapped = launcher !== undefined || viaCmd;
 	const launchConfig = { ...cfg, runnerProcessInstanceId, ...(launchBarrierToken ? { launchBarrierToken } : {}), ...(bootId ? { bootId } : {}) };
 	writePrivateAtomicJson(cfgPath, launchConfig);
 	const launchForStartup = launchConfig as typeof launchConfig & { asyncDir?: unknown; id?: unknown; sessionId?: unknown; completionOwnerId?: unknown; revivalLease?: unknown };
@@ -854,7 +856,7 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 	try {
 		if (logPaths) {
 			fs.mkdirSync(path.dirname(logPaths.stdoutPath), { recursive: true });
-			if (process.platform !== "win32") {
+			if (!viaCmd) {
 				stdoutFd = fs.openSync(logPaths.stdoutPath, "a");
 				stderrFd = fs.openSync(logPaths.stderrPath, "a");
 			}
@@ -883,9 +885,12 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 		if (launchParentSessionId === undefined) delete runnerEnv[SUBAGENT_PARENT_SESSION_ENV];
 		else runnerEnv[SUBAGENT_PARENT_SESSION_ENV] = launchParentSessionId;
 		const argv = launcher ? [...launcher.argv, command, ...args] : [command, ...args];
-		const windows = process.platform === "win32" ? windowsRunnerCommand(argv, logPaths, runnerEnv) : undefined;
-		// cmd.exe would report a missing executable only as exit code 9009.
-		if (windows && path.isAbsolute(argv[0]!) && !fs.existsSync(argv[0]!)) return { error: `async runner failed to spawn for cwd: ${cwd}: ENOENT: ${argv[0]} does not exist` };
+		let windows: ReturnType<typeof windowsRunnerCommand> | undefined;
+		if (viaCmd) {
+			const executable = findWindowsExecutable(command, runnerEnv, cwd);
+			if (!executable) return { error: `async runner failed to spawn for cwd: ${cwd}: spawn ${command} ENOENT` };
+			windows = windowsRunnerCommand([executable, ...args], logPaths, runnerEnv);
+		}
 		const [spawnCommand, ...spawnArgs] = windows ? [windows.command, ...windows.args] : argv;
 		const proc = spawn(spawnCommand!, spawnArgs, {
 			cwd,
