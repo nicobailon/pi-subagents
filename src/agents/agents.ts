@@ -1326,11 +1326,11 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 	}
 	let defaultThinking: string | undefined;
 	if ("defaultThinking" in subagentsObject) {
-		if (typeof subagentsObject.defaultThinking === "string" && subagentsObject.defaultThinking.trim()) {
-			defaultThinking = subagentsObject.defaultThinking.trim();
-		} else {
-			throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected a non-empty string.`);
-		}
+		const value = typeof subagentsObject.defaultThinking === "string" ? subagentsObject.defaultThinking.trim() : "";
+		if (!value) throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected a non-empty string.`);
+		const level = THINKING_LEVELS.find((candidate) => candidate === value);
+		if (level === undefined) throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected one of ${THINKING_LEVELS.join(", ")}.`);
+		defaultThinking = level;
 	}
 	let maxThinking: ThinkingLevel | undefined;
 	if ("maxThinking" in subagentsObject) {
@@ -2388,6 +2388,15 @@ function loadAgentsFromDefinitionFiles(files: AgentDefinitionFile[], source: Age
 			if (frontmatter.acceptanceRole === "read-only" || frontmatter.acceptanceRole === "writer") acceptanceRole = frontmatter.acceptanceRole;
 			else throw new Error(`Agent '${localName}' has invalid acceptanceRole frontmatter; expected 'read-only' or 'writer'.`);
 		}
+		let thinking: string | false | undefined;
+		if (frontmatter.thinking !== undefined) {
+			if (frontmatter.thinking === "false") thinking = false;
+			else {
+				const level = THINKING_LEVELS.find((candidate) => candidate === frontmatter.thinking);
+				if (level === undefined) throw new Error(`Agent '${localName}' has invalid thinking frontmatter; expected one of ${THINKING_LEVELS.join(", ")}, or false.`);
+				thinking = level;
+			}
+		}
 
 		const extensions = resolveAgentRelativeExtensionPaths(parseUnquotedList(frontmatter.extensions), filePath);
 		const subagentOnlyExtensions = resolveAgentRelativeExtensionPaths(parseUnquotedList(frontmatter.subagentOnlyExtensions), filePath);
@@ -2462,7 +2471,7 @@ function loadAgentsFromDefinitionFiles(files: AgentDefinitionFile[], source: Age
 			...(mcpDirectTools.length > 0 ? { mcpDirectTools } : {}),
 			...(frontmatter.model !== undefined ? { model: frontmatter.model } : {}),
 			...(fast !== undefined ? { fast } : {}),
-			...(frontmatter.thinking !== undefined ? { thinking: frontmatter.thinking === "false" ? false : frontmatter.thinking } : {}),
+			...(thinking !== undefined ? { thinking } : {}),
 			systemPromptMode,
 			inheritProjectContext,
 			inheritGlobalContext,

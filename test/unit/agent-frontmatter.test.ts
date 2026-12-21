@@ -1636,6 +1636,29 @@ Do work
 			assert.equal(agent.thinking, level);
 		}
 	});
+
+	it("reports unsupported frontmatter thinking levels", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-agent-thinking-invalid-"));
+		tempDirs.push(dir);
+		const agentsDir = path.join(dir, ".pi", "agents");
+		fs.mkdirSync(agentsDir, { recursive: true });
+		const filePath = path.join(agentsDir, "typo.md");
+		fs.writeFileSync(filePath, `---
+name: typo
+description: Typo
+thinking: hgih
+---
+
+Do work
+`, "utf-8");
+
+		const result = discoverAgents(dir, "project");
+		assert.equal(result.agents.some((candidate) => candidate.name === "typo"), false);
+		const diagnostic = result.agentDiagnostics?.find((candidate) => candidate.name === "typo");
+		assert.ok(diagnostic);
+		assert.equal(diagnostic.filePath, filePath);
+		assert.match(diagnostic.error, /Agent 'typo' has invalid thinking frontmatter; expected one of off, minimal, low, medium, high, xhigh, max, or false\./);
+	});
 });
 
 describe("removed agent frontmatter", () => {
