@@ -143,6 +143,24 @@ describe("Rex pane host exit codes and cleanup", { skip: process.platform === "w
 		} finally { restore(); }
 	});
 
+	it("never repairs a symlink or a writable shared state directory", async () => {
+		const connection = await connect(), restore = withEnv({ PI_CODING_AGENT_DIR: dir });
+		const state = path.join(dir, "pi-subagents"), target = path.join(dir, "other");
+		const finish = () => retainCompletedRexPane(connection, owned, "p", 1, "run");
+		try {
+			fs.mkdirSync(target);
+			fs.chmodSync(target, 0o755);
+			fs.symlinkSync(target, state);
+			await assert.rejects(finish(), /mode-0700/u);
+			assert.equal(fs.statSync(target).mode & 0o777, 0o755);
+			fs.unlinkSync(state);
+			fs.mkdirSync(state);
+			fs.chmodSync(state, 0o777);
+			await assert.rejects(finish(), /mode-0700/u);
+			assert.equal(fs.statSync(state).mode & 0o777, 0o777);
+		} finally { restore(); }
+	});
+
 	it("retains the newest completed floats per parent, defers focus and ignores missing and running blocks", async () => {
 		const connection = await connect(), restore = withEnv({ PI_CODING_AGENT_DIR: dir });
 		const view = (focused: string, ids: string[]) => fs.writeFileSync(path.join(dir, "session.out"), JSON.stringify({ session_id: session, windows: [{ window_id: owned.tabId, focused_block_id: focused, layers: ids.map((block_id) => ({ kind: "floating", blocks: [{ block_id }] })) }] }));
@@ -154,9 +172,14 @@ describe("Rex pane host exit codes and cleanup", { skip: process.platform === "w
 		};
 		const closed = () => calls().filter((call) => call.includes(" block close ")).map((call) => call.split(" ").at(-1));
 		try {
+			const state = path.join(dir, "pi-subagents");
+			fs.mkdirSync(state);
+			fs.chmodSync(state, 0o755);
 			script("inspect", [0, 3, 0, 3, 0, 3]);
 			view("a", ["a", "b", "other", "running"]);
-			await finish("a"); await finish("other", "second"); await finish("b");
+			await finish("a");
+			assert.equal(fs.statSync(state).mode & 0o777, 0o700);
+			await finish("other", "second"); await finish("b");
 			assert.deepEqual(closed(), []);
 			view("parent", ["a", "c", "other", "running"]); // b was closed manually
 			await finish("c");
