@@ -808,7 +808,9 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 
 		assert.equal(firstResult.isError, undefined);
 		assert.equal(second.isError, true);
-		assert.match(second.content[0]?.text ?? "", /Issue exactly ONE subagent call per turn/);
+		assert.match(second.content[0]?.text ?? "", /a foreground subagent launch is already in progress/);
+		assert.match(second.content[0]?.text ?? "", /subagent\(\{ tasks: \[\.\.\.\] \}\)/);
+		assert.match(second.content[0]?.text ?? "", /async:true/);
 		assert.equal(mockPi.callCount(), 1);
 	});
 
@@ -1243,8 +1245,8 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			executor.execute("first", { agent: "echo", task: "First", async: true }, new AbortController().signal, undefined, ctx),
 			executor.execute("second", { agent: "second", task: "Second", async: true }, new AbortController().signal, undefined, ctx),
 		]);
-		assert.doesNotMatch(first.content[0]?.text ?? "", /Issue exactly ONE subagent call per turn/);
-		assert.doesNotMatch(second.content[0]?.text ?? "", /Issue exactly ONE subagent call per turn/);
+		assert.doesNotMatch(first.content[0]?.text ?? "", /a foreground subagent launch is already in progress/);
+		assert.doesNotMatch(second.content[0]?.text ?? "", /a foreground subagent launch is already in progress/);
 		const deadlineAt = Date.now() + 30_000;
 		while (mockPi.callCount() < 2 && Date.now() < deadlineAt) {
 			await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1553,7 +1555,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 
 		assert.equal(firstResult.isError, undefined);
 		assert.equal(status.isError, undefined);
-		assert.doesNotMatch(status.content[0]?.text ?? "", /Rejected: a subagent call is already in progress/);
+		assert.doesNotMatch(status.content[0]?.text ?? "", /Rejected: a foreground subagent launch is already in progress/);
 		assert.equal(mockPi.callCount(), 1);
 	});
 
