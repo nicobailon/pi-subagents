@@ -487,7 +487,7 @@ Field notes:
 | Field | Notes |
 |-------|-------|
 | `package` | Optional package identifier. A file with `name: scout` and `package: code-analysis` registers as `code-analysis.scout`; serialization keeps `name` and `package` separate. |
-| `aliases` | Optional comma-separated or block-list names that resolve to this agent for selection and explicit `agent` and task inputs. Runtime status, persistence, and config still use the canonical `name`. Exact canonical names take precedence over aliases, and alias collisions between distinct canonical agents fail as ambiguous. A malformed higher-precedence definition with the resolved canonical name blocks alias selection instead of falling back to a lower-precedence agent. |
+| `aliases` | Comma-separated or block-list names for selection, `agent` and task inputs. Status, saved runs and config use the canonical `name`. Exact names win over aliases. An alias shared by different agents is ambiguous. If the highest-priority definition for the resolved name is invalid, the alias can't select a fallback. |
 | `tools` | Strict child tool allowlist. Named extension tools must also have their provider loaded. `mcp:` entries select direct MCP tools from `pi-mcp-adapter` when it is installed, and from Pi's built-in MCP otherwise. |
 | `excludeTools` | Optional child tool deny-list applied after normal tool resolution. With an explicit `tools` allowlist, matching names are removed; when `tools` is omitted, the names are excluded from the child session's default tool set. Unknown names are ignored by Pi without making the agent definition invalid. |
 | `allowNestedSubagents` | Set `true` to give the child the nine subagent tools without making omitted `tools` an allowlist. Inherited depth and capability ceilings remain authoritative. |
@@ -495,7 +495,7 @@ Field notes:
 | `extensions` | Omitted means a background child loads the parent's ambient extensions; empty means no ambient extensions; list values load exactly those extensions. Foreground children never load ambient extensions, so for them only listed values apply. |
 | `subagentOnlyExtensions` | Extension paths loaded only in this agent's child sessions. Tools registered there are unavailable to the main agent unless also installed through normal Pi extension configuration. |
 | `model` | Default model. Bare ids prefer the current provider when possible, then unique registry matches. On the two Claude Code adapters this is Claude Code's own alias or id, and a trailing `:level` picks the effort. |
-| `thinking` | One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `false`. Appended as a `:level` suffix at runtime unless a suffix is already present; invalid values are reported as agent discovery diagnostics. On the two Claude Code adapters it becomes `--effort`, and a suffix on `model` wins over it. |
+| `thinking` | One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Set `false` to opt out of `subagents.defaultThinking`. The level becomes a `:level` suffix or Claude Code's `--effort`. An existing suffix on `model` wins. Agent discovery reports invalid values. |
 | `systemPromptMode` | `replace` by default; `append` keeps Pi's base prompt. |
 | `inheritProjectContext` | Keeps or strips inherited repository instruction blocks. |
 | `inheritGlobalContext` | Keeps or strips the operator's global context file from the Pi config agent directory (e.g. `~/.pi/agent/AGENTS.md`). It has an effect only when `inheritProjectContext` is `true`; otherwise all context files are already disabled. |

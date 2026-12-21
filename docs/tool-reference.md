@@ -370,7 +370,7 @@ subagent_agent_edit({ op: "disable", agent: "reviewer" })
 - `create` needs `config.name` and `config.description`. It reads `config.scope` (`user`, the default, or `project`), not `agentScope`. `config.name` is the local name; `config.package` registers the runtime name as `{package}.{name}`.
 - `config.tools`, `config.skills` and `config.reads` take one comma-separated string, such as `"read, grep, bash"`, not a list; `false` clears them.
 - `config.aliases` takes a comma-separated string, a list, or `false` to clear them.
-- `update` and `delete` take the runtime name, and `agentScope` only when that name exists in several scopes. Set an optional string field to `false` or `""` to clear it. A malformed higher-precedence definition blocks the operation instead of resolving a lower-precedence same-named file.
+- `update` and `delete` take the runtime name, and `agentScope` only when that name exists in several scopes. Set an optional string field to `false` or `""` to clear it. If the highest-priority definition for that name in scope is invalid, neither operation falls back to another file.
 - `eject`, `disable`, `enable` and `reset` are for builtin agents; see [agents.md](agents.md#overriding-builtins).
 
 ### `subagent_refine`
