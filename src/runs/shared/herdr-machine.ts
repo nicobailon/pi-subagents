@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExternalProcessStatus, HerdrCoreLocalMachineReference, HerdrCoreRemoteMachineReference, HerdrLocalMachineReference, HerdrMachineReference, PlacementMachineReference } from "../../shared/types.ts";
+import type { AgentConfig } from "../../agents/agents.ts";
 import { getAgentDir, getProjectConfigDir } from "../../shared/utils.ts";
 import { CODE_OWNED_EXTERNAL_CLI_ADAPTER_IDS } from "./external-cli-contract.ts";
 import type { runExternalCli } from "./external-cli-runner.ts";
@@ -212,11 +213,28 @@ function readMachineSettings(cwd: string, keys: readonly string[]): MachineSetti
 	return { ...user, ...project };
 }
 
-function localRexPlacement(): { placement?: "floating"; retainCompleted?: number } {
+function userRexSettings() {
 	const { subagents } = readJsonObject(path.join(getAgentDir(), "settings.json"));
-	const rex = (subagents as { rex?: { placement?: unknown; retainCompleted?: unknown } } | null)?.rex;
-	if (rex === undefined) return {};
+	const rex = (subagents as { rex?: { enabled?: unknown; placement?: unknown; retainCompleted?: unknown } } | null)?.rex;
+	if (rex === undefined) return undefined;
 	if (!rex || typeof rex !== "object" || Array.isArray(rex)) throw new Error("Expected subagents.rex to be an object.");
+	return rex;
+}
+
+/** Call only after explicit launch and agent machine choices. A Rex ancestor does not own a nested Herdr terminal. */
+export function defaultRexMachine(agent: Partial<AgentConfig>, run: {
+	context?: string; worktree?: boolean; fast?: boolean; toolBudget?: unknown; outputSchema?: unknown; bindings?: unknown; nested?: boolean;
+}, env: NodeJS.ProcessEnv = process.env): "local" | undefined {
+	if (process.platform === "win32" || !env.REX_BLOCK?.trim() || env.HC_TERMINAL_ID?.trim() || (env.HERDR_ENV === "1" && env.HERDR_PANE_ID?.trim())) return;
+	if (agent.runner && agent.runner.type !== "pi" || agent.launcher || agent.override?.fields?.includes("machine")) return;
+	if (run.context === "fork" || run.worktree || run.nested || run.bindings || run.toolBudget || run.outputSchema || (run.fast ?? agent.fast)) return;
+	if (agent.toolBudget || agent.permissions || agent.mcpDirectTools?.length || agent.extensions?.length || agent.allowNestedSubagents) return;
+	return userRexSettings()?.enabled === true ? "local" : undefined;
+}
+
+function localRexPlacement(): { placement?: "floating"; retainCompleted?: number } {
+	const rex = userRexSettings();
+	if (!rex) return {};
 	if (rex.placement === undefined || rex.placement === "window") return {};
 	if (rex.placement !== "floating") throw new Error("Expected subagents.rex.placement to be 'window' or 'floating'.");
 	const limit = rex.retainCompleted;

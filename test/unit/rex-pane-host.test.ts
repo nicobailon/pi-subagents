@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { localMachineAccess } from "../../src/runs/shared/local-machine-access.ts";
 import { placedRunJournalDir } from "../../src/runs/shared/placed-run-owner.ts";
 import { REX_BUNDLE_BIN } from "../../src/runs/shared/rex-machine.ts";
-import { formatHerdrMachineRunnerUnsupported, resolveMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
+import { defaultRexMachine, formatHerdrMachineRunnerUnsupported, resolveMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
 import { closeOwnedRexPane, connectRex, retainCompletedRexPane, rexPaneHost, RexPlacedRunOwner, rexTabTitle } from "../../src/runs/shared/rex-pane-host.ts";
 import type { RexMachineReference } from "../../src/shared/types.ts";
 
@@ -204,6 +204,29 @@ describe("machine 'local' resolution", { skip: process.platform === "win32" }, (
 		assert.deepEqual(placement, { machine: { provider: "rex", id: "local", session, server: "unix:///tmp/fake-rex.sock", cwd: path.join(dir, "repo") } });
 		assert.deepEqual(fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n"), [`--autostart=false -S unix:///tmp/fake-rex.sock session inspect ${session} --json`]);
 		assert.equal(fs.readFileSync(path.join(dir, "selectors"), "utf8").trim(), "unset unset unset");
+	});
+
+	it("opts compatible Pi launches into local placement only in Rex", () => {
+		const restore = withEnv({ PI_CODING_AGENT_DIR: dir });
+		try {
+			const configure = (enabled: unknown) => fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ subagents: { rex: { enabled } } }));
+			for (const value of [undefined, false, "true"]) {
+				configure(value);
+				assert.equal(defaultRexMachine({}, {}, insideRex), undefined);
+			}
+			configure(true);
+			assert.equal(defaultRexMachine({}, { context: "fresh" }, insideRex), "local");
+			for (const env of [{}, { ...insideRex, HERDR_ENV: "1", HERDR_PANE_ID: "p" }, { ...insideRex, HC_TERMINAL_ID: "t" }]) {
+				assert.equal(defaultRexMachine({}, {}, env), undefined);
+			}
+			for (const run of [{ context: "fork" }, { worktree: true }, { nested: true }, { fast: true }, { outputSchema: {} }, { toolBudget: {} }]) {
+				assert.equal(defaultRexMachine({}, run, insideRex), undefined);
+			}
+			assert.equal(defaultRexMachine({ runner: { type: "external-cli", command: "codex" } }, {}, insideRex), undefined);
+			assert.equal(defaultRexMachine({ runner: { type: "external-job", provider: "remote" } }, {}, insideRex), undefined);
+			assert.equal(defaultRexMachine({ launcher: "custom" }, {}, insideRex), undefined);
+			assert.equal(defaultRexMachine({ extensions: ["local.ts"] }, {}, insideRex), undefined);
+		} finally { restore(); }
 	});
 
 	it("resolves floating placement from the parent block, never from the active tab", () => {

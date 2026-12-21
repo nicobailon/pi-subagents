@@ -122,7 +122,7 @@ import { inspectSubagentStatus } from "../background/run-status.ts";
 import { getExternalJobProvider } from "../../api/external-job-provider.ts";
 import { externalJobFollowUpRequestDigest, externalJobFollowUpRequestId, externalJobFollowUpRunId, externalJobPromptDigest, externalJobStableJson } from "../shared/external-job-runner.ts";
 import { externalCliReceiptMetadata, normalizeExternalCliRunnerStatus } from "../shared/external-cli-contract.ts";
-import { formatHerdrMachineRunnerUnsupported, resolveMachinePlacement } from "../shared/herdr-machine.ts";
+import { defaultRexMachine, formatHerdrMachineRunnerUnsupported, resolveMachinePlacement } from "../shared/herdr-machine.ts";
 import { checkRequiredRunnerLauncher, lookupRunnerLauncher, REQUIRE_LAUNCHER_SCOPE_ERROR, resolveAgentRunnerLauncher } from "../shared/runner-launcher.ts";
 import { applyForceTopLevelAsyncOverride } from "../background/top-level-async.ts";
 import { handleMissionAction, MISSION_ACTIONS } from "../../missions/actions.ts";
@@ -4450,7 +4450,11 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 		};
 	}
 	let foregroundMachine: import("../../shared/types.ts").PlacementMachineReference | undefined;
-	const requestedMachine = params.machine ?? agentConfig.machine;
+	const requestedMachine = params.machine ?? agentConfig.machine ?? defaultRexMachine(agentConfig, {
+		context: contextPolicy.contextForAgent(params.agent!), worktree: params.worktree, fast: params.fast,
+		toolBudget: data.toolBudget ?? data.configToolBudget, outputSchema: params.outputSchema, bindings: params.extensionBindings,
+		nested: Boolean(deps.childRuntime?.depth),
+	});
 	const requiredExtensions = data.requiredExtensions ?? deps.childRuntime?.requiredExtensions ?? resolveRequiredChildExtensions(data.parentPiSessionId);
 	if (requestedMachine) {
 		try {
