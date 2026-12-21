@@ -79,4 +79,13 @@ describe("windows manifest reads and runtime removal", { skip: process.platform 
 		const dir = await createPlacedRuntimeDir({} as never, "run-acl-0001");
 		try { assert.equal(fs.existsSync(dir), true); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 	});
+	it("ignores deny entries that restrict access instead of exposing the directory", () => {
+		assert.doesNotThrow(() => assertWindowsPrivateDir("C:\\tmp\\x", () => "C:\\tmp\\x BUILTIN\\Users:(DENY)(WDAC)\n"));
+	});
+	it("removes the runtime directory when the ACL check fails", async () => {
+		const savedPath = process.env.PATH;
+		process.env.PATH = "";
+		try { await assert.rejects(() => createPlacedRuntimeDir({} as never, "run-acl-fail"), /Could not read the ACL/u); } finally { process.env.PATH = savedPath; }
+		assert.deepEqual(fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("pi-subagents-herdr-run-acl-fail")), []);
+	});
 });

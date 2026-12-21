@@ -64,6 +64,8 @@ const WIDE_ACL_PRINCIPALS = new Set(["everyone", "users", "authenticated users",
 export function assertWindowsPrivateDir(dir: string, readAcl: (dir: string) => string = readWindowsAcl): void {
 	if (process.platform !== "win32") return;
 	const wide = readAcl(dir).split(/\r?\n/u)
+		// A deny entry restricts access instead of exposing the directory.
+		.filter((line) => !/\(DENY\)/iu.test(line))
 		.map((line) => { const index = line.indexOf(":("); return index < 0 ? "" : line.slice(0, index).trim(); })
 		.map((name) => (name.includes("\\") ? name.slice(name.lastIndexOf("\\") + 1) : name).toLowerCase())
 		.filter((name) => WIDE_ACL_PRINCIPALS.has(name));
@@ -80,7 +82,7 @@ function readWindowsAcl(dir: string): string {
 
 export async function createPlacedRuntimeDir(access: PlacementMachineAccess, runId: string): Promise<string> {
 	// No sh on Windows: mkdtemp makes the same run-private directory, and os.tmpdir() is the documented equivalent of ${TMPDIR:-/tmp}.
-	if (process.platform === "win32") { const dir = fs.mkdtempSync(path.join(os.tmpdir(), `pi-subagents-herdr-${runId}-`)); assertWindowsPrivateDir(dir); return dir; }
+	if (process.platform === "win32") { const dir = fs.mkdtempSync(path.join(os.tmpdir(), `pi-subagents-herdr-${runId}-`)); try { assertWindowsPrivateDir(dir); } catch (error) { fs.rmSync(dir, { recursive: true, force: true }); throw error; } return dir; }
 	const result = await access.runAsync(access.shellCommand("umask 077; mktemp -d \"${TMPDIR:-/tmp}/pi-subagents-herdr-$1-XXXXXXXX\"", [runId]), { timeout: 10_000, maxBuffer: 4096 }); if (result.error) throw new Error(`Could not provision a run-private remote bridge runtime directory: ${result.error.message}`, { cause: result.error }); const value = result.stdout.trim(); if (result.status !== 0 || !path.posix.isAbsolute(value) || value.includes("\n")) throw new Error("Could not provision a run-private remote bridge runtime directory."); return value;
 }
 // Already-gone counts as removed: the placed child deletes its own runtime directory on session
