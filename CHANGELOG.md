@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `/subagents-inspect-rpc` now inspects foreground and nested foreground runs owned by the current session, in addition to async runs, giving RPC hosts a path-free transcript window without reading `.jsonl` files directly. Foreign foreground runs fail with `foreign_session`, and nested session files use the same trusted-root and ownership validation as nested resume. Thanks to [@gabrielkofreitag](https://github.com/gabrielkofreitag) for #3541 (#3579).
+
 ### Fixed
 
 - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).

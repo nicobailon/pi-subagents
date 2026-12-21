@@ -194,15 +194,18 @@ Inspection properties:
 
 - Read-only and on demand: nothing is persisted, broadcast, or added to
   notification details; every request re-reads canonical run artifacts after
-  the same reconciliation the status action performs.
+  the same reconciliation the status action performs. Works for async,
+  foreground, and nested foreground runs owned by the current session.
 - Session-scoped: runs owned by another session fail with `foreign_session`;
-  unknown ids fail with `not_found`; cleaned-up artifacts fail with `stale`.
+  unknown run or child ids fail with `not_found`; cleaned-up async artifacts
+  fail with `stale`.
 - Bounded: per-field string caps, a message-count cap (`--lines`, max 200), and
   a hard 64 KB serialized budget with explicit `truncated` markers.
 - No filesystem paths appear in the reply.
 - `task` is the child session's first user message and is only populated when
-  it is genuinely attributable (fresh-context child whose session file fits the
-  read window); forked children omit it.
+  it is genuinely attributable (a fresh-context child whose session file fits
+  the read window); forked children and runs without recorded context (such as
+  nested foreground summaries) omit it.
 - `resolvedModel` (`{ provider, model }`) is the pair Pi recorded on the
   inspected child's latest own assistant reply, never the requested model. It is
   absent before the first reply, for run-level inspection of a multi-step or
