@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
@@ -56,9 +57,30 @@ export async function discoverPlacedBridgeManifest(access: PlacementMachineAcces
 /** A short hash names a runtime directory under /tmp, so /tmp/pi-subagents-herdr-<hash>-XXXXXXXX/bridge.sock (57 bytes) fits the 103-byte macOS socket path limit for any run id. */
 export function hashedRuntimeDirName(runId: string): string { return createHash("sha256").update(runId).digest("hex").slice(0, 12); }
 
+/** Broad principals that would expose the manifest identity and the pipe name to other users of the machine. */
+const WIDE_ACL_PRINCIPALS = new Set(["everyone", "users", "authenticated users", "interactive", "s-1-1-0", "s-1-5-11", "s-1-5-32-545", "s-1-5-4"]);
+
+/** A runtime directory under %TEMP% is private only if no broad principal can read it; Windows ignores the POSIX 0700/0600 modes. */
+export function assertWindowsPrivateDir(dir: string, readAcl: (dir: string) => string = readWindowsAcl): void {
+	if (process.platform !== "win32") return;
+	const wide = readAcl(dir).split(/\r?\n/u)
+		.map((line) => { const index = line.indexOf(":("); return index < 0 ? "" : line.slice(0, index).trim(); })
+		.map((name) => (name.includes("\\") ? name.slice(name.lastIndexOf("\\") + 1) : name).toLowerCase())
+		.filter((name) => WIDE_ACL_PRINCIPALS.has(name));
+	if (wide.length) throw new Error(`Refusing a runtime directory whose ACL grants access to ${wide.join(", ")}: '${dir}'.`);
+}
+
+/** icacls prints one principal per line, and falls back to a SID when an account cannot be resolved. */
+function readWindowsAcl(dir: string): string {
+	const result = spawnSync("icacls", [dir], { encoding: "utf8", timeout: 15_000 });
+	if (result.error) throw new Error(`Could not read the ACL of '${dir}': ${result.error.message}`, { cause: result.error });
+	if (result.status !== 0) throw new Error(`Could not read the ACL of '${dir}': ${(result.stderr ?? "").trim()}`);
+	return result.stdout;
+}
+
 export async function createPlacedRuntimeDir(access: PlacementMachineAccess, runId: string): Promise<string> {
 	// No sh on Windows: mkdtemp makes the same run-private directory, and os.tmpdir() is the documented equivalent of ${TMPDIR:-/tmp}.
-	if (process.platform === "win32") return fs.mkdtempSync(path.join(os.tmpdir(), `pi-subagents-herdr-${runId}-`));
+	if (process.platform === "win32") { const dir = fs.mkdtempSync(path.join(os.tmpdir(), `pi-subagents-herdr-${runId}-`)); assertWindowsPrivateDir(dir); return dir; }
 	const result = await access.runAsync(access.shellCommand("umask 077; mktemp -d \"${TMPDIR:-/tmp}/pi-subagents-herdr-$1-XXXXXXXX\"", [runId]), { timeout: 10_000, maxBuffer: 4096 }); if (result.error) throw new Error(`Could not provision a run-private remote bridge runtime directory: ${result.error.message}`, { cause: result.error }); const value = result.stdout.trim(); if (result.status !== 0 || !path.posix.isAbsolute(value) || value.includes("\n")) throw new Error("Could not provision a run-private remote bridge runtime directory."); return value;
 }
 // Already-gone counts as removed: the placed child deletes its own runtime directory on session

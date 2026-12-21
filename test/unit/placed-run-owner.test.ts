@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { discoverPlacedBridgeManifest, readLocalManifestText, removePlacedRuntimeDir } from "../../src/runs/shared/placed-run-owner.ts";
+import { assertWindowsPrivateDir, createPlacedRuntimeDir, discoverPlacedBridgeManifest, readLocalManifestText, removePlacedRuntimeDir } from "../../src/runs/shared/placed-run-owner.ts";
 import { localMachineAccess } from "../../src/runs/shared/local-machine-access.ts";
 import type { PlacementCommandResult, PlacementMachineAccess } from "../../src/runs/shared/placement-host.ts";
 
@@ -69,5 +69,14 @@ describe("windows manifest reads and runtime removal", { skip: process.platform 
 			assert.throws(() => removePlacedRuntimeDir(localMachineAccess(), outside), /outside the temp directory/u);
 			assert.equal(fs.existsSync(outside), true);
 		} finally { fs.rmSync(parent, { recursive: true, force: true }); }
+	});
+	it("refuses a runtime directory whose ACL grants access to a broad principal", () => {
+		assert.throws(() => assertWindowsPrivateDir("C:\\tmp\\x", () => "C:\\tmp\\x BUILTIN\\Users:(OI)(CI)(F)\n"), /users/u);
+		assert.throws(() => assertWindowsPrivateDir("C:\\tmp\\x", () => "S-1-1-0:(F)\n"), /s-1-1-0/u);
+		assert.doesNotThrow(() => assertWindowsPrivateDir("C:\\tmp\\x", () => "C:\\tmp\\x NT AUTHORITY\\SYSTEM:(F)\n                              BUILTIN\\Administrators:(F)\n                              BOYCE\\1:(F)\n"));
+	});
+	it("accepts the real %TEMP% runtime directory on this machine", async () => {
+		const dir = await createPlacedRuntimeDir({} as never, "run-acl-0001");
+		try { assert.equal(fs.existsSync(dir), true); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 });
