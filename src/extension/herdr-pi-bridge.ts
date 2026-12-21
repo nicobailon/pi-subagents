@@ -173,9 +173,18 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 		for (const candidate of [socketPath, manifestPath]) {
 			try { const stat = fs.lstatSync(candidate); if (stat.isSymbolicLink()) throw new Error(`Refusing symlink at '${candidate}'.`); fs.rmSync(candidate, { force: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 		}
-		server.listen(socketPath, () => { if (process.platform !== "win32") fs.chmodSync(socketPath, 0o600); });
-		fs.writeFileSync(manifestPath, JSON.stringify({ protocol: HERDR_PI_PROTOCOL, packageVersion: packageJson.version, runId, socketPath, nativeSessionId, pid: process.pid }), { mode: 0o600, flag: "wx" });
-		sendReady(ctx);
+		server.once("error", (error) => {
+			// A pipe that never listened leaves no manifest behind, and its cause surfaces instead of an unhandled error event.
+			try { fs.rmSync(manifestPath, { force: true }); } catch {}
+			try { fs.rmSync(runDir, { recursive: true, force: true }); } catch {}
+			throw error;
+		});
+		server.listen(socketPath, () => {
+			if (process.platform !== "win32") fs.chmodSync(socketPath, 0o600);
+			// The manifest claims a live bridge only once the endpoint accepts connections.
+			fs.writeFileSync(manifestPath, JSON.stringify({ protocol: HERDR_PI_PROTOCOL, packageVersion: packageJson.version, runId, socketPath, nativeSessionId, pid: process.pid }), { mode: 0o600, flag: "wx" });
+			sendReady(ctx);
+		});
 	});
 	on("message_end", (event) => {
 		const message = boundedMessage(event.message as AgentMessage);

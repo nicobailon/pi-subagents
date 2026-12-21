@@ -19,7 +19,8 @@ export function readLocalManifestText(runtimeDir: string): string {
 	const file = path.join(runtimeDir, "manifest.json");
 	try {
 		const stat = fs.lstatSync(file);
-		if (!stat.isFile() || stat.isSymbolicLink()) return "";
+		if (stat.isSymbolicLink()) throw new Error(`Refusing symlink at '${file}'.`);
+		if (!stat.isFile()) throw new Error(`The bridge manifest at '${file}' is not a plain file.`);
 		return fs.readFileSync(file, "utf8");
 	} catch (error) {
 		// A missing manifest is the normal "child not up yet" state; any other read failure keeps its cause.
@@ -66,6 +67,7 @@ export function removePlacedRuntimeDir(access: PlacementMachineAccess, runtimeDi
 	// Same two guards the sh script makes: only an owned name, only a plain directory, and a gone one is already removed.
 	if (process.platform === "win32") {
 		if (!path.basename(runtimeDir).startsWith("pi-subagents-herdr-")) throw new Error("Refusing to remove a runtime directory that is not run-private.");
+		if (path.dirname(path.resolve(runtimeDir)) !== path.resolve(os.tmpdir())) throw new Error("Refusing to remove a runtime directory outside the temp directory.");
 		try { const stat = fs.lstatSync(runtimeDir); if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Refusing to remove a runtime directory that is not a plain directory."); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
 		fs.rmSync(runtimeDir, { recursive: true, force: true });
 		return;
