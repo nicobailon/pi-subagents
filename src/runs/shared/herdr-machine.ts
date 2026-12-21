@@ -8,6 +8,7 @@ import { CODE_OWNED_EXTERNAL_CLI_ADAPTER_IDS } from "./external-cli-contract.ts"
 import type { runExternalCli } from "./external-cli-runner.ts";
 import { herdrLocalEnv, parseHerdrEndpoint } from "./herdr-connection.ts";
 import { REX_LOCAL_MACHINE, resolveLocalLaunchCwd, resolveRexLocalPlacement } from "./rex-machine.ts";
+import { resolvePermissionRules, type PermissionConfig } from "./permissions.ts";
 export { shellQuoteRemote as shellQuote } from "./herdr-connection.ts";
 
 /**
@@ -223,12 +224,14 @@ function userRexSettings() {
 
 /** Call only after explicit launch and agent machine choices. A Rex ancestor does not own a nested Herdr terminal. */
 export function defaultRexMachine(agent: Partial<AgentConfig>, run: {
+	permissions?: PermissionConfig; hasRequiredExtensions?: boolean;
 	context?: string; worktree?: boolean; fast?: boolean; toolBudget?: unknown; outputSchema?: unknown; bindings?: unknown; nested?: boolean;
 }, env: NodeJS.ProcessEnv = process.env): "local" | undefined {
 	if (process.platform === "win32" || !env.REX_BLOCK?.trim() || env.HC_TERMINAL_ID?.trim() || (env.HERDR_ENV === "1" && env.HERDR_PANE_ID?.trim())) return;
 	if (agent.runner && agent.runner.type !== "pi" || agent.launcher || agent.override?.fields?.includes("machine")) return;
 	if (run.context === "fork" || run.worktree || run.nested || run.bindings || run.toolBudget || run.outputSchema || (run.fast ?? agent.fast)) return;
-	if (agent.toolBudget || agent.permissions || agent.mcpDirectTools?.length || agent.extensions?.length || agent.allowNestedSubagents) return;
+	if (agent.toolBudget || agent.mcpDirectTools?.length || agent.extensions?.length || agent.allowNestedSubagents) return;
+	if (run.hasRequiredExtensions || resolvePermissionRules(run.permissions, agent.permissions)) return;
 	return userRexSettings()?.enabled === true ? "local" : undefined;
 }
 

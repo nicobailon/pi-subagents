@@ -1212,7 +1212,10 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
 	const buildSeqStep = (s: SequentialStep, sessionFile?: string, behaviorCwd?: string, progressPrecreated = false, resolvedBehavior?: ResolvedStepBehavior, flatIndex?: number, parallelOutputNamespace?: { stepIndex: number; taskIndex?: number }, runFanoutPath?: string) => {
 		const a = agents.find((x) => x.name === s.agent)!;
 		const effectiveBehavior = resolvedBehavior ?? suppressProgressForReadOnlyTask(resolveStepBehavior(a, buildStepOverrides(s), chainSkills), s.task, originalTask);
+		const registeredExtensions = resolveRequiredChildExtensions(ctx.parentSessionId ?? ctx.currentSessionId ?? undefined);
+		const snapshots = [params.requiredExtensions, ctx.childRuntime?.requiredExtensions, registeredExtensions];
 		const requestedMachine = s.machine ?? launchMachine ?? a.machine ?? defaultRexMachine(a, {
+			permissions: ctx.permissions, hasRequiredExtensions: snapshots.some((snapshot) => snapshot?.length),
 			context: params.contextForAgent?.(s.agent), worktree: s.worktree, fast: s.fast ?? params.fast,
 			toolBudget: s.toolBudget ?? params.toolBudget ?? params.configToolBudget, outputSchema: effectiveBehavior.outputSchema,
 			nested: Boolean(ctx.childRuntime?.depth),
@@ -1223,9 +1226,8 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
 		if (machineUnsupported) throw new AsyncStartValidationError(machineUnsupported);
 		const launcherError = runnerLauncherPlacementError(a, requestedMachine);
 		if (launcherError) throw new AsyncStartValidationError(launcherError);
-		const registeredExtensions = resolveRequiredChildExtensions(ctx.parentSessionId ?? ctx.currentSessionId ?? undefined);
 		try {
-			assertRequiredChildExtensionsAdmitted([params.requiredExtensions, ctx.childRuntime?.requiredExtensions, registeredExtensions], { agent: a.name, runnerType: a.runner?.type, machine: requestedMachine });
+			assertRequiredChildExtensionsAdmitted(snapshots, { agent: a.name, runnerType: a.runner?.type, machine: requestedMachine });
 		} catch (error) {
 			throw new AsyncStartValidationError(error instanceof Error ? error.message : String(error));
 		}
@@ -2041,7 +2043,10 @@ export function executeAsyncSingle(
 		return formatAsyncStartError("single", error instanceof Error ? error.message : String(error));
 	}
 	const runnerCwd = resolveChildCwd(ctx.cwd, cwd);
+	const registeredExtensions = resolveRequiredChildExtensions(ctx.parentSessionId ?? ctx.currentSessionId ?? undefined);
+	const snapshots = [params.requiredExtensions, ctx.childRuntime?.requiredExtensions, registeredExtensions];
 	const requestedMachine = params.machine ?? agentConfig.machine ?? defaultRexMachine(agentConfig, {
+		permissions: ctx.permissions, hasRequiredExtensions: snapshots.some((snapshot) => snapshot?.length),
 		context: params.context, worktree: params.worktree, fast: params.fast, toolBudget: params.toolBudget ?? params.configToolBudget,
 		outputSchema: params.structuredOutputSchema, bindings: extensionBindings ?? params.requireLauncher, nested: Boolean(ctx.childRuntime?.depth),
 	});
@@ -2059,9 +2064,8 @@ export function executeAsyncSingle(
 		// The launch records the digest it checked, not a second hash of an agent file that may have changed since.
 		agentConfig = { ...agentConfig, definitionDigest: required.definitionDigest };
 	}
-	const registeredExtensions = resolveRequiredChildExtensions(ctx.parentSessionId ?? ctx.currentSessionId ?? undefined);
 	try {
-		assertRequiredChildExtensionsAdmitted([params.requiredExtensions, ctx.childRuntime?.requiredExtensions, registeredExtensions], { agent: agentConfig.name, runnerType: agentConfig.runner?.type, machine: requestedMachine });
+		assertRequiredChildExtensionsAdmitted(snapshots, { agent: agentConfig.name, runnerType: agentConfig.runner?.type, machine: requestedMachine });
 	} catch (error) {
 		return formatAsyncStartError("single", error instanceof Error ? error.message : String(error));
 	}

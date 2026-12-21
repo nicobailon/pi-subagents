@@ -4450,12 +4450,13 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 		};
 	}
 	let foregroundMachine: import("../../shared/types.ts").PlacementMachineReference | undefined;
+	const requiredExtensions = data.requiredExtensions ?? deps.childRuntime?.requiredExtensions ?? resolveRequiredChildExtensions(data.parentPiSessionId);
 	const requestedMachine = params.machine ?? agentConfig.machine ?? defaultRexMachine(agentConfig, {
+		permissions: deps.config.permissions, hasRequiredExtensions: Boolean(requiredExtensions.length),
 		context: contextPolicy.contextForAgent(params.agent!), worktree: params.worktree, fast: params.fast,
 		toolBudget: data.toolBudget ?? data.configToolBudget, outputSchema: params.outputSchema, bindings: params.extensionBindings,
 		nested: Boolean(deps.childRuntime?.depth),
 	});
-	const requiredExtensions = data.requiredExtensions ?? deps.childRuntime?.requiredExtensions ?? resolveRequiredChildExtensions(data.parentPiSessionId);
 	if (requestedMachine) {
 		try {
 			assertRequiredChildExtensionsAdmitted([requiredExtensions], { agent: agentConfig.name, runnerType: agentConfig.runner?.type, machine: requestedMachine });

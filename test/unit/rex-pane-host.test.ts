@@ -273,6 +273,11 @@ describe("machine 'local' resolution", { skip: process.platform === "win32" }, (
 			}
 			configure(true);
 			assert.equal(defaultRexMachine({}, { context: "fresh" }, insideRex), "local");
+			const permissions = { rules: { edit: "deny" as const } };
+			assert.equal(defaultRexMachine({}, { permissions }, insideRex), undefined);
+			assert.equal(defaultRexMachine({ permissions: { edit: "ask" } }, {}, insideRex), undefined);
+			assert.equal(defaultRexMachine({ permissions: { edit: "allow" } }, { permissions }, insideRex), "local");
+			assert.equal(defaultRexMachine({}, { hasRequiredExtensions: true }, insideRex), undefined);
 			for (const env of [{}, { ...insideRex, HERDR_ENV: "1", HERDR_PANE_ID: "p" }, { ...insideRex, HC_TERMINAL_ID: "t" }]) {
 				assert.equal(defaultRexMachine({}, {}, env), undefined);
 			}
