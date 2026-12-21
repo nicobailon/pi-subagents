@@ -18,6 +18,7 @@ import { HerdrPiFrameDecoder, encodeHerdrPiFrame, HERDR_PI_MAX_FRAME_BYTES, HERD
 import { parseHerdrEndpoint } from "../../src/runs/shared/herdr-connection.ts";
 import { formatHerdrMachineRunnerUnsupported, resolveHerdrMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
 import { buildRunnerChildLaunch } from "../../src/runs/background/runner-child-launch.ts";
+import { createPlacedRuntimeDir, discoverPlacedBridgeManifest, removePlacedRuntimeDir } from "../../src/runs/shared/placed-run-owner.ts";
 import { runChildSession } from "../../src/runs/background/run-child-session.ts";
 import { getAgentDir } from "../../src/shared/utils.ts";
 import registerHerdrPiBridge, { assertMachineLoadsSubagentOnlyExtensions, resolveRemoteHerdrResources } from "../../src/extension/herdr-pi-bridge.ts";
@@ -310,6 +311,8 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 			["git agent, user https string", undefined, ["https://github.com/a/b.git"], "admitted", { agent: "git-worker" }],
 			["git agent, project https extensions [] over a user git string", [{ source: "https://github.com/a/b", extensions: [] }], ["git:github.com/a/b"], "refused", { agent: "git-worker" }],
 			["local paths next to a user string", undefined, ["./local-ext", "~/other-ext", "/abs/ext", "npm:pi-lens"], "admitted"],
+			// A Windows absolute path carries a colon (the drive letter), so it must not be read as a scheme source.
+			["windows drive path next to a user string", undefined, ["F:/github/ext", "C:\\ext", "npm:pi-lens"], "admitted"],
 			["an unreadable source in an untrusted project", [" npm:pi-lens"], ["npm:pi-lens"], "admitted", { trusted: false }],
 			// Pi reads each of these sources as a different package than a plain reading would, or as the same package under another spelling.
 			["user ' npm:pi-lens' with a leading space", undefined, [" npm:pi-lens"], "unreadable"],
@@ -645,5 +648,30 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		for (const mode of ["exact", "empty", "mismatch"] as const) { const { owner, calls } = make(mode); await owner.cleanup(true); await owner.cleanup(true); assert.equal(calls.filter((value) => value === "pane.close").length, 1); assert.equal(calls.filter((value) => value === "remove").length, 1); }
 		const uncertain = make("occupied"); await assert.rejects(uncertain.owner.cleanup(true), /uncertain/u); assert.equal(uncertain.calls.includes("pane.close"), false); assert.equal(uncertain.calls.filter((value) => value === "remove").length, 1);
 		const removal = make("exact", true); const concurrent = await Promise.allSettled([removal.owner.cleanup(true), removal.owner.cleanup(true), removal.owner.cleanup(true)]); assert.equal(concurrent.every((result) => result.status === "rejected" && /remove failed/u.test(String(result.reason))), true); await assert.rejects(removal.owner.cleanup(true), /remove failed/u); assert.equal(removal.calls.filter((value) => value === "pane.close").length, 1); assert.equal(removal.calls.filter((value) => value === "remove").length, 1);
+	});
+});
+
+describe("Windows named-pipe bridge", () => {
+	it("discovers a named pipe through manifest.json, exchanges a frame and removes its runtime directory", { skip: process.platform !== "win32" }, async () => {
+		const runId = "win32-pipe-0001";
+		const runtimeDir = await createPlacedRuntimeDir({} as never, runId);
+		const socketPath = `\\\\.\\pipe\\pi-subagents-bridge-${runId}`;
+		const server = net.createServer((socket) => { socket.once("data", (chunk) => socket.write(`echo:${chunk.toString()}`)); });
+		await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socketPath, () => resolve()); });
+		try {
+			fs.writeFileSync(path.join(runtimeDir, "manifest.json"), JSON.stringify({ protocol: 1, packageVersion: "0.0.0-test", runId, socketPath, nativeSessionId: "native-1", pid: process.pid }));
+			const manifest = await discoverPlacedBridgeManifest({} as never, runId, runtimeDir);
+			assert.equal(manifest.socketPath, socketPath);
+			const frame = await new Promise<string>((resolve, reject) => {
+				const client = net.createConnection(socketPath, () => client.write("ping"));
+				client.once("data", (chunk) => { resolve(chunk.toString()); client.end(); });
+				client.once("error", reject);
+			});
+			assert.equal(frame, "echo:ping");
+		} finally {
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+			removePlacedRuntimeDir({} as never, runtimeDir);
+			assert.equal(fs.existsSync(runtimeDir), false);
+		}
 	});
 });

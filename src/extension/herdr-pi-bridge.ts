@@ -92,7 +92,9 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 	const runId = validateHerdrPiRunId(process.env[HERDR_PI_RUN_ENV]);
 	const runDir = process.env[HERDR_PI_RUNTIME_DIR_ENV];
 	if (!runDir || !path.isAbsolute(runDir) || fs.lstatSync(runDir).isSymbolicLink()) throw new Error("Herdr bridge runtime directory was not authoritatively provisioned.");
-	const socketPath = path.join(runDir, "bridge.sock");
+	// Windows has no unix socket files, so the bridge endpoint is a named pipe there; the parent reads whichever
+	// name the manifest carries, so both sides agree without another environment variable.
+	const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\pi-subagents-bridge-${runId}` : path.join(runDir, "bridge.sock");
 	const manifestPath = path.join(runDir, "manifest.json");
 	// An in-process SDK session (createAgentSession without a resourceLoader) runs this factory again in the same child and may
 	// start its own session, so the factory touches no files: the first session to start claims the runtime directory for the process.
@@ -171,9 +173,18 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 		for (const candidate of [socketPath, manifestPath]) {
 			try { const stat = fs.lstatSync(candidate); if (stat.isSymbolicLink()) throw new Error(`Refusing symlink at '${candidate}'.`); fs.rmSync(candidate, { force: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 		}
-		server.listen(socketPath, () => { fs.chmodSync(socketPath, 0o600); });
-		fs.writeFileSync(manifestPath, JSON.stringify({ protocol: HERDR_PI_PROTOCOL, packageVersion: packageJson.version, runId, socketPath, nativeSessionId, pid: process.pid }), { mode: 0o600, flag: "wx" });
-		sendReady(ctx);
+		server.once("error", (error) => {
+			// A pipe that never listened leaves no manifest behind, and its cause surfaces instead of an unhandled error event.
+			try { fs.rmSync(manifestPath, { force: true }); } catch {}
+			try { fs.rmSync(runDir, { recursive: true, force: true }); } catch {}
+			throw error;
+		});
+		server.listen(socketPath, () => {
+			if (process.platform !== "win32") fs.chmodSync(socketPath, 0o600);
+			// The manifest claims a live bridge only once the endpoint accepts connections.
+			fs.writeFileSync(manifestPath, JSON.stringify({ protocol: HERDR_PI_PROTOCOL, packageVersion: packageJson.version, runId, socketPath, nativeSessionId, pid: process.pid }), { mode: 0o600, flag: "wx" });
+			sendReady(ctx);
+		});
 	});
 	on("message_end", (event) => {
 		const message = boundedMessage(event.message as AgentMessage);
