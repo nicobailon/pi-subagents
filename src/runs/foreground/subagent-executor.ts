@@ -98,7 +98,7 @@ import { closeSteerInbox, consumeSteerRequests, deliverInterruptRequest, readRev
 import { createSteeringStatus, recordSteeringRequest, steeringStatus, updateSteeringTarget, waitForSteeringAction } from "../background/steering.ts";
 import { canQueueRetainedAsyncFollowUp, steerAsyncRun } from "./async-steering-action.ts";
 import {
-	formatAmbiguousWorkflowSteeringTargetIds,
+	formatBoundedWorkflowSteeringTargets,
 	resolveWorkflowForegroundSteeringTarget,
 	steerWorkflowForegroundTarget,
 	steerWorkflowRun,
@@ -6359,12 +6359,24 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						failWorkflowSteer(request, indexes ?? [0], `run became ${status.state} before steering request was consumed`);
 						return;
 					}
-					const liveControls = [...deps.state.foregroundControls.values()].filter((candidate) => candidate.parentWorkflowRunId === workflowRunId && (candidate.activeChildren?.size ?? 0) > 0);
+					const liveControls = [...deps.state.foregroundControls.values()].filter((candidate) => candidate.parentWorkflowRunId === workflowRunId
+						&& candidate.sessionId === status.sessionId
+						&& (candidate.activeChildren?.size ?? 0) > 0);
 					if (indexes === undefined) {
-						if (liveControls.length !== 1) {
-							failWorkflowSteer(request, [0], liveControls.length > 1
-								? `workflow has ${liveControls.length} live children; steer one child run ID instead: ${formatAmbiguousWorkflowSteeringTargetIds(workflowRunId, liveControls)}`
-								: "workflow child is not live in this process");
+						if (liveControls.length > 1) {
+							const targets = liveControls.map((control) => {
+								const index = status.steps?.findIndex((step) => !!step.workflowKey && step.workflowKey === control.workflowKey) ?? -1;
+								return index >= 0 ? `${index} (${control.runId})` : control.runId;
+							});
+							const listed = formatBoundedWorkflowSteeringTargets(
+								targets,
+								`run ${toolCall("subagent_status", { id: workflowRunId })} and use the 0-based index of each "Workflow child" line`,
+							);
+							failWorkflowSteer(request, [0], `workflow has ${liveControls.length} live children; steer one by index instead: ${listed}`);
+							return;
+						}
+						if (liveControls.length === 0) {
+							failWorkflowSteer(request, [0], "workflow child is not live in this process");
 							return;
 						}
 						const index = status.steps?.findIndex((step) => !!step.workflowKey && step.workflowKey === liveControls[0]!.workflowKey) ?? -1;

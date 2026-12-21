@@ -63,6 +63,43 @@ describe("foreign workflow tool steering (separate processes)", () => {
 		} finally { fs.writeFileSync(release, "go"); }
 	});
 
+	it("returns the inbox ambiguity reason and accepts an indexed retry", { timeout: 60000 }, async () => {
+		assert.ok(available && createSubagentExecutor, "fixture must not skip");
+		const releaseA = path.join(tempDir, "foreign-ambiguous-release-a");
+		const releaseB = path.join(tempDir, "foreign-ambiguous-release-b");
+		mockPi.onCall({ steps: [{ waitForPath: releaseA, jsonl: [events.assistantMessage("A done")] }] });
+		mockPi.onCall({ steps: [{ waitForPath: releaseB, jsonl: [events.assistantMessage("B done")] }] });
+		const sessionFile = path.join(tempDir, "parent-ambiguous.jsonl");
+		const ctx = makeMinimalCtx(tempDir);
+		ctx.sessionManager.getSessionFile = () => sessionFile;
+		ctx.sessionManager.getSessionId = () => "different-runtime-id-in-owner";
+		const state: any = { baseCwd: tempDir, currentSessionId: null, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null };
+		const executor = createSubagentExecutor({ pi: { events: createEventBus(), getSessionName: () => undefined }, state, config: {}, asyncByDefault: false, tempArtifactsDir: tempDir, getSubagentSessionRoot: () => tempDir, expandTilde: p => p, discoverAgents: () => ({ agents: [makeAgent("worker")] }) });
+		const launch = await executor.execute("owner-ambiguous", { workflowScript: 'return await Promise.all([runs.run("A", { agent: "worker", task: "Wait A" }), runs.run("B", { agent: "worker", task: "Wait B" })]);', async: true, mission: false }, new AbortController().signal, undefined, ctx);
+		assert.notEqual(launch.isError, true, JSON.stringify(launch));
+		const runId = launch.details.asyncId!;
+		const dir = path.join(ASYNC_DIR, runId);
+		try {
+			await waitForMockPiCall(mockPi, 0, 10000);
+			await waitForMockPiCall(mockPi, 1, 10000);
+			const status = await waitForAsyncState(runId, (candidate) => (candidate.steps?.length ?? 0) === 2, 10000) as { steps: Array<{ runId?: string }> };
+			state.foregroundControls.set("other-session-child", { runId: "other-session-child", parentWorkflowRunId: runId, sessionId: "other-session", mode: "single", startedAt: 0, updatedAt: 0, activeChildren: new Map([[0, { index: 0, agent: "worker", startedAt: 0, updatedAt: 0 }]]) });
+			const expectedTargets = status.steps.map((step, index) => `${index} (${step.runId})`);
+			const ambiguous = await hostB(sessionFile, { id: runId }, "ambiguous-foreign");
+			assert.equal(ambiguous.result.isError, true);
+			assert.ok(ambiguous.result.content[0].text.includes(`workflow has 2 live children; steer one by index instead: ${expectedTargets.join(", ")}`));
+			assert.equal(ambiguous.result.details.steering.state, "failed");
+			const retry = await hostB(sessionFile, { id: runId, index: 0, message: "Retry ambiguous child" }, "ambiguous-foreign-retry");
+			assert.notEqual(retry.result.isError, true, JSON.stringify(retry));
+			assert.equal(retry.result.details.steering.state, "delivered");
+			const steered = fs.readFileSync(path.join(mockPi.dir, "steers.jsonl"), "utf8").trim().split("\n").filter((line) => line.includes("Retry ambiguous child"));
+			assert.equal(steered.length, 1);
+			fs.writeFileSync(releaseA, "go");
+			fs.writeFileSync(releaseB, "go");
+			await waitForAsyncState(runId, (candidate) => candidate.state === "complete", 10000);
+		} finally { fs.writeFileSync(releaseA, "go"); fs.writeFileSync(releaseB, "go"); }
+	});
+
 	it("leaves an unavailable owner's request pending without reconciliation or recovery", { timeout: 20000 }, async () => {
 		const runId = "foreign-unacknowledged";
 		const dir = path.join(ASYNC_DIR, runId);
