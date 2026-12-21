@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import { Type, type StaticEncode, type TSchema } from "typebox";
 import { Compile, type Validator } from "typebox/compile";
@@ -16,7 +17,10 @@ export const REX_SSH_SESSION_LABEL = "subagents";
 const sessionInspection = Compile(Type.Object({ session_id: Type.String() }));
 const sessionList = Compile(Type.Object({ sessions: Type.Array(Type.Object({ session_id: Type.String(), label: Type.Optional(Type.String()) })) }));
 const createdWindow = Compile(Type.Object({ window_id: Type.String(), block_ids: Type.Tuple([Type.String()]) }));
-const sessionWindows = Compile(Type.Object({ windows: Type.Array(Type.Object({ window_id: Type.String(), label: Type.Optional(Type.String()), layers: Type.Array(Type.Object({ blocks: Type.Array(Type.Object({ block_id: Type.String() })) })) })) }));
+const createdLayer = Compile(Type.Object({ layer_id: Type.String({ minLength: 1 }), block_ids: Type.Tuple([Type.String({ minLength: 1 })]) }));
+const sessionBlock = Type.Object({ block_id: Type.String({ minLength: 1 }), label: Type.Optional(Type.String()) });
+const sessionLayer = Type.Object({ kind: Type.Optional(Type.String()), blocks: Type.Array(sessionBlock) });
+const sessionWindows = Compile(Type.Object({ session_id: Type.String(), windows: Type.Array(Type.Object({ window_id: Type.String(), label: Type.Optional(Type.String()), layers: Type.Array(sessionLayer) })) }));
 const blockProcess = Compile(Type.Object({ foreground: Type.Object({ pid: Type.Integer() }) }));
 const bridgeManifestPid = Compile(Type.Object({ pid: Type.Integer() }));
 
@@ -26,7 +30,7 @@ function rexAccess(): PlacementMachineAccess { return localMachineAccess({ env: 
 export function rexSshAccess(machine: Pick<RexSshMachineReference, "target">, access: PlacementMachineAccess = sshMachineAccess(machine)): PlacementMachineAccess { return { ...access, shellCommand: (script, args) => access.shellCommand(`TMPDIR=/tmp; export TMPDIR; ${script}`, args) }; }
 
 interface RexEndpoint { access: PlacementMachineAccess; bin: string; session: string; server?: string }
-export interface RexConnection extends RexEndpoint, PlacementSockets {}
+export interface RexConnection extends RexEndpoint, PlacementSockets { readonly initialBlocks?: ReadonlySet<string> }
 export interface RexPaneCandidate { present: boolean; foregroundPid?: number; bridgePid?: number }
 
 function asRexMachine(machine: PlacementMachineReference): RexMachineReference { if (machine.provider !== "rex") throw new Error("The Rex pane host only places runs on Rex machines."); return machine; }
@@ -121,7 +125,12 @@ export async function connectRex(machine: PlacementMachineReference, options: { 
 	if (inspected.status === REX_EXIT_GONE) throw new Error(`Rex session ${endpoint.session} no longer exists on the Rex server.`);
 	requireRexSuccess(inspected, "session inspect");
 	if (parseRexJson(inspected.stdout, sessionInspection, "session inspect")?.session_id !== endpoint.session) throw new Error("Rex session identity changed: the server reported a different session id.");
-	return { ...endpoint, ...endpoint.access.openSockets() };
+	const connection = { ...endpoint, ...endpoint.access.openSockets() };
+	if (isRexLocalMachine(rex) && rex.parentWindowId) {
+		const windows = parseRexJson(inspected.stdout, sessionWindows, "session inspect")?.windows;
+		if (windows) return { ...connection, initialBlocks: new Set(windows.flatMap((window) => window.layers.flatMap((layer) => layer.blocks.map((block) => block.block_id)))) };
+	}
+	return connection;
 }
 
 async function inspectBlock(connection: RexConnection, blockId: string): Promise<"present" | "gone"> {
@@ -188,6 +197,55 @@ async function openRexWindow(connection: RexConnection, label: string, cwd: stri
 	} catch (error) { return closeUntrackedRexWindow(connection, label, error instanceof Error ? error : new Error(String(error))); }
 }
 
+async function openRexLayer(connection: RexConnection, windowId: string, label: string, cwd: string, command: string[]) {
+	const call = async (method: string, input: object) => {
+		const result = await runRex(connection, ["api", "call", "-s", connection.session, method, JSON.stringify(input)], method);
+		requireRexSuccess(result, method);
+		return result.stdout;
+	};
+	const request = {
+		window_id: windowId, bounds: [0.1, 0.1, 0.8, 0.8], focus: false, idempotency_key: randomUUID(),
+		layout: { block: { flavor: "com.superlogical.terminal.shell", label, options: { cwd, command } } },
+	};
+	const create = async () => {
+		const layer = parseRexJson(await call("session.new_layer", request), createdLayer, "session.new_layer");
+		if (!layer) throw new Error("Rex session.new_layer did not return one layer and one block.");
+		return layer;
+	};
+	// Recover a lost response with the same idempotency key. Never clean up the shared window by title.
+	const layer = await create().catch(create).catch(async (failure: unknown): Promise<never> => {
+		try {
+			const initial = connection.initialBlocks;
+			if (!initial) throw new Error("No initial Rex block listing; refusing to guess which block this run opened.");
+			const inspected = await runRex(connection, ["session", "inspect", connection.session, "--json"], "session inspect");
+			if (inspected.status !== REX_EXIT_GONE) {
+				requireRexSuccess(inspected, "session inspect");
+				const session = parseRexJson(inspected.stdout, sessionWindows, "session inspect");
+				if (session?.session_id !== connection.session) throw new Error("Cannot verify the Rex session's windows.");
+				const parent = session.windows.find((window) => window.window_id === windowId);
+				const matches = parent?.layers.filter((item) => item.kind === "floating").flatMap((item) => item.blocks)
+					.filter((block) => block.label === label && !initial.has(block.block_id)) ?? [];
+				if (matches.length > 1) throw new Error(`Multiple new Rex blocks labeled ${label}; refusing to guess which one this run opened.`);
+				if (matches[0]) await closeOwnedRexPane(connection, { workspaceId: connection.session, tabId: windowId, paneId: matches[0].block_id });
+			}
+		} catch (cleanupError) {
+			throw new AggregateError([failure, cleanupError], "Rex session.new_layer failed and its block could not be safely cleaned up.", { cause: failure });
+		}
+		throw failure;
+	});
+	try {
+		await call("session.set_layer_state", { layer_id: layer.layer_id, state: "minimized" });
+	} catch (error) {
+		try {
+			await closeOwnedRexPane(connection, { workspaceId: connection.session, tabId: windowId, paneId: layer.block_ids[0] });
+		} catch (cleanupError) {
+			throw new AggregateError([error, cleanupError], "Rex session.set_layer_state failed and the child block could not be closed.", { cause: error });
+		}
+		throw error;
+	}
+	return { window_id: windowId, block_ids: layer.block_ids };
+}
+
 /** Longest name part of a Rex tab title; longer session names are cut with an ellipsis. */
 const REX_TAB_TITLE_NAME_MAX_CHARS = 40;
 
@@ -206,7 +264,7 @@ export function rexTabTitle(title: string | undefined, runId: string): string {
 
 /**
  * Rex pane host: rex CLI calls on this machine, always with an explicit session. A local child opens as a background
- * window in the parent's session; a Rex SSH child in the remote `subagents` session, with every rex call run over SSH.
+ * window or a minimized layer in its parent's window; a Rex SSH child in the remote `subagents` session.
  * Pi starts through the login shell's environment (as Rex starts any window) with the bridge variables set by
  * /usr/bin/env. There is no status subscription: a dead Pi closes the bridge socket (directly, or through the SSH
  * forward), and the reconnect that follows checks the block with `rex block call process` and fails closed.
@@ -224,7 +282,10 @@ export const rexPaneHost = {
 			pi = getPiSpawnCommand(request.args);
 			if (!path.isAbsolute(pi.command)) throw new Error("Rex placement needs an absolute Pi executable; set PI_SUBAGENT_PI_BINARY to the Pi binary path.");
 		} else pi = { command: await resolveRemotePi(connection.access, rex), args: request.args };
-		const window = await openRexWindow(connection, rexTabTitle(request.title, runId), rex.cwd, ["/usr/bin/env", ...environment.map(([name, value]) => `${name}=${value}`), pi.command, ...pi.args]);
+		const label = rexTabTitle(request.title, runId), command = ["/usr/bin/env", ...environment.map(([name, value]) => `${name}=${value}`), pi.command, ...pi.args];
+		const window = isRexLocalMachine(rex) && rex.parentWindowId
+			? await openRexLayer(connection, rex.parentWindowId, label, rex.cwd, command)
+			: await openRexWindow(connection, label, rex.cwd, command);
 		const owned = { workspaceId: connection.session, tabId: window.window_id, paneId: window.block_ids[0] };
 		await onPane(owned);
 		return { owned, terminalId: owned.paneId };

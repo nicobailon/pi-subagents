@@ -91,10 +91,21 @@ describe("Rex local placement against a private Rex server and a real Pi", { ski
 			assert.equal(aborted.status, 3);
 			assert.equal(fs.existsSync(identity.runtimeDir), false);
 
-			// A finished (not aborted) child keeps its tab, like a Herdr pane; only the bridge runtime directory goes.
-			const finished = await factory.create({ ...launch, runtime: { ...launch.runtime, runId: "rexsmoke2" } });
+			// A minimized child must still answer its parent, without creating or focusing another tab.
+			const parentWindowId = listed.active_window_id;
+			const finished = await factory.create({ ...launch, machine: { ...machine, parentWindowId }, runtime: { ...launch.runtime, runId: "rexsmoke2" } });
 			assert.ok(finished instanceof HerdrPiSession);
 			const kept = finished.identity;
+			assert.equal(kept.tabId, parentWindowId);
+			const view = JSON.parse(rex(["session", "inspect", session, "--json"]).stdout);
+			assert.equal(view.windows.length, 1);
+			assert.notEqual(view.windows[0].focused_block_id, kept.paneId);
+			const floating = view.windows[0].layers.find((layer: { kind: string }) => layer.kind === "floating");
+			assert.equal(floating.state, "minimized");
+			assert.equal(floating.blocks[0].block_id, kept.paneId);
+			await finished.prompt("Reply with exactly the word rex-floating-ok and nothing else.");
+			const reply = finished.messages.findLast((message): message is AssistantMessage => message.role === "assistant");
+			assert.ok(reply?.content.some((part) => part.type === "text" && part.text.includes("rex-floating-ok")));
 			await finished.dispose();
 			const keptInspect = rex(["block", "inspect", "-s", session, kept.paneId]);
 			log(`finished child after dispose: block inspect exit ${keptInspect.status}; runtime dir exists ${fs.existsSync(kept.runtimeDir)}`);
