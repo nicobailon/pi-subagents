@@ -203,8 +203,9 @@ Inspection properties:
   a hard 64 KB serialized budget with explicit `truncated` markers.
 - No filesystem paths appear in the reply.
 - `task` is the child session's first user message and is only populated when
-  it is genuinely attributable (fresh-context child whose session file fits the
-  read window); forked children omit it.
+  it is genuinely attributable (a fresh-context child whose session file fits
+  the read window); forked children and runs without recorded context (such as
+  nested foreground summaries) omit it.
 - `resolvedModel` (`{ provider, model }`) is the pair Pi recorded on the
   inspected child's latest own assistant reply, never the requested model. It is
   absent before the first reply, for run-level inspection of a multi-step or

@@ -4560,6 +4560,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 		beginForegroundChild(foregroundControl, omitUndefinedProperties({
 			index: 0,
 			agent: params.agent!,
+			context: (shouldForkAgent(contextPolicy, params.agent!) ? "fork" : "fresh") as "fork" | "fresh",
 			authoredTask,
 			effectivePrompt: task,
 			cwd: singleCwd,
