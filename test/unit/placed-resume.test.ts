@@ -32,10 +32,15 @@ describe("pane-placed children save and restore their own transcript", () => {
 			fs.writeFileSync(sessionFile, JSON.stringify(header) + "\n");
 			const launch = buildRunnerChildLaunch({ agent: "worker", task: "inspect", machine: { ...rexLocal, parentWindowId: "window:parent" }, context: "fork", parentSessionFile, parentSessionId: "parent", sessionFile, tools: ["read"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false }, { cwd: "/repo", id: "run-own", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {} }).session;
 			assert.deepEqual(serializeHerdrPiLaunch(launch).args.slice(-2), ["--session", sessionFile]);
+			const resumed = { ...launch, restoresOwnSession: true, runtime: { ...launch.runtime, runId: "revival" } };
+			assert.equal(serializeHerdrPiLaunch(resumed).forkId, header.id);
+			assert.equal(serializeHerdrPiLaunch({ ...resumed, machine: rexLocal }).forkId, undefined);
+			assert.throws(() => serializeHerdrPiLaunch({ ...resumed, machine: rexSsh }), /restore|resume/u);
 			for (const machine of [rexLocal, rexSsh]) assert.throws(() => serializeHerdrPiLaunch({ ...launch, machine }), /fork/u);
 			assert.throws(() => serializeHerdrPiLaunch({ ...launch, storage: { kind: "file", sessionFile: parentSessionFile } }), /fork/u);
 			assert.throws(() => serializeHerdrPiLaunch({ ...launch, runtime: { ...launch.runtime, runId: "other" } }), /fork/u);
 			fs.writeFileSync(sessionFile, JSON.stringify({ ...header, parentSession: "other" }) + "\n");
+			assert.throws(() => serializeHerdrPiLaunch(resumed), /fork/u);
 			assert.throws(() => serializeHerdrPiLaunch(launch), /fork/u);
 			fs.unlinkSync(sessionFile);
 			assert.throws(() => serializeHerdrPiLaunch(launch), /fork/u);

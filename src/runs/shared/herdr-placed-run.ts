@@ -47,7 +47,8 @@ function excludedToolMatcher(entries: readonly string[]): (name: string) => bool
 
 function verifiedForkId(launch: ChildSessionLaunch, file: string): string {
 	const parent = launch.parentSessionFile;
-	if (!parent || !path.isAbsolute(file) || !launch.runtime.runId || path.basename(path.dirname(file)) !== launch.runtime.runId ||
+	// Revival leases the original branch file under a new run ID. Only first launches create a new run directory.
+	if (!parent || !path.isAbsolute(file) || !launch.runtime.runId || (!launch.restoresOwnSession && path.basename(path.dirname(file)) !== launch.runtime.runId) ||
 		launch.forkParentId !== launch.runtime.parentSessionId || !launch.runtime.forkCacheKey) throw new Error("Invalid Rex fork source.");
 	try {
 		const stat = fs.lstatSync(file);
@@ -67,9 +68,10 @@ function verifiedForkId(launch: ChildSessionLaunch, file: string): string {
 export function serializeHerdrPiLaunch(launch: ChildSessionLaunch): { args: string[]; resources: NonNullable<ChildSessionLaunch["remoteResources"]>; sessionFile?: string; forkId?: string } {
 	const sessionFile = launch.storage.kind === "file" && editsLocalDisk(launch.machine) ? launch.storage.sessionFile : undefined;
 	let forkId: string | undefined;
-	if (launch.forkParentId && !launch.restoresOwnSession) {
+	const floatingRex = isRexLocalMachine(launch.machine) && Boolean(launch.machine.parentWindowId);
+	if (launch.forkParentId && (!launch.restoresOwnSession || floatingRex)) {
 		if (!sessionFile) throw new Error(PLACED_RESTORE_UNSUPPORTED);
-		if (!isRexLocalMachine(launch.machine) || !launch.machine.parentWindowId) throw new Error(PLACED_FORK_UNSUPPORTED);
+		if (!floatingRex) throw new Error(PLACED_FORK_UNSUPPORTED);
 		forkId = verifiedForkId(launch, sessionFile);
 	} else if (launch.storage.kind === "file" && !(sessionFile && launch.restoresOwnSession) && fs.existsSync(launch.storage.sessionFile)) throw new Error(sessionFile ? PLACED_FORK_UNSUPPORTED : PLACED_RESTORE_UNSUPPORTED);
 	if (launch.extensionPaths.length || launch.requiredExtensions?.length) throw new Error("Pane-native remote Pi cannot transfer local extension paths; install/configure pi-subagents on the remote machine.");

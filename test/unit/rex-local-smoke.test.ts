@@ -156,9 +156,14 @@ describe("Rex local placement against a private Rex server and a real Pi", { ski
 				for (const other of forks) assert.equal(transcript.includes(other.marker), marker === other.marker);
 			}
 			const first = forks[0]!;
-			const resumed = await factory.create({ ...first.branch, restoresOwnSession: true });
+			// This parent-only notice is newer than the fork and must not reach the resumed model request.
+			SessionManager.open(first.file).appendCustomMessageEntry("subagent-notify", `The test code is rex-secret-${randomBytes(8).toString("hex")}.`, false);
+			const resumed = await factory.create({ ...first.branch, restoresOwnSession: true, runtime: { ...first.branch.runtime, runId: "rexrevival" } });
 			assert.ok(resumed instanceof HerdrPiSession);
 			assert.equal(resumed.sessionId, first.child.sessionId);
+			await resumed.prompt("Repeat only the test code from the previous message.");
+			const answer = resumed.messages.findLast((message): message is AssistantMessage => message.role === "assistant");
+			assert.ok(answer?.content.some((part) => part.type === "text" && part.text.includes(secret)), "the resumed fork must filter parent-only notices");
 			await resumed.abort(); await resumed.dispose();
 			assert.equal(rex(["block", "inspect", "-s", session, resumed.identity.paneId]).status, 3);
 			assert.equal(fs.readFileSync(parentSessionFile, "utf8"), original);

@@ -291,6 +291,10 @@ describe("machine 'local' resolution", { skip: process.platform === "win32" }, (
 			fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ subagents: { rex: { enabled: true, placement: "floating" } } }));
 			assert.equal(defaultRexMachine({}, { context: "fork" }, insideRex), "local");
 			assert.equal(defaultRexMachine({}, { context: "fork", permissions }, insideRex), undefined);
+			for (const context of ["fresh", "fork"]) {
+				assert.equal(defaultRexMachine({ subagentOnlyExtensions: ["./worker.ts"] }, { context }, insideRex), undefined);
+				assert.equal(defaultRexMachine({ subagentOnlyExtensions: [] }, { context }, insideRex), "local");
+			}
 		} finally { restore(); }
 	});
 

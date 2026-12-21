@@ -230,7 +230,7 @@ export function defaultRexMachine(agent: Partial<AgentConfig>, run: {
 	if (process.platform === "win32" || !env.REX_BLOCK?.trim() || env.HC_TERMINAL_ID?.trim() || (env.HERDR_ENV === "1" && env.HERDR_PANE_ID?.trim())) return;
 	if (agent.runner && agent.runner.type !== "pi" || agent.launcher || agent.override?.fields?.includes("machine")) return;
 	if (run.worktree || run.nested || run.bindings || run.toolBudget || run.outputSchema || (run.fast ?? agent.fast)) return;
-	if (agent.toolBudget || agent.mcpDirectTools?.length || agent.extensions?.length || agent.allowNestedSubagents) return;
+	if (agent.toolBudget || agent.mcpDirectTools?.length || agent.extensions?.length || agent.subagentOnlyExtensions?.length || agent.allowNestedSubagents) return;
 	if (run.hasRequiredExtensions || resolvePermissionRules(run.permissions, agent.permissions)) return;
 	const rex = userRexSettings();
 	if (run.context === "fork" && rex?.placement !== "floating") return;
