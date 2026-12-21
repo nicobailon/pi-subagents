@@ -172,14 +172,18 @@ function findAgentsInDiscovery(
 		.sort((a, b) => a.source.localeCompare(b.source));
 }
 
-function findAgents(name: string, ctx: ManagementContext, scope: AgentScope = "both"): AgentConfig[] {
-	return findAgentsInDiscovery(name, discoverCatalog(ctx), scope);
-}
-
 function diagnosticsForScope(diagnostics: AgentDiscoveryDiagnostic[] | undefined, scope: AgentScope): AgentDiscoveryDiagnostic[] | undefined {
 	if (scope === "both") return diagnostics;
 	const excludedSource = scope === "user" ? "project" : "user";
 	return diagnostics?.filter((diagnostic) => diagnostic.source !== excludedSource);
+}
+
+function blockingDiagnosticForRequest(name: string, matches: AgentConfig[], discovered: AgentDiscoveryAllResult, scope: AgentScope): AgentDiscoveryDiagnostic | undefined {
+	const rawName = name.trim();
+	const normalizedName = sanitizeName(rawName);
+	const diagnostics = diagnosticsForScope(discovered.agentDiagnostics, scope);
+	return findBlockingAgentDiagnostic(rawName, matches, diagnostics)
+		?? (normalizedName !== rawName ? findBlockingAgentDiagnostic(normalizedName, matches, diagnostics) : undefined);
 }
 
 const AGENT_SOURCE_PRECEDENCE: Record<AgentSource, number> = { builtin: 0, package: 1, user: 2, project: 3, runtime: 4 };
@@ -878,10 +882,7 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 	let selectedAgents = effectiveAgents;
 	if (requestedAgent) {
 		const matches = findAgentsInDiscovery(requestedAgent, discovered, scope, ctx.runtimeAgentOwner, ctx.model?.provider);
-		const diagnostics = diagnosticsForScope(discovered.agentDiagnostics, scope);
-		const normalizedName = sanitizeName(requestedAgent);
-		const diagnostic = findBlockingAgentDiagnostic(requestedAgent, matches, diagnostics)
-			?? (normalizedName !== requestedAgent ? findBlockingAgentDiagnostic(normalizedName, matches, diagnostics) : undefined);
+		const diagnostic = blockingDiagnosticForRequest(requestedAgent, matches, discovered, scope);
 		if (diagnostic) return result(`Agent '${params.agent}' has invalid configuration: ${diagnostic.error}`, true);
 		const distinctNames = [...new Set(matches.map((agent) => agent.name))];
 		if (distinctNames.length > 1) return result(`Ambiguous agent alias or name '${params.agent}': ${distinctNames.sort((a, b) => a.localeCompare(b)).join(", ")}`, true);
@@ -967,11 +968,7 @@ function handleGet(params: ManagementParams, ctx: ManagementContext): AgentToolR
 	if (!scope) return result("agentScope must be 'user', 'project', or 'both' for get.", true);
 	const discovered = discoverCatalog(ctx, ctx.cwd, ctx.model?.provider);
 	const matches = findAgentsInDiscovery(params.agent, discovered, scope, ctx.runtimeAgentOwner, ctx.model?.provider);
-	const diagnostics = diagnosticsForScope(discovered.agentDiagnostics, scope);
-	const rawName = params.agent.trim();
-	const normalizedName = sanitizeName(rawName);
-	const diagnostic = findBlockingAgentDiagnostic(rawName, matches, diagnostics)
-		?? (normalizedName !== rawName ? findBlockingAgentDiagnostic(normalizedName, matches, diagnostics) : undefined);
+	const diagnostic = blockingDiagnosticForRequest(params.agent, matches, discovered, scope);
 	if (diagnostic) return result(`Agent '${params.agent}' has invalid configuration: ${diagnostic.error}`, true);
 	const distinctNames = [...new Set(matches.map((agent) => agent.name))];
 	if (distinctNames.length > 1) return result(`Ambiguous agent alias or name '${params.agent}': ${distinctNames.sort((a, b) => a.localeCompare(b)).join(", ")}`, true);
@@ -1041,7 +1038,12 @@ export function handleUpdate(params: ManagementParams, ctx: ManagementContext): 
 	if (hasKey(cfg, "steps")) return result("Durable chain definitions were removed; use a workflow script or /prompt-workflow for repeatable workflows.", true);
 	const warnings: string[] = [];
 	const scopeHint = asDisambiguationScope(params.agentScope);
-	const targetOrError = resolveTarget(params.agent, findAgents(params.agent, ctx, scopeHint ?? "both"), ctx.cwd, ctx, scopeHint);
+	const scope = scopeHint ?? "both";
+	const discovered = discoverCatalog(ctx);
+	const matches = findAgentsInDiscovery(params.agent, discovered, scope);
+	const diagnostic = blockingDiagnosticForRequest(params.agent, matches, discovered, scope);
+	if (diagnostic) return result(`Agent '${params.agent}' has invalid configuration: ${diagnostic.error}`, true);
+	const targetOrError = resolveTarget(params.agent, matches, ctx.cwd, ctx, scopeHint);
 	if ("content" in targetOrError) return targetOrError;
 	const target = targetOrError;
 	if (target.source !== "user" && target.source !== "project") return result(`Cannot update ${target.source} agent '${target.name}'. Eject it to user or project scope first.`, true);
@@ -1100,7 +1102,12 @@ export function handleUpdate(params: ManagementParams, ctx: ManagementContext): 
 function handleDelete(params: ManagementParams, ctx: ManagementContext): AgentToolResult<Details> {
 	if (!params.agent) return result("Specify 'agent' for delete.", true);
 	const scopeHint = asDisambiguationScope(params.agentScope);
-	const targetOrError = resolveTarget(params.agent, findAgents(params.agent, ctx, scopeHint ?? "both"), ctx.cwd, ctx, scopeHint);
+	const scope = scopeHint ?? "both";
+	const discovered = discoverCatalog(ctx);
+	const matches = findAgentsInDiscovery(params.agent, discovered, scope);
+	const diagnostic = blockingDiagnosticForRequest(params.agent, matches, discovered, scope);
+	if (diagnostic) return result(`Agent '${params.agent}' has invalid configuration: ${diagnostic.error}`, true);
+	const targetOrError = resolveTarget(params.agent, matches, ctx.cwd, ctx, scopeHint);
 	if ("content" in targetOrError) return targetOrError;
 	const target = targetOrError;
 	fs.unlinkSync(target.filePath);

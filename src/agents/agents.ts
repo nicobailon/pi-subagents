@@ -295,10 +295,14 @@ export function findBlockingAgentDiagnostic(name: string, agent: AgentConfig | r
 	const agents = Array.isArray(agent) ? agent : agent ? [agent] : [];
 	let match: AgentDiscoveryDiagnostic | undefined;
 	for (const diagnostic of diagnostics ?? []) {
-		if ((diagnostic.runtimeName === normalizedName
-			|| (diagnostic.name === normalizedName && (!diagnostic.packageSpecified
+		const sameRuntimeName = diagnostic.runtimeName === normalizedName
+			|| agents.some((agent) => agent.name === diagnostic.runtimeName);
+		const sameLocalName = (diagnostic.name === normalizedName
+			|| agents.some((agent) => agent.name === diagnostic.name))
+			&& (!diagnostic.packageSpecified
 				|| diagnostic.runtimeName === undefined
-				|| agents.some((agent) => agent.name === diagnostic.runtimeName && agent.localName === diagnostic.name))))
+				|| agents.some((agent) => agent.name === diagnostic.runtimeName && agent.localName === diagnostic.name));
+		if ((sameRuntimeName || sameLocalName)
 			&& (!match || agentDefinitionPriority(diagnostic) > agentDefinitionPriority(match))) {
 			match = diagnostic;
 		}
