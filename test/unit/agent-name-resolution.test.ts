@@ -90,14 +90,21 @@ describe("resolveDiscoveredAgent", () => {
 		assert.equal(resolved.diagnostic, undefined);
 	});
 
-	it("reports a blocking diagnostic ahead of lower-priority ambiguity", () => {
-		const diagnostic = makeDiagnostic("dup", "project");
-		const resolved = resolveDiscoveredAgent("dup", {
+	it("compares diagnostics against every candidate of an ambiguous name", () => {
+		const blocking = makeDiagnostic("dup", "project");
+		assert.deepEqual(resolveDiscoveredAgent("dup", {
 			agents: [makeAgent("dup-a", "dup", "user"), makeAgent("dup-b", "dup", "user")],
-			agentDiagnostics: [diagnostic],
-		});
+			agentDiagnostics: [blocking],
+		}), { diagnostic: blocking });
 
-		assert.deepEqual(resolved, { diagnostic });
+		const lower = makeDiagnostic("dup", "user");
+		assert.deepEqual(resolveDiscoveredAgent("dup", {
+			agents: [
+				{ ...makeAgent("dup-a"), aliases: ["dup"] },
+				{ ...makeAgent("dup-b"), aliases: ["dup"] },
+			],
+			agentDiagnostics: [lower],
+		}), { error: "Ambiguous agent alias 'dup': dup-a, dup-b" });
 	});
 });
 
