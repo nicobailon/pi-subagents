@@ -18,6 +18,7 @@ import {
 } from "../../shared/types.ts";
 import { isSafeNestedPathId, sanitizeNestedPath, type NestedPathEntry } from "./nested-path.ts";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
+import { missingForkCopyNote } from "../../shared/artifacts.ts";
 import { sanitizeProcessTerminal } from "../background/process-terminal.ts";
 import { THINKING_LEVELS } from "../../shared/model-info.ts";
 
@@ -1095,4 +1096,48 @@ export function nestedRunScope(rootRunId: string) {
 export function nestedResultsPath(rootRunId: string, id: string): string {
 	assertSafeId("id", id);
 	return path.join(nestedRunScope(rootRunId).resultsDir, `${id}.json`);
+}
+
+export function nestedRunSessionFile(run: NestedRunSummary): string | undefined {
+	return run.sessionFile ?? (run.steps?.length === 1 ? run.steps[0]?.sessionFile : undefined);
+}
+
+export type ResolveNestedSource = (id: string) => NestedRunSummary | undefined;
+
+export function validateNestedSessionFile(run: NestedRunSummary, trustedSessionRoots: string[], resolveSource: ResolveNestedSource, visited: string[] = []): string {
+	const sessionFile = nestedRunSessionFile(run);
+	if (!sessionFile) throw new Error(`Nested run '${run.id}' does not have a persisted session file to resume from.`);
+	if (path.extname(sessionFile) !== ".jsonl") throw new Error(`Nested run '${run.id}' session file must be a .jsonl file: ${sessionFile}`);
+	const resolved = path.resolve(sessionFile);
+	if (!path.isAbsolute(sessionFile)) throw new Error(`Nested run '${run.id}' session file must be absolute: ${sessionFile}`);
+	if (!fs.existsSync(resolved)) throw new Error(`Nested run '${run.id}' session file does not exist: ${sessionFile}${missingForkCopyNote(resolved)}`);
+	const stat = fs.lstatSync(resolved);
+	if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Nested run '${run.id}' session file is not a regular file: ${sessionFile}`);
+	const realSessionFile = fs.realpathSync(resolved);
+	const trustedRoots = trustedSessionRoots
+		.filter((root) => fs.existsSync(root))
+		.map((root) => fs.realpathSync(root));
+	if (!trustedRoots.some((root) => containedPath(root, realSessionFile))) {
+		throw new Error(`Nested run '${run.id}' session file is outside trusted nested session roots: ${sessionFile}`);
+	}
+	if (!realSessionFile.split(path.sep).includes(run.id)) {
+		// A resume replacement continues its source's session; accept it only when that source,
+		// resolved in the caller's own scope, is one the caller could resume itself (the states
+		// resolveNestedResumeTarget refuses), validates on its own and owns this same file.
+		const sourceId = run.revivedFrom;
+		const chain = [...visited, run.id];
+		const source = sourceId && chain.length <= 8 && !chain.includes(sourceId) ? resolveSource(sourceId) : undefined;
+		let sourceFile: string | undefined;
+		if (source && source.state !== "running" && source.state !== "queued" && source.state !== "stopped") {
+			try {
+				sourceFile = validateNestedSessionFile(source, trustedSessionRoots, resolveSource, chain);
+			} catch {
+				sourceFile = undefined;
+			}
+		}
+		if (sourceFile !== realSessionFile) {
+			throw new Error(`Nested run '${run.id}' session file is not under that nested run's session directory: ${sessionFile}`);
+		}
+	}
+	return realSessionFile;
 }

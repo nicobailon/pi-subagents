@@ -20,6 +20,7 @@ interface BeginForegroundChildInput {
 function copyProgress(target: ForegroundChildControl, progress: AgentProgress | undefined): void {
 	if (!progress) return;
 	target.sessionName = progress.sessionName;
+	if (progress.sessionFile) target.sessionFile = progress.sessionFile;
 	target.currentActivityState = progress.activityState;
 	target.lastActivityAt = progress.lastActivityAt;
 	target.progressText = progress.progressText;

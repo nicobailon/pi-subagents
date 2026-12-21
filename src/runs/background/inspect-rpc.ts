@@ -1,17 +1,19 @@
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { sanitizeDisplayText, truncateDisplayText } from "../../shared/display-text.ts";
 import { decodeUtf8Tail } from "../../shared/utf8.ts";
-import { DIRS, type AsyncStatus, type NestedRunSummary, type SubagentState } from "../../shared/types.ts";
+import { DIRS, type AsyncStatus, type ForegroundChildControl, type ForegroundResumeChild, type ForegroundResumeRun, type ForegroundRunControl, type NestedRunSummary, type SubagentResultStatus, type SubagentState } from "../../shared/types.ts";
 import { readStatus } from "../../shared/utils.ts";
 import { readSessionMessagesTail, type SessionTranscriptMessage } from "./fleet-view.ts";
 import { completionReplayPath, readCompletionArchive, readCompletionReplay } from "./completion-replay.ts";
 import { resultPayloadPathForSessionRun } from "./result-files.ts";
 import { resolveSubagentRunId } from "./run-id-resolver.ts";
 import { reconcileAsyncRun, reconcileNestedAsyncDescendants } from "./stale-run-reconciler.ts";
+import { findNestedRun, nestedRunSessionFile, projectNestedEvents, validateNestedSessionFile, type ResolveNestedSource } from "../shared/nested-events.ts";
 import { stripAcceptanceReport } from "../shared/acceptance.ts";
 import { ownsRun } from "../shared/run-ownership.ts";
 
-/** On-demand inspection of current-session async children. Re-reads canonical artifacts after the same reconciliation as status; nothing is persisted or broadcast. */
+/** On-demand inspection of current-session async, foreground, and nested children. Re-reads canonical artifacts after the same reconciliation as status; nothing is persisted or broadcast. */
 
 export const INSPECT_REPLY_KIND = "pi-subagents.inspect-reply";
 export const INSPECT_REPLY_VERSION = 1;
@@ -138,12 +140,19 @@ export function parseInspectRequest(args: string): { request?: InspectRequest; e
 	return { request: { requestId, asyncId, childId, lines } };
 }
 
-interface ResolvedNode {
-	asyncDir: string;
-	status: AsyncStatus;
-	stepIndex?: number;
-	label?: string;
-}
+type ResolvedNode =
+	| {
+		kind: "async";
+		asyncDir: string;
+		status: AsyncStatus;
+		stepIndex?: number;
+		label?: string;
+	}
+	| {
+		kind: "nested-foreground";
+		run: NestedRunSummary;
+		label?: string;
+	};
 
 function findChildNode(status: AsyncStatus, asyncDir: string, childId: string): ResolvedNode | { error: string } {
 	const steps = status.steps ?? [];
@@ -151,24 +160,16 @@ function findChildNode(status: AsyncStatus, asyncDir: string, childId: string): 
 		const step = steps[index]!;
 		const ids = [step.workflowKey, step.runId, `step:${index}`];
 		if (ids.includes(childId)) {
-			return { asyncDir, status, stepIndex: index, label: step.label ?? step.agent };
+			return { kind: "async", asyncDir, status, stepIndex: index, label: step.label ?? step.agent };
 		}
 	}
-	const findNested = (children: readonly NestedRunSummary[] | undefined): NestedRunSummary | undefined => {
-		for (const child of children ?? []) {
-			if (child.id === childId) return child;
-			const deeper = findNested(child.children);
-			if (deeper) return deeper;
-		}
-		return undefined;
-	};
 	for (const step of steps) {
-		const nested = findNested(step.children);
+		const nested = findNestedRun(step.children, childId);
 		if (nested) {
-			if (!nested.asyncDir) return { error: `Child '${childId}' has no async directory to inspect.` };
+			if (!nested.asyncDir) return { kind: "nested-foreground", run: nested, label: nested.sessionName ?? nested.agent ?? nested.agents?.join(", ") };
 			const childStatus = readStatus(nested.asyncDir);
 			if (!childStatus) return { error: `Child '${childId}' status is unavailable.` };
-			return { asyncDir: nested.asyncDir, status: childStatus, label: nested.agent ?? nested.agents?.join(", ") };
+			return { kind: "async", asyncDir: nested.asyncDir, status: childStatus, label: nested.agent ?? nested.agents?.join(", ") };
 		}
 	}
 	return { error: `Child '${childId}' was not found under async run '${status.runId}'.` };
@@ -222,20 +223,24 @@ function readOutputArtifact(outputPath: string): { output?: string; errorText?: 
 	}
 }
 
+function terminalAssistantOutput(messages: readonly SessionTranscriptMessage[]): { output?: string; resolved?: boolean } {
+	const last = messages.findLast((message) => message.role === "assistant" && message.kind === "text");
+	if (!last) return {};
+	const parts = messages
+		.filter((message) => message.recordIndex === last.recordIndex && message.kind === "text")
+		.map((part) => stripAcceptanceReport(part.text))
+		.filter((text) => text.trim().length > 0);
+	const output = stripAcceptanceReport(parts.join("\n"));
+	return output.trim() ? { output, resolved: true } : { resolved: true };
+}
+
 function readSessionBackedOutput(sessionPath: string, trustedRoots: string[], trustedSessionFileRoot?: string): { output?: string; resolved?: boolean } {
 	if (trustedRoots.length === 0 && !trustedSessionFileRoot) return {};
 	// The archive retains the child's session file as its output record. The
 	// final answer is the terminal assistant message's text — all text parts
 	// of that one session record, not just the last part.
 	const tail = readSessionMessagesTail(sessionPath, MAX_MESSAGE_LINES, trustedRoots, [sessionPath], trustedSessionFileRoot);
-	const last = tail.messages.findLast((message) => message.role === "assistant" && message.kind === "text");
-	if (!last) return {};
-	const parts = tail.messages
-		.filter((message) => message.recordIndex === last.recordIndex && message.kind === "text")
-		.map((part) => stripAcceptanceReport(part.text))
-		.filter((text) => text.trim().length > 0);
-	const output = stripAcceptanceReport(parts.join("\n"));
-	return output.trim() ? { output, resolved: true } : { resolved: true };
+	return terminalAssistantOutput(tail.messages);
 }
 
 function readResultOutput(resultsDir: string, sessionId: string, runId: string, stepIndex: number | undefined, trustedRoots: string[], stepAgent: string | undefined, now: () => number, trustedSessionFileRoot?: string): { output?: string; errorText?: string; resolved?: boolean } {
@@ -339,6 +344,226 @@ function enforceByteBudget(reply: InspectReply): InspectReply {
 	return reply;
 }
 
+function readTranscriptWindow(
+	sessionFile: string | undefined,
+	lineLimit: number,
+	trustedRoots: string[],
+	trustedSessionFileRoot: string | undefined,
+	isFork: boolean,
+): { rawMessages: SessionTranscriptMessage[]; messages?: InspectReplyMessage[]; task?: string } {
+	if (!sessionFile || (trustedRoots.length === 0 && !trustedSessionFileRoot)) return { rawMessages: [] };
+	const tail = readSessionMessagesTail(sessionFile, lineLimit, trustedRoots, [sessionFile], trustedSessionFileRoot);
+	if (tail.messages.length === 0) return { rawMessages: [] };
+	const messages = tail.messages.flatMap((message) => toReplyMessage(message) ?? []);
+	// The delegated task is the child session's first user message, but
+	// only when it is genuinely attributable: fresh-context children
+	// (forked sessions begin with inherited parent history) whose
+	// session file is fully inside the read window (a truncated tail
+	// means the first visible user message may be a steering message).
+	let task: string | undefined;
+	if (!tail.truncated && !isFork) {
+		const firstUser = tail.messages.find((message) => message.role === "user" && message.kind === "text");
+		if (firstUser) task = firstUser.text;
+	}
+	return { rawMessages: tail.messages, messages, task };
+}
+
+function finalizeInspectReply(input: {
+	request: InspectRequest;
+	runId: string;
+	status: AsyncStatus["state"];
+	label?: string;
+	task?: string;
+	messages?: InspectReplyMessage[];
+	finalOutputRaw?: string;
+	recordedModel?: { provider: string; model: string };
+}): InspectReply {
+	const truncated = { task: false, messages: 0, finalOutput: false };
+	const boundedTask = input.task !== undefined ? boundContent(input.task, MAX_TASK_LENGTH) : undefined;
+	if (input.task !== undefined && boundedTask !== input.task) truncated.task = true;
+	const boundedFinal = input.finalOutputRaw !== undefined ? boundContent(input.finalOutputRaw, MAX_FINAL_OUTPUT_LENGTH) : undefined;
+	if (input.finalOutputRaw !== undefined && boundedFinal !== input.finalOutputRaw) truncated.finalOutput = true;
+	const label = publicText(input.label, MAX_LABEL_LENGTH);
+	const resolvedProvider = publicText(input.recordedModel?.provider, 64);
+	const resolvedModelId = publicText(input.recordedModel?.model, 160);
+	return enforceByteBudget({
+		kind: INSPECT_REPLY_KIND,
+		version: INSPECT_REPLY_VERSION,
+		requestId: input.request.requestId,
+		asyncId: input.runId,
+		...(input.request.childId !== undefined ? { childId: input.request.childId } : {}),
+		status: input.status,
+		...(label ? { label } : {}),
+		...(boundedTask !== undefined ? { task: boundedTask } : {}),
+		...(input.messages && input.messages.length > 0 ? { messages: input.messages } : {}),
+		...(boundedFinal !== undefined ? { finalOutput: boundedFinal } : {}),
+		...(resolvedProvider && resolvedModelId ? { resolvedModel: { provider: resolvedProvider, model: resolvedModelId } } : {}),
+		...(truncated.task || truncated.finalOutput || truncated.messages > 0 ? { truncated } : {}),
+	});
+}
+
+function foregroundChildStatus(status: SubagentResultStatus): AsyncStatus["state"] {
+	if (status === "completed") return "complete";
+	if (status === "detached") return "running";
+	return status;
+}
+
+function foregroundRunStatus(control: ForegroundRunControl | undefined, remembered: ForegroundResumeRun | undefined): AsyncStatus["state"] {
+	if (control && !remembered) return "running";
+	const children = remembered?.children ?? [];
+	if (children.length === 0) return control ? "running" : "complete";
+	if (children.some((child) => child.status === "running" || child.status === "detached")) return "running";
+	if (children.every((child) => child.status === "completed")) return "complete";
+	if (children.some((child) => child.status === "completed")) return "partial";
+	if (children.some((child) => child.status === "stopped")) return "stopped";
+	if (children.some((child) => child.status === "paused")) return "paused";
+	return "failed";
+}
+
+function resolvePendingPath(candidate: string): string | undefined {
+	let current = path.resolve(candidate);
+	const suffix: string[] = [];
+	while (!fs.existsSync(current)) {
+		const parent = path.dirname(current);
+		if (parent === current) return undefined;
+		suffix.unshift(path.basename(current));
+		current = parent;
+	}
+	return path.join(fs.realpathSync(current), ...suffix);
+}
+
+function containedWithin(base: string, candidate: string): boolean {
+	const resolvedBase = path.resolve(base);
+	const resolvedCandidate = path.resolve(candidate);
+	return resolvedCandidate === resolvedBase || resolvedCandidate.startsWith(`${resolvedBase}${path.sep}`);
+}
+
+function validateNestedSessionForInspect(run: NestedRunSummary, trustedRoots: string[], resolveSource: ResolveNestedSource): string | undefined {
+	const rawSessionFile = nestedRunSessionFile(run);
+	if (!rawSessionFile) return undefined;
+	if ((run.state === "running" || run.state === "queued")
+		&& path.isAbsolute(rawSessionFile)
+		&& path.extname(rawSessionFile) === ".jsonl"
+		&& !fs.existsSync(path.resolve(rawSessionFile))) {
+		const pendingReal = resolvePendingPath(rawSessionFile);
+		const realRoots = trustedRoots.filter((root) => fs.existsSync(root)).map((root) => fs.realpathSync(root));
+		if (pendingReal && pendingReal.split(path.sep).includes(run.id) && realRoots.some((root) => containedWithin(root, pendingReal))) {
+			return undefined;
+		}
+	}
+	return validateNestedSessionFile(run, trustedRoots, resolveSource);
+}
+
+function ownsNestedRoot(state: SubagentState | undefined, rootRunId: string, currentSessionId: string, asyncDirRoot: string): boolean {
+	const control = state?.foregroundControls.get(rootRunId);
+	if (control) return ownsRun(currentSessionId, control.sessionId);
+	const remembered = state?.foregroundRuns?.get(rootRunId);
+	if (remembered) return ownsRun(currentSessionId, remembered.sessionId);
+	const job = state?.asyncJobs.get(rootRunId);
+	if (job?.sessionId !== undefined) return ownsRun(currentSessionId, job.sessionId);
+	const rootStatus = readStatus(path.join(asyncDirRoot, rootRunId));
+	if (rootStatus) return ownsRun(currentSessionId, rootStatus.sessionId);
+	if (state?.retainedNestedLookupRoutes && ownsRun(currentSessionId, state.retainedNestedLookupRoutes.sessionId) && state.retainedNestedLookupRoutes.routes.has(rootRunId)) {
+		return true;
+	}
+	return false;
+}
+
+function inspectNestedForegroundRun(
+	request: InspectRequest,
+	run: NestedRunSummary,
+	lineLimit: number,
+	trustedRoots: string[],
+	resolveSource: ResolveNestedSource,
+	trustedSessionFileRoot: string | undefined,
+): InspectReply {
+	const sessionFile = validateNestedSessionForInspect(run, trustedRoots, resolveSource);
+	const transcript = readTranscriptWindow(sessionFile, lineLimit, trustedRoots, trustedSessionFileRoot, false);
+	let finalOutputRaw: string | undefined;
+	if (sessionFile && run.state !== "running" && run.state !== "queued") {
+		finalOutputRaw = terminalAssistantOutput(transcript.rawMessages).output
+			?? (lineLimit < MAX_MESSAGE_LINES ? readSessionBackedOutput(sessionFile, trustedRoots, trustedSessionFileRoot).output : undefined);
+	}
+	const label = run.sessionName ?? run.agent ?? (run.steps?.length === 1 ? run.steps[0]?.sessionName ?? run.steps[0]?.agent : undefined) ?? run.agents?.join(", ") ?? run.id;
+	return finalizeInspectReply({
+		request,
+		runId: run.id,
+		status: run.state,
+		label,
+		task: transcript.task,
+		messages: transcript.messages,
+		finalOutputRaw,
+	});
+}
+
+function inspectForegroundRun(
+	request: InspectRequest,
+	runId: string,
+	currentSessionId: string,
+	lineLimit: number,
+	deps: InspectDeps,
+	resolveSource: ResolveNestedSource,
+): InspectReply {
+	const control = deps.state?.foregroundControls.get(runId);
+	const remembered = deps.state?.foregroundRuns?.get(runId);
+	if (!control && !remembered) {
+		return errorReply(request, "not_found", `Subagent run '${request.asyncId}' was not found.`);
+	}
+	if ((control && !ownsRun(currentSessionId, control.sessionId)) || (remembered && !ownsRun(currentSessionId, remembered.sessionId))) {
+		return errorReply(request, "foreign_session", "Inspection is only available for runs owned by the current session.");
+	}
+	const trustedRoots = [...(deps.state?.trustedSessionRoots ?? [])];
+	let rememberedChild: ForegroundResumeChild | undefined;
+	let liveChild: ForegroundChildControl | undefined;
+	if (request.childId !== undefined) {
+		const nested = findNestedRun(control?.nestedChildren, request.childId);
+		if (nested && !nested.asyncDir) {
+			return inspectNestedForegroundRun(request, nested, lineLimit, trustedRoots, resolveSource, deps.state?.trustedSessionFileRoot);
+		}
+		const stepMatch = /^step:(\d+)$/.exec(request.childId);
+		if (stepMatch) {
+			const index = Number.parseInt(stepMatch[1]!, 10);
+			rememberedChild = remembered?.children.find((child) => child.index === index);
+			liveChild = control?.activeChildren?.get(index);
+		}
+		if (!rememberedChild && !liveChild) {
+			return errorReply(request, "not_found", `Child '${request.childId}' was not found under run '${runId}'.`);
+		}
+	} else if (remembered) {
+		if (remembered.mode === "single" || remembered.children.length === 1) rememberedChild = remembered.children[0];
+	} else if (control && (control.mode === "single" || control.activeChildren?.size === 1)) {
+		liveChild = control.activeChildren ? [...control.activeChildren.values()][0] : undefined;
+	}
+
+	const status = rememberedChild
+		? foregroundChildStatus(rememberedChild.status)
+		: liveChild
+			? "running"
+			: foregroundRunStatus(control, remembered);
+	const sessionFile = rememberedChild?.sessionFile ?? liveChild?.sessionFile;
+	const transcript = readTranscriptWindow(sessionFile, lineLimit, trustedRoots, deps.state?.trustedSessionFileRoot, rememberedChild?.context === "fork");
+	let finalOutputRaw: string | undefined;
+	if (status !== "running") {
+		if (rememberedChild?.finalOutput !== undefined) {
+			const stripped = stripAcceptanceReport(rememberedChild.finalOutput);
+			if (stripped.trim()) finalOutputRaw = stripped;
+		} else if (sessionFile && rememberedChild?.outputMode !== "file-only") {
+			finalOutputRaw = terminalAssistantOutput(transcript.rawMessages).output
+				?? (lineLimit < MAX_MESSAGE_LINES ? readSessionBackedOutput(sessionFile, trustedRoots, deps.state?.trustedSessionFileRoot).output : undefined);
+		}
+	}
+	const label = rememberedChild?.sessionName ?? rememberedChild?.agent ?? liveChild?.sessionName ?? liveChild?.agent ?? control?.description ?? control?.currentAgent ?? runId;
+	return finalizeInspectReply({
+		request,
+		runId,
+		status,
+		label,
+		task: transcript.task,
+		messages: transcript.messages,
+		finalOutputRaw,
+	});
+}
+
 export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {}): InspectReply {
 	const asyncDirRoot = deps.asyncDirRoot ?? DIRS.async;
 	const resultsDir = deps.resultsDir ?? DIRS.results;
@@ -346,24 +571,74 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 	if (!currentSessionId) {
 		return errorReply(request, "no_active_session", "Inspection requires an active session; the request could not be attributed to a session.");
 	}
+	const lineLimit = Math.max(1, Math.min(MAX_MESSAGE_LINES, Math.trunc(request.lines ?? DEFAULT_MESSAGE_LINES)));
 
 	let resolved: ReturnType<typeof resolveSubagentRunId>;
 	try {
 		resolved = resolveSubagentRunId(request.asyncId, { asyncDirRoot, resultsDir, state: deps.state });
 	} catch {
-		return errorReply(request, "invalid_request", "The requested async run could not be resolved.");
+		return errorReply(request, "invalid_request", "The requested run could not be resolved.");
 	}
-	if (!resolved || resolved.kind === "foreground") {
-		return errorReply(request, "not_found", `Async run '${request.asyncId}' was not found.`);
+	const resolveNestedSource: ResolveNestedSource = (id) => {
+		try {
+			const match = resolveSubagentRunId(id, { asyncDirRoot, resultsDir, state: deps.state });
+			return match?.kind === "nested" && match.id === id ? match.match.run : undefined;
+		} catch {
+			return undefined;
+		}
+	};
+	if (!resolved) {
+		const remembered = deps.state?.foregroundRuns?.get(request.asyncId);
+		if (!remembered) return errorReply(request, "not_found", `Subagent run '${request.asyncId}' was not found.`);
+		try {
+			return inspectForegroundRun(request, remembered.runId, currentSessionId, lineLimit, deps, resolveNestedSource);
+		} catch {
+			return errorReply(request, "internal", "Inspection could not read the run artifacts.");
+		}
+	}
+	if (resolved.kind === "foreground") {
+		try {
+			return inspectForegroundRun(request, resolved.id, currentSessionId, lineLimit, deps, resolveNestedSource);
+		} catch {
+			return errorReply(request, "internal", "Inspection could not read the run artifacts.");
+		}
 	}
 
 	try {
 		let asyncDir: string;
 		let status: AsyncStatus | null;
+		let childResolved = false;
 		if (resolved.kind === "nested") {
 			reconcileNestedAsyncDescendants(resolved.match.route, { resultsDir, kill: deps.kill, now: deps.now });
-			asyncDir = resolved.match.run.asyncDir ?? "";
-			status = asyncDir ? readStatus(asyncDir) : null;
+			const registry = projectNestedEvents(resolved.match.route);
+			const freshRun = findNestedRun(registry.children, resolved.match.run.id) ?? resolved.match.run;
+			if (!freshRun.asyncDir) {
+				if (!ownsNestedRoot(deps.state, resolved.match.rootRunId, currentSessionId, asyncDirRoot)) {
+					return errorReply(request, "foreign_session", "Inspection is only available for runs owned by the current session.");
+				}
+				const rootStatus = readStatus(path.join(asyncDirRoot, resolved.match.rootRunId));
+				const nestedTrustedRoots = [...new Set([
+					...(deps.state?.trustedSessionRoots ?? []),
+					...(rootStatus?.sessionRoot ? [rootStatus.sessionRoot] : []),
+				])];
+				const resolveSource: ResolveNestedSource = (id) => findNestedRun(registry.children, id) ?? resolveNestedSource(id);
+				if (request.childId !== undefined) {
+					const deeper = findNestedRun(freshRun.children, request.childId) ?? findNestedRun(freshRun.steps?.flatMap((step) => step.children ?? []), request.childId);
+					if (!deeper) return errorReply(request, "not_found", `Child '${request.childId}' was not found under run '${freshRun.id}'.`);
+					if (deeper.asyncDir) {
+						asyncDir = deeper.asyncDir;
+						status = readStatus(asyncDir);
+						childResolved = true;
+					} else {
+						return inspectNestedForegroundRun(request, deeper, lineLimit, nestedTrustedRoots, resolveSource, deps.state?.trustedSessionFileRoot);
+					}
+				} else {
+					return inspectNestedForegroundRun(request, freshRun, lineLimit, nestedTrustedRoots, resolveSource, deps.state?.trustedSessionFileRoot);
+				}
+			} else {
+				asyncDir = freshRun.asyncDir;
+				status = readStatus(asyncDir);
+			}
 		} else {
 			if (!resolved.location.asyncDir) return errorReply(request, "stale", `Async run '${request.asyncId}' has no remaining artifacts.`);
 			asyncDir = resolved.location.asyncDir;
@@ -374,10 +649,19 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 			return errorReply(request, "foreign_session", "Inspection is only available for async runs owned by the current session.");
 		}
 
-		const node: ResolvedNode | { error: string } = request.childId === undefined
-			? { asyncDir, status }
+		const node: ResolvedNode | { error: string } = request.childId === undefined || childResolved
+			? { kind: "async", asyncDir, status }
 			: findChildNode(status, asyncDir, request.childId);
 		if ("error" in node) return errorReply(request, "not_found", node.error);
+		if (node.kind === "nested-foreground") {
+			const nestedTrustedRoots = [...new Set([
+				...(deps.state?.trustedSessionRoots ?? []),
+				...(status.sessionRoot ? [status.sessionRoot] : []),
+			])];
+			const stepChildren = status.steps?.flatMap((step) => step.children ?? []);
+			const resolveSource: ResolveNestedSource = (id) => findNestedRun(stepChildren, id) ?? resolveNestedSource(id);
+			return inspectNestedForegroundRun(request, node.run, lineLimit, nestedTrustedRoots, resolveSource, deps.state?.trustedSessionFileRoot);
+		}
 		if (node.asyncDir !== asyncDir) {
 			if (!ownsRun(currentSessionId, node.status.sessionId)) {
 				return errorReply(request, "foreign_session", "Inspection is only available for async runs owned by the current session.");
@@ -387,30 +671,12 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 		}
 
 		const step = node.stepIndex !== undefined ? node.status.steps?.[node.stepIndex] : undefined;
-		const lineLimit = Math.max(1, Math.min(MAX_MESSAGE_LINES, Math.trunc(request.lines ?? DEFAULT_MESSAGE_LINES)));
 		const sessionFile = step?.sessionFile ?? node.status.sessionFile;
 		const trustedRoots = [...new Set([
 			...(deps.state?.trustedSessionRoots ?? []),
 			...(node.status.sessionRoot ? [node.status.sessionRoot] : []),
 		])];
-
-		let messages: InspectReplyMessage[] | undefined;
-		let task: string | undefined;
-		if (sessionFile && (trustedRoots.length > 0 || deps.state?.trustedSessionFileRoot)) {
-			const tail = readSessionMessagesTail(sessionFile, lineLimit, trustedRoots, [sessionFile], deps.state?.trustedSessionFileRoot);
-			if (tail.messages.length > 0) {
-				messages = tail.messages.flatMap((message) => toReplyMessage(message) ?? []);
-				// The delegated task is the child session's first user message, but
-				// only when it is genuinely attributable: fresh-context children
-				// (forked sessions begin with inherited parent history) whose
-				// session file is fully inside the read window (a truncated tail
-				// means the first visible user message may be a steering message).
-				if (!tail.truncated && node.status.context !== "fork" && step?.context !== "fork") {
-					const firstUser = tail.messages.find((message) => message.role === "user" && message.kind === "text");
-					if (firstUser) task = firstUser.text;
-				}
-			}
-		}
+		const transcript = readTranscriptWindow(sessionFile, lineLimit, trustedRoots, deps.state?.trustedSessionFileRoot, node.status.context === "fork" || step?.context === "fork");
 
 		const result = readResultOutput(resultsDir, node.status.sessionId ?? currentSessionId, node.status.runId, node.stepIndex, trustedRoots, step?.agent, deps.now ?? Date.now, deps.state?.trustedSessionFileRoot);
 		const failedText = step?.error ?? node.status.error;
@@ -418,37 +684,24 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 			return errorReply(request, "internal", "Inspection could not read the async run artifacts.");
 		}
 		const finalOutputRaw = result.output ?? result.errorText;
-
-		const truncated = { task: false, messages: 0, finalOutput: false };
-		const boundedTask = task !== undefined ? boundContent(task, MAX_TASK_LENGTH) : undefined;
-		if (task !== undefined && boundedTask !== task) truncated.task = true;
-		const boundedFinal = finalOutputRaw !== undefined ? boundContent(finalOutputRaw, MAX_FINAL_OUTPUT_LENGTH) : undefined;
-		if (finalOutputRaw !== undefined && boundedFinal !== finalOutputRaw) truncated.finalOutput = true;
-		const label = publicText(node.label ?? step?.label ?? step?.agent ?? node.status.runId, MAX_LABEL_LENGTH);
+		const label = node.label ?? step?.label ?? step?.agent ?? node.status.runId;
 		// Only the inspected child's own record: a multi-step run-level node has no single child.
 		// A background workflow child records its model in its own run's status, linked back by parentWorkflowRunId.
 		const recordedModel = (step ?? (node.status.mode === "single" ? node.status.steps?.[0] : undefined))?.resolvedModel
 			?? (step?.runId ? workflowChildRunModel(step.runId, node.status.runId, currentSessionId, asyncDirRoot, resultsDir, deps.state) : undefined);
-		const resolvedProvider = publicText(recordedModel?.provider, 64);
-		const resolvedModelId = publicText(recordedModel?.model, 160);
 
-		const reply: InspectReply = {
-			kind: INSPECT_REPLY_KIND,
-			version: INSPECT_REPLY_VERSION,
-			requestId: request.requestId,
-			asyncId: node.status.runId,
-			...(request.childId !== undefined ? { childId: request.childId } : {}),
+		return finalizeInspectReply({
+			request,
+			runId: node.status.runId,
 			status: node.status.state,
-			...(label ? { label } : {}),
-			...(boundedTask !== undefined ? { task: boundedTask } : {}),
-			...(messages && messages.length > 0 ? { messages } : {}),
-			...(boundedFinal !== undefined ? { finalOutput: boundedFinal } : {}),
-			...(resolvedProvider && resolvedModelId ? { resolvedModel: { provider: resolvedProvider, model: resolvedModelId } } : {}),
-			...(truncated.task || truncated.finalOutput || truncated.messages > 0 ? { truncated } : {}),
-		};
-		return enforceByteBudget(reply);
+			label,
+			task: transcript.task,
+			messages: transcript.messages,
+			finalOutputRaw,
+			recordedModel,
+		});
 	} catch {
-		return errorReply(request, "internal", "Inspection could not read the async run artifacts.");
+		return errorReply(request, "internal", "Inspection could not read the run artifacts.");
 	}
 }
 
