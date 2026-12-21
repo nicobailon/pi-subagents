@@ -779,6 +779,20 @@ export function resolveAgentName(name: string, agents: AgentConfig[]): { agent?:
 	return {};
 }
 
+/**
+ * Resolve a name against one discovery result. A blocking higher-priority
+ * definition diagnostic prevents selecting a lower-priority fallback or
+ * reporting ambiguity.
+ */
+export function resolveDiscoveredAgent(name: string, discovered: Pick<AgentDiscoveryResult, "agents" | "agentDiagnostics">): { agent?: AgentConfig; error?: string; diagnostic?: AgentDiscoveryDiagnostic } {
+	const resolved = resolveAgentName(name, discovered.agents);
+	const candidates = resolved.error
+		? discovered.agents.filter((agent) => resolveAgentName(name, [agent]).agent)
+		: resolved.agent;
+	const diagnostic = findBlockingAgentDiagnostic(name, candidates, discovered.agentDiagnostics);
+	return diagnostic ? { diagnostic } : resolved;
+}
+
 function splitToolList(rawTools: string[] | undefined): { tools?: string[]; mcpDirectTools?: string[] } {
 	const mcpDirectTools: string[] = [];
 	const tools: string[] = [];
@@ -2882,7 +2896,7 @@ function buildAgentDiscoverySources(cwd: string, preferredModelProvider: string 
 	const projectInspections = new Map(projectCandidateDirs.filter((dir) => !isExcluded(dir)).map((dir) => [dir, inspectAgentDefinitionDirectory(dir, undefined, isExcluded)]));
 	const projectLoaded = [...projectScanDirs.dirs, ...projectAgentDirs].filter((dir) => !isExcluded(dir)).map((dir, discoveryPriority): LoadedAgentDirectory => {
 		const inspection = projectInspections.get(dir) ?? inspectAgentDefinitionDirectory(dir, undefined, isExcluded);
-		return { dir, inspection, loaded: loadAgentsFromDir(dir, "project", dir === projectAgentsDir ? 1 : discoveryPriority, undefined, inspection) };
+		return { dir, inspection, loaded: loadAgentsFromDir(dir, "project", discoveryPriority, undefined, inspection) };
 	});
 	const packageLoaded = packageSubagentPaths.agents.filter((entry) => !isExcluded(entry.dir)).map((entry, index): LoadedAgentDirectory => {
 		const inspection = inspectAgentDefinitionDirectory(entry.dir, undefined, isExcluded);
@@ -3197,7 +3211,7 @@ function discoverAgentsUncached(cwd: string, scope: AgentScope, preferredModelPr
 	const projectLoaded = scope === "user" ? [] : [...projectScanDirs.dirs, ...projectAgentDirs].filter((dir) => !isExcluded(dir)).map((dir, discoveryPriority) => {
 		const inspection = projectInspections.get(dir) ?? inspectAgentDefinitionDirectory(dir, undefined, isExcluded);
 		if (!projectInspections.has(dir)) directories.push(reportAgentDefinitionDirectory("project", dir, inspection));
-		return loadAgentsFromDir(dir, "project", dir === projectAgentsDir ? 1 : discoveryPriority, undefined, inspection);
+		return loadAgentsFromDir(dir, "project", discoveryPriority, undefined, inspection);
 	});
 	const projectAgents = applyCustomAgentOverrides(applyDefaults(projectLoaded.flatMap((loaded) => loaded.agents)), userSettings, projectSettings, userSettingsPath, projectSettingsPath);
 	const packageLoaded = packageSubagentPaths.agents.filter((entry) => !isExcluded(entry.dir)).map((entry, index) => {

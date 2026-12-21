@@ -3,9 +3,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { findConfiguredProjectRoot, resolveAgentName, type AgentConfig } from "../../src/agents/agents.ts";
+import { findConfiguredProjectRoot, resolveAgentName, resolveDiscoveredAgent, type AgentConfig, type AgentDiscoveryDiagnostic } from "../../src/agents/agents.ts";
 
-function makeAgent(name: string, localName?: string): AgentConfig {
+function makeAgent(name: string, localName?: string, source: AgentConfig["source"] = "project"): AgentConfig {
 	return {
 		name,
 		localName,
@@ -14,9 +14,13 @@ function makeAgent(name: string, localName?: string): AgentConfig {
 		inheritProjectContext: false,
 		inheritSkills: false,
 		systemPrompt: "Inspect",
-		source: "project",
+		source,
 		filePath: path.join(".pi", "agents", `${name}.md`),
 	};
+}
+
+function makeDiagnostic(name: string, source: AgentConfig["source"], extra: Partial<AgentDiscoveryDiagnostic> = {}): AgentDiscoveryDiagnostic {
+	return { source, name, filePath: path.join(".pi", "agents", `${name}.md`), error: `Agent '${name}' has invalid runner.type`, ...extra };
 }
 
 describe("resolveAgentName", () => {
@@ -41,6 +45,66 @@ describe("resolveAgentName", () => {
 		]);
 
 		assert.match(result.error ?? "", /Ambiguous local agent name 'scout': code-analysis\.scout, repository\.scout/);
+	});
+});
+
+describe("resolveDiscoveredAgent", () => {
+	it("surfaces a higher-priority blocking diagnostic instead of a lower-priority fallback", () => {
+		const fallback = makeAgent("reviewer", undefined, "builtin");
+		const diagnostic = makeDiagnostic("reviewer", "project");
+		const resolved = resolveDiscoveredAgent("reviewer", { agents: [fallback], agentDiagnostics: [diagnostic] });
+
+		assert.deepEqual(resolved, { diagnostic });
+	});
+
+	it("keeps a valid higher-priority agent over a lower-priority same-name diagnostic", () => {
+		const agent = makeAgent("reviewer", undefined, "project");
+		const resolved = resolveDiscoveredAgent("reviewer", {
+			agents: [agent],
+			agentDiagnostics: [makeDiagnostic("reviewer", "user")],
+		});
+
+		assert.equal(resolved.agent, agent);
+		assert.equal(resolved.diagnostic, undefined);
+	});
+
+	it("ignores an unrelated higher-priority diagnostic", () => {
+		const agent = makeAgent("reviewer", undefined, "user");
+		const resolved = resolveDiscoveredAgent("reviewer", {
+			agents: [agent],
+			agentDiagnostics: [makeDiagnostic("broken", "project")],
+		});
+
+		assert.equal(resolved.agent, agent);
+		assert.equal(resolved.diagnostic, undefined);
+	});
+
+	it("matches packaged diagnostics by runtime name without blocking an un-packaged local name", () => {
+		const diagnostic = makeDiagnostic("reviewer", "project", { runtimeName: "acme.reviewer", packageSpecified: true });
+		const packagedFallback = makeAgent("acme.reviewer", "reviewer", "package");
+		assert.deepEqual(resolveDiscoveredAgent("acme.reviewer", { agents: [packagedFallback], agentDiagnostics: [diagnostic] }), { diagnostic });
+
+		const plain = makeAgent("reviewer", undefined, "user");
+		const resolved = resolveDiscoveredAgent("reviewer", { agents: [plain], agentDiagnostics: [diagnostic] });
+		assert.equal(resolved.agent, plain);
+		assert.equal(resolved.diagnostic, undefined);
+	});
+
+	it("compares diagnostics against every candidate of an ambiguous name", () => {
+		const blocking = makeDiagnostic("dup", "project");
+		assert.deepEqual(resolveDiscoveredAgent("dup", {
+			agents: [makeAgent("dup-a", "dup", "user"), makeAgent("dup-b", "dup", "user")],
+			agentDiagnostics: [blocking],
+		}), { diagnostic: blocking });
+
+		const lower = makeDiagnostic("dup", "user");
+		assert.deepEqual(resolveDiscoveredAgent("dup", {
+			agents: [
+				{ ...makeAgent("dup-a"), aliases: ["dup"] },
+				{ ...makeAgent("dup-b"), aliases: ["dup"] },
+			],
+			agentDiagnostics: [lower],
+		}), { error: "Ambiguous agent alias 'dup': dup-a, dup-b" });
 	});
 });
 

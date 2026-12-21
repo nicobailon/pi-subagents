@@ -102,6 +102,27 @@ describe("settings subagents.agentScanDirs", () => {
 		assert.equal(agent?.filePath, path.join(agentDir, "agents", "writer.md"));
 	});
 
+	it("ranks project scan roots below fixed legacy and preferred project directories in both discovery paths", () => {
+		const scanA = path.join(scanRoot, "a");
+		const scanB = path.join(scanRoot, "b");
+		writeAgent(scanA, "worker", "from scan dir");
+		fs.mkdirSync(scanB, { recursive: true });
+		writeProjectSettings({ subagents: { agentScanDirs: [scanA, scanB] } });
+		writeAgent(path.join(projectDir, ".agents"), "worker", "from legacy project dir");
+		fs.mkdirSync(path.join(projectDir, ".pi", "agents"), { recursive: true });
+		fs.writeFileSync(path.join(projectDir, ".pi", "agents", "worker.md"), "---\nname: worker\ndescription: broken preferred\nrunner:\n  type: unknown\n---\nbody\n", "utf-8");
+
+		for (const scope of ["both", "project"] as const) {
+			const result = discoverAgents(projectDir, scope);
+			const legacy = result.agents.find((candidate) => candidate.name === "worker");
+			const diagnostic = result.agentDiagnostics?.find((candidate) => candidate.name === "worker" && candidate.source === "project");
+
+			assert.equal(legacy?.filePath, path.join(projectDir, ".agents", "worker.md"), scope);
+			assert.equal(legacy?.discoveryPriority, 2, scope);
+			assert.equal(diagnostic?.discoveryPriority, 3, scope);
+		}
+	});
+
 	it("accepts backslash-separated wildcard patterns", () => {
 		writeAgent(path.join(scanRoot, "template", "agents"), "backslash-scan");
 		writeUserSettings({ subagents: { agentScanDirs: [`${scanRoot}\\*\\agents`] } });
