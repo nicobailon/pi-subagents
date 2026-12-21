@@ -17,7 +17,7 @@ export async function verifySharedRun(
 ): Promise<void> {
 	// Public workflows create independent runs. Use the existing private execution
 	// seam to exercise two real SDK sessions inside ONE configured runner.
-	const launch = executeAsyncChain(randomUUID(), {
+	const launch = await executeAsyncChain(randomUUID(), {
 		chain: [{ parallel: ["LEFT", "RIGHT"].map((task) => ({ agent: "binary-smoke", task, output: false, acceptance: false })) }],
 		agents: discoverAgents(ctx.cwd, "project").agents,
 		ctx: { pi, cwd: ctx.cwd, currentSessionId: ctx.sessionManager.getSessionId(), parentSessionId: ctx.sessionManager.getSessionId(), currentModel: ctx.model },

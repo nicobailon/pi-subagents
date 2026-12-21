@@ -89,7 +89,7 @@ describe("nested routing through retained resume", { skip: !available ? "pi pack
 		// A child the revived run launches is projected under the revived run's route.
 		const workerId = `nested-resume-worker-${Date.now().toString(36)}`;
 		mockPi.onCall({ output: "worker done" });
-		const workerLaunch = launchDescendant(workerId, revivedRuntime);
+		const workerLaunch = await launchDescendant(workerId, revivedRuntime);
 		assert.equal(workerLaunch.isError, undefined, JSON.stringify(workerLaunch.content));
 		assert.equal((await waitForCompleteDescendant(revivedRoute, workerId)).parentRunId, revivedId);
 	});
@@ -106,7 +106,7 @@ describe("nested routing through retained resume", { skip: !available ? "pi pack
 		const leafId = `nested-resume-leaf-${Date.now().toString(36)}`;
 		const leafCwd = fs.mkdtempSync(path.join(tempDir, "nested-leaf-cwd-"));
 		mockPi.onCall({ output: "leaf done" });
-		assert.equal(launchDescendant(leafId, firstRuntime, leafCwd).isError, undefined);
+		assert.equal((await launchDescendant(leafId, firstRuntime, leafCwd)).isError, undefined);
 		await waitForCompleteDescendant(firstRuntime.nestedRoute as NestedRoute, leafId);
 		assert.equal((await readAsyncPayload(sourceId)).success, true);
 

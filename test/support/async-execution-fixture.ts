@@ -401,10 +401,10 @@ export function observeSharedCwdRunner(id: string) {
 			else if (type !== "subagent:process-terminal" || raw.runId !== id) return;
 			if (notifications.length < 8) notifications.push({ type, at: Date.now(), ...project(raw) });
 		},
-		launch(run: () => AsyncExecutionResult) {
+		async launch(run: () => AsyncExecutionResult) {
 			diagnosticChannel.subscribe(onProcess);
 			try {
-				const receipt = run();
+				const receipt = await run();
 				marks.launchReturnedAt = Date.now();
 				marks.launchIsError = receipt.isError === true;
 				marks.launchIdMatches = receipt.details.asyncId === id;
@@ -640,8 +640,8 @@ export function installAsyncExecutionHooks(): void {
 		return JSON.parse(fs.readFileSync(resultPath, "utf-8")) as AsyncResultPayload;
 	}
 
-	function launchProtocolTest(id: string): void {
-		const receipt = executeAsyncSingle(id, {
+	async function launchProtocolTest(id: string): Promise<void> {
+		const receipt = await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Exercise child protocol",
 			agentConfig: makeAgent("worker"),

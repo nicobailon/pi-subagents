@@ -69,11 +69,11 @@ describe("requireLauncher", { skip: !available ? "pi packages not available" : u
 		assert.equal(mockPi.callCount(), 0);
 	});
 
-	it("refuses at spawn when the agent it would start no longer matches", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
+	it("refuses at spawn when the agent it would start no longer matches", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const { runnerLaunchers } = launchers();
 		const id = `required-spawn-${Date.now().toString(36)}`;
 		const agent = sandboxed();
-		const launch = executeAsyncSingle(id, {
+		const launch = await executeAsyncSingle(id, {
 			agent: "sandboxed",
 			task: "Work",
 			agentConfig: agent,

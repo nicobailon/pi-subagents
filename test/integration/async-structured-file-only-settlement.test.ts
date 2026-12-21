@@ -47,11 +47,11 @@ interface FixtureLaunchParams {
 	structuredOutputSchema?: JsonSchemaObject;
 }
 
-function launchReviewerSingle(id: string, outputPath: string, options: {
+async function launchReviewerSingle(id: string, outputPath: string, options: {
 	schema?: JsonSchemaObject;
 	acceptance?: unknown;
 	outputMode?: "file-only" | "inline";
-}): void {
+}): Promise<void> {
 	const params: FixtureLaunchParams = {
 		agent: "reviewer",
 		task: "Review the fixture and return the report.",
@@ -66,7 +66,7 @@ function launchReviewerSingle(id: string, outputPath: string, options: {
 		maxSubagentDepth: 2,
 	};
 	if (options.schema) params.structuredOutputSchema = options.schema;
-	const receipt = executeAsyncSingle(id, params);
+	const receipt = await executeAsyncSingle(id, params);
 	assert.equal(receipt.isError === true, false, JSON.stringify(receipt));
 }
 
@@ -77,7 +77,7 @@ describe("async file-only structured-output settlement", { skip: !available || !
 		const id = `async-structured-file-only-fence-${Date.now().toString(36)}`;
 		const outputPath = path.join(tempDir, `${id}.md`);
 		mockPi.onCall({ output: fenceOnlyFinalText(), structuredOutput: { ok: true } });
-		launchReviewerSingle(id, outputPath, { schema: OK_SCHEMA });
+		await launchReviewerSingle(id, outputPath, { schema: OK_SCHEMA });
 
 		const payload = await readAsyncPayload(id);
 		assert.equal(payload.success, true, JSON.stringify(payload.results[0]?.error));
@@ -94,7 +94,7 @@ describe("async file-only structured-output settlement", { skip: !available || !
 		const id = `async-structured-file-only-null-root-${Date.now().toString(36)}`;
 		const outputPath = path.join(tempDir, `${id}.json`);
 		mockPi.onCall({ output: fenceOnlyFinalText(), structuredOutput: null });
-		launchReviewerSingle(id, outputPath, { schema: { type: ["object", "null"] } });
+		await launchReviewerSingle(id, outputPath, { schema: { type: ["object", "null"] } });
 
 		const payload = await readAsyncPayload(id);
 		assert.equal(payload.success, true, JSON.stringify(payload.results[0]?.error));
@@ -117,7 +117,7 @@ describe("async file-only structured-output settlement", { skip: !available || !
 			const id = `async-structured-file-only-blocked-${Date.now().toString(36)}`;
 			// Schema-validated structured output counts as savable content, so the write failure is what settles the run.
 			mockPi.onCall({ output: fenceOnlyFinalText(), structuredOutput: { ok: true } });
-			launchReviewerSingle(id, outputPath, { schema: OK_SCHEMA });
+			await launchReviewerSingle(id, outputPath, { schema: OK_SCHEMA });
 
 			const payload = await readAsyncPayload(id);
 			assert.equal(payload.success, false, JSON.stringify(payload.results[0]));
@@ -133,7 +133,7 @@ describe("async file-only structured-output settlement", { skip: !available || !
 		await withBlockedReportPath(async (outputPath) => {
 			const id = `async-structured-file-only-blocked-plain-${Date.now().toString(36)}`;
 			mockPi.onCall({ output: "review findings text" });
-			launchReviewerSingle(id, outputPath, {});
+			await launchReviewerSingle(id, outputPath, {});
 
 			const payload = await readAsyncPayload(id);
 			assert.equal(payload.success, false, JSON.stringify(payload.results[0]));
@@ -148,7 +148,7 @@ describe("async file-only structured-output settlement", { skip: !available || !
 		await withBlockedReportPath(async (outputPath) => {
 			const id = `async-structured-file-only-blocked-inline-${Date.now().toString(36)}`;
 			mockPi.onCall({ output: "inline findings text" });
-			launchReviewerSingle(id, outputPath, { outputMode: "inline" });
+			await launchReviewerSingle(id, outputPath, { outputMode: "inline" });
 
 			const payload = await readAsyncPayload(id);
 			assert.equal(payload.success, true, JSON.stringify(payload.results[0]));
@@ -163,7 +163,7 @@ describe("async file-only structured-output settlement", { skip: !available || !
 		const id = `async-structured-file-only-invalid-${Date.now().toString(36)}`;
 		const outputPath = path.join(tempDir, `${id}.md`);
 		mockPi.onCall({ output: fenceOnlyFinalText(), structuredOutput: { ok: "yes" } });
-		launchReviewerSingle(id, outputPath, { schema: OK_SCHEMA });
+		await launchReviewerSingle(id, outputPath, { schema: OK_SCHEMA });
 
 		const payload = await readAsyncPayload(id);
 		assert.equal(payload.success, false);

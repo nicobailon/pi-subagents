@@ -17,7 +17,7 @@ for (const [entry, missingBootstrap] of [
 	["B:\\~BUN\\root\\pi-native.exe", false],
 	["B:/~BUN/root/pi-native.exe", true],
 ] as const) {
-	test(`compiled background launch ${entry} ${missingBootstrap ? "rejects a missing bootstrap" : "uses Pi's loader without npm aliases"}`, (t) => {
+	test(`compiled background launch ${entry} ${missingBootstrap ? "rejects a missing bootstrap" : "uses Pi's loader without npm aliases"}`, async (t) => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "binary-spawn-"));
 		const argv1 = process.argv[1];
 		const bun = Object.getOwnPropertyDescriptor(process.versions, "bun");
@@ -36,7 +36,7 @@ for (const [entry, missingBootstrap] of [
 		}
 		syncBuiltinESMExports();
 		try {
-			const result = executeAsyncSingle(`binary-${missingBootstrap}`, {
+			const result = await executeAsyncSingle(`binary-${missingBootstrap}`, {
 				agent: "worker", task: "Inspect files", agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: root, currentSessionId: "binary-spawn" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -61,7 +61,7 @@ for (const [entry, missingBootstrap] of [
 				assert.equal(options.cwd, root);
 				assert.equal(options.stdio[0], "ignore");
 
-				const withoutParent = executeAsyncSingle("binary-no-parent", {
+				const withoutParent = await executeAsyncSingle("binary-no-parent", {
 					agent: "worker", task: "Inspect files", agentConfig: makeAgent("worker"),
 					ctx: { pi: { events: { emit() {} } }, cwd: root },
 					artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -71,7 +71,7 @@ for (const [entry, missingBootstrap] of [
 				assert.equal(spawn.mock.callCount(), 2);
 				assert.equal(spawn.mock.calls[1]!.arguments[2].env.PI_SUBAGENT_PARENT_SESSION, undefined);
 
-				const attached = executeAsyncChain("binary-attached", {
+				const attached = await executeAsyncChain("binary-attached", {
 					chain: [{ agent: "worker", task: "Continue" }],
 					attachRoot: { runId: "source", asyncDir: root, resultPath: path.join(root, "source.json"), index: 0, agent: "worker" },
 					agents: [makeAgent("worker")],
@@ -87,7 +87,7 @@ for (const [entry, missingBootstrap] of [
 				assert.deepEqual(attachedConfig.steps.map((step: { parentSessionId?: string }) => step.parentSessionId), ["attach-parent", "attach-parent"]);
 
 				let parentRead = 0;
-				const inconsistent = executeAsyncChain("binary-inconsistent", {
+				const inconsistent = await executeAsyncChain("binary-inconsistent", {
 					chain: [{ agent: "worker", task: "Continue" }],
 					attachRoot: { runId: "source", asyncDir: root, resultPath: path.join(root, "source.json"), index: 0, agent: "worker" },
 					agents: [makeAgent("worker")],

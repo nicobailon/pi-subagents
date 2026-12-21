@@ -123,7 +123,7 @@ export default function() {
 		});
 		setChildSessionFactoryModule(factoryPath);
 		t.after(() => setChildSessionFactoryModule(fileURLToPath(new URL("../support/runner-child-session-factory.ts", import.meta.url))));
-		const launched = executeAsyncChain(id, {
+		const launched = await executeAsyncChain(id, {
 			chain: [{ parallel: [{ agent: "worker", task: "A" }, { agent: "worker", task: "B" }] }],
 			agents: [makeAgent("worker")],
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -201,7 +201,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			try {
 				mockPi.onCall({ output: "finite setup completed", writeFiles: [{ path: marker, content: "launched" }] });
 				const connection = once(server, "connection", { signal: AbortSignal.timeout(20_000) });
-				const receipt = executeAsyncChain(id, {
+				const receipt = await executeAsyncChain(id, {
 					chain: [{ agent: "worker", task: "Do work", worktree: true }],
 					agents: [makeAgent("worker")],
 					ctx: { pi: { events: bus }, cwd: repo, currentSessionId: "session-1" },
@@ -324,7 +324,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		fs.mkdirSync(path.join(ASYNC_DIR, id, "status.json"), { recursive: true });
 		mockPi.onCall({ output: "must not run" });
 
-		const result = executeAsyncSingle(id, {
+		const result = await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do not start",
 			agentConfig: makeAgent("worker"),
@@ -348,11 +348,11 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.equal(mockPi.callCount(), 0);
 	});
 
-	it("returns a tool error when an async run uses a missing cwd", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
+	it("returns a tool error when an async run uses a missing cwd", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const id = `async-missing-cwd-${Date.now().toString(36)}`;
 		const missingCwd = path.join(tempDir, "missing-cwd");
 
-		const singleResult = executeAsyncSingle(id, {
+		const singleResult = await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do work",
 			agentConfig: makeAgent("worker"),
@@ -376,7 +376,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.match(singleResult.content[0]?.text ?? "", /cwd does not exist/);
 
 		const chainId = `async-missing-cwd-chain-${Date.now().toString(36)}`;
-		const chainResult = executeAsyncChain(chainId, {
+		const chainResult = await executeAsyncChain(chainId, {
 			chain: [{ agent: "worker", task: "Do work" }],
 			agents: [makeAgent("worker")],
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -439,13 +439,13 @@ setTimeout(() => process.exit(90), 15000).unref();
 		}
 	});
 
-	it("returns a tool error when an async chain cannot write its detached runner config", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
+	it("returns a tool error when an async chain cannot write its detached runner config", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const id = `async-chain-write-fail-${Date.now().toString(36)}`;
 		assert.ok(TEMP_ROOT_DIR, "TEMP_ROOT_DIR should be available for async tests");
 		fs.mkdirSync(TEMP_ROOT_DIR, { recursive: true });
 		fs.mkdirSync(path.join(TEMP_ROOT_DIR, `async-cfg-${id}.json`), { recursive: true });
 
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [{ agent: "worker", task: "Do work" }],
 			agents: [makeAgent("worker")],
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -476,7 +476,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				keepAliveAfterFinalMessageMs: 10000,
 			});
 
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Do work",
 				agentConfig: makeAgent("worker"),
@@ -514,7 +514,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			});
 
 			const start = Date.now();
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Do work",
 				agentConfig: makeAgent("worker"),
@@ -543,7 +543,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			const callsBefore = mockPi.callCount();
 			mockPi.onCall({ jsonl: [childWatchdogStatus(id, "idle", 1)], structuredOutput: { ok: true } });
 
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Return data", agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -583,7 +583,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				],
 			});
 
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Return data, then fail", agentConfig: makeAgent("worker"), acceptance: false,
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -620,7 +620,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				],
 			} : { output: "done" });
 
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Return data", agentConfig: makeAgent("worker"), acceptance: false,
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -647,7 +647,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			});
 
 			const start = Date.now();
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Do work",
 				agentConfig: makeAgent("worker"),
@@ -676,7 +676,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			const id = `async-watchdog-blocker-${Date.now().toString(36)}`;
 			mockPi.onCall({ jsonl: [events.acceptanceReport(), events.watchdogStatusWarning("blocker", "Claims tests passed without running them", { runId: id, agent: "worker", childIndex: 0 })], structuredOutput: { ok: true } });
 
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Do work",
 				agentConfig: makeAgent("worker"),
@@ -709,7 +709,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			queuedMessageOutput: "after steer",
 		});
 		const id = `async-queued-steer-after-final-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker", task: "Do work", agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -740,7 +740,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 					{ delay: 1400, jsonl: [events.assistantMessage("after continuation")] },
 				],
 			});
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Do work", agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -762,7 +762,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 					{ delay: 1400, jsonl: [events.assistantMessage("after continuation")] },
 				],
 			});
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Do work", agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -786,7 +786,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const sessionRoot = path.join(tempDir, "sessions");
 
 		const start = Date.now();
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do work",
 			agentConfig: makeAgent("worker"),
@@ -831,7 +831,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
 
 		const start = Date.now();
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "scout",
 			task: "Inspect something",
 			agentConfig: makeAgent("scout"),
@@ -877,7 +877,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const id = `async-final-drain-error-${Date.now().toString(36)}`;
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
 
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do work",
 			agentConfig: makeAgent("worker"),
@@ -936,7 +936,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		].join("\n");
 		const id = `async-missing-handoff-guard-${Date.now().toString(36)}`;
 		try {
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker",
 				task,
 				agentConfig: makeAgent("worker"),
@@ -997,7 +997,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		});
 
 		const id = `async-aborted-empty-handoff-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Implement the approved file changes",
 			agentConfig: makeAgent("worker"),
@@ -1051,7 +1051,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const id = `async-compaction-file-only-error-${Date.now().toString(36)}`;
 		const asyncDir = path.join(ASYNC_DIR, id);
 		const outputPath = path.join(tempDir, "missing-oracle-report.md");
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "oracle",
 			task: "Write a report",
 			agentConfig: makeAgent("oracle"),
@@ -1108,7 +1108,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		}), "utf-8");
 
 		const id = `async-imported-partial-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [],
 			attachRoot: { runId: sourceId, asyncDir: sourceDir, resultPath: path.join(RESULTS_DIR, `${sourceId}.json`), index: 0, agent: "worker" },
 			agents: [makeAgent("worker")],
@@ -1156,7 +1156,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 
 		const id = `async-partial-sibling-failure-${Date.now().toString(36)}`;
 		try {
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{
 					parallel: [
 						{ agent: "partial", task: "Write required report" },
@@ -1196,7 +1196,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			{ delay: 2200, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-second", toolName: "bash" }, events.toolResult("bash", "done"), events.assistantMessage("Done")] },
 		] });
 		const id = `async-sequential-attention-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker", task: "Run commands", agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -1221,7 +1221,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			{ delay: 3000, jsonl: [events.assistantMessage("Done")] },
 		] });
 		const id = `async-attention-clears-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker", task: "Build then test", agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -1245,7 +1245,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			{ delay: 3000, jsonl: [events.assistantMessage("Done")] },
 		] });
 		const id = `async-attention-restores-long-running-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker", task: "Build then test", agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -1274,7 +1274,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				{ waitForPath: noticed, jsonl: [...overlap, { type: "tool_execution_end", toolCallId: "bash-slow", toolName: "bash" }, events.toolResult("bash", "done")] },
 				{ waitForPath: release, jsonl: [events.assistantMessage("Done")] },
 			] });
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Build", agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -1315,7 +1315,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				{ waitForPath: noticed, jsonl: c.closeOne },
 				{ waitForPath: release, jsonl: [...c.closeRest, events.assistantMessage("Done")] },
 			] });
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Build", agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -1350,7 +1350,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				{ delay: 3_500, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-long", toolName: "bash" }, events.toolResult("bash", "done"), events.assistantMessage("Done")] },
 			] });
 			const id = `async-check-in-${timeoutMs ?? "none"}-${Date.now().toString(36)}`;
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Long work", agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -1376,7 +1376,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		mockPi.onCall({ delay: 2_500, output: "appended done" });
 		const id = `async-check-in-append-${Date.now().toString(36)}`;
 		const agents = [makeAgent("first"), makeAgent("appended")];
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [{ agent: "first", task: "Start" }],
 			agents,
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-123", interactive: true },
@@ -1400,7 +1400,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		mockPi.onCall({ output: "review-b", structuredOutput: { ok: "b" } });
 		mockPi.onCall({ delay: 2_500, output: "used reviews" });
 		const id = `async-check-in-dynamic-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -1435,7 +1435,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const eventsPath = path.join(asyncDir, "events.jsonl");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
 
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "scout",
 			task: "Investigate behavior",
 			agentConfig: makeAgent("scout"),
@@ -1503,7 +1503,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const asyncDir = path.join(ASYNC_DIR, id);
 		const eventsPath = path.join(asyncDir, "events.jsonl");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Run the command",
 			agentConfig: makeAgent("worker"),
@@ -1566,7 +1566,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const eventsPath = path.join(asyncDir, "events.jsonl");
 		const statusPath = path.join(asyncDir, "status.json");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Run the command",
 			agentConfig: makeAgent("worker"),
@@ -1626,7 +1626,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		] });
 		const eventsPath = path.join(ASYNC_DIR, id, "events.jsonl");
 		const statusPath = path.join(ASYNC_DIR, id, "status.json");
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker", task: "Run the command", agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -1674,7 +1674,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const eventsPath = path.join(asyncDir, "events.jsonl");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
 		const statusPath = path.join(asyncDir, "status.json");
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Ask the supervisor for a blocking decision",
 			agentConfig: makeAgent("worker"),
@@ -1775,7 +1775,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const eventsPath = path.join(asyncDir, "events.jsonl");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
 
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Implement the approved fixes",
 			agentConfig: makeAgent("worker"),
@@ -1851,7 +1851,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const id = `async-parallel-failure-${Date.now().toString(36)}`;
 		const eventsPath = path.join(ASYNC_DIR, id, "events.jsonl");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Edit both files",
 			agentConfig: makeAgent("worker"),
@@ -1904,7 +1904,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const id = `async-tool-budget-blocked-${Date.now().toString(36)}`;
 		const statusPath = path.join(ASYNC_DIR, id, "status.json");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Run echo three times",
 			agentConfig: makeAgent("worker"),
@@ -1966,7 +1966,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			const asyncDir = path.join(ASYNC_DIR, id);
 			const sessionRoot = path.join(tempDir, "sessions");
 
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Stream noisy diagnostics",
 				agentConfig: makeAgent("worker"),
@@ -2017,7 +2017,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
 		const sessionRoot = path.join(tempDir, "sessions");
 
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Stream detailed progress",
 			agentConfig: makeAgent("worker"),

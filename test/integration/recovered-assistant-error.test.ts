@@ -82,8 +82,8 @@ async function runFixture(host: Host, response: MockPiResponse, withStructuredOu
 		acceptance: false as const,
 	};
 	const launch = withStructuredOutput
-		? executeAsyncSingle(runId, { ...params, structuredOutputSchema: structuredSchema })
-		: executeAsyncSingle(runId, params);
+		? await executeAsyncSingle(runId, { ...params, structuredOutputSchema: structuredSchema })
+		: await executeAsyncSingle(runId, params);
 	assert.equal(launch.isError, undefined, launch.content[0]?.text ?? "background launch failed");
 	const payload = await readAsyncPayload(runId);
 	assert.equal(mockPi.callCount(), 1, "the fixture must not launch a fallback child");
