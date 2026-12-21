@@ -314,6 +314,42 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		} finally { fs.rmSync(remote, { recursive: true, force: true }); }
 	});
 
+	it("blocks a malformed preferred project agent with one configured scan root", () => {
+		const remote = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-scan-priority-"));
+		fs.mkdirSync(path.join(remote, ".git"));
+		fs.mkdirSync(path.join(remote, ".pi", "agents"), { recursive: true });
+		fs.mkdirSync(path.join(remote, ".agents"), { recursive: true });
+		const scanRoot = path.join(remote, "scan-a");
+		fs.mkdirSync(scanRoot);
+		fs.writeFileSync(path.join(remote, ".pi", "settings.json"), JSON.stringify({ subagents: { agentScanDirs: [scanRoot] } }));
+		fs.writeFileSync(path.join(remote, ".agents", "reviewer.md"), "---\nname: reviewer\ndescription: Valid legacy reviewer\n---\nVALID_LEGACY_REVIEWER\n");
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "reviewer.md"), "---\nname: reviewer\ndescription: Broken preferred reviewer\nrunner:\n  type: unknown\n---\nBROKEN_PREFERRED_REVIEWER\n");
+		try {
+			assert.throws(
+				() => resolveRemoteHerdrResources(remote, { agent: "reviewer" }, ["read"]),
+				/Agent 'reviewer' has invalid configuration: Agent 'reviewer' has invalid runner\.type/u,
+			);
+		} finally { fs.rmSync(remote, { recursive: true, force: true }); }
+	});
+
+	it("keeps a valid preferred project agent over a malformed legacy agent with two configured scan roots", () => {
+		const remote = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-scan-priority-"));
+		fs.mkdirSync(path.join(remote, ".git"));
+		fs.mkdirSync(path.join(remote, ".pi", "agents"), { recursive: true });
+		fs.mkdirSync(path.join(remote, ".agents"), { recursive: true });
+		const scanRoots = [path.join(remote, "scan-a"), path.join(remote, "scan-b")];
+		for (const scanRoot of scanRoots) fs.mkdirSync(scanRoot);
+		fs.writeFileSync(path.join(remote, ".pi", "settings.json"), JSON.stringify({ subagents: { agentScanDirs: scanRoots } }));
+		fs.writeFileSync(path.join(remote, ".pi", "agents", "worker.md"), "---\nname: worker\ndescription: Valid preferred worker\n---\nVALID_PREFERRED_WORKER\n");
+		fs.writeFileSync(path.join(remote, ".agents", "worker.md"), "---\nname: worker\ndescription: Broken legacy worker\nrunner:\n  type: unknown\n---\nBROKEN_LEGACY_WORKER\n");
+		try {
+			const resolved = resolveRemoteHerdrResources(remote, { agent: "worker" }, ["read"]);
+			assert.equal(resolved.agent, "worker");
+			assert.match(resolved.systemPrompt, /VALID_PREFERRED_WORKER/u);
+			assert.doesNotMatch(resolved.systemPrompt, /BROKEN_/u);
+		} finally { fs.rmSync(remote, { recursive: true, force: true }); }
+	});
+
 	it("rejects Pi tool modifier entries in the remote agent's tools instead of filtering or activating them", () => {
 		const remote = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-modifiers-")); fs.mkdirSync(path.join(remote, ".git")); fs.mkdirSync(path.join(remote, ".pi", "agents"), { recursive: true });
 		fs.writeFileSync(path.join(remote, ".pi", "agents", "modifier.md"), "---\nname: modifier\ndescription: modifier\ntools: read, +codemode\n---\nModifier\n");
