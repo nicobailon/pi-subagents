@@ -1,4 +1,4 @@
-import { Type } from "typebox";
+import { Type, type TSchema } from "typebox";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { getCurrentTools } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -10,6 +10,7 @@ import { closestMatch } from "../shared/edit-distance.ts";
 import { RESUME_OPTION_KEYS } from "../shared/resume-options.ts";
 import { FILL_IN, SUBAGENT_TOOL_NAMES, toolCall } from "../shared/tool-call.ts";
 import type { Details } from "../shared/types.ts";
+import { SubagentExtraFields, SubagentFlatParams, SubagentOptionParams } from "./schemas.ts";
 import { scriptPath, str, strict, type Front } from "./typed-tools.ts";
 
 // The nine tools a session launches and manages child agents with. A fork child sends its parent's
@@ -45,6 +46,17 @@ const TASKS_OPTION_KEYS = ["globalConcurrencyLimit", "reuseFrom"];
 // A workflow's own deadline, its report file and the defaults its children start with.
 const WORKFLOW_DEFAULT_KEYS = ["timeoutMs", "model", "output", "context", "label"];
 const WORKFLOW_OPTION_KEYS = ["reuseFrom", "globalConcurrencyLimit", "maxSubagentSpawnsPerRun", "preflight", ...WORKFLOW_DEFAULT_KEYS, ...LAUNCH_OPTION_KEYS];
+
+const OPTION_FIELD_SCHEMAS: Record<string, TSchema> = {
+	...SubagentFlatParams.properties,
+	...SubagentExtraFields,
+	...SubagentOptionParams.properties,
+};
+
+/** Extends typed-argument normalization into the known fields of an opaque `options` object. */
+function optionPlaceholderSchema(keys: readonly string[]): TSchema {
+	return { type: "object", properties: Object.fromEntries(keys.map((key) => [key, OPTION_FIELD_SCHEMAS[key]!])) };
+}
 
 function checkOptions(tool: string, options: unknown, valid: readonly string[]): Record<string, unknown> | undefined {
 	if (options === undefined) return undefined;
@@ -149,27 +161,34 @@ function rejectMixedBatch(agent: unknown, task: unknown): void {
 }
 
 function launchFront(options: CoreToolOptions, scripts: boolean): Front {
+	const optionKeys = [...LAUNCH_OPTION_KEYS, ...TASKS_OPTION_KEYS, ...(scripts ? [] : ["chain"])];
+	const refuseReplacedFields = (params: Record<string, unknown>): void => {
+		const packed = typeof params.options === "object" && params.options !== null ? (params.options as Record<string, unknown>).action : undefined;
+		const action = params.action ?? packed;
+		if (action !== undefined) throw new Error(`${ACTION_REFUSAL}${options.rareTools ? RARE_TOOLS_HINT : ""}`);
+		if (params.workflow !== undefined || params.args !== undefined) throw new Error(scripts ? WORKFLOW_REFUSAL : STRUCTURED_REFUSAL);
+	};
 	return {
 		name: "subagent",
 		description: "Start child agents: one with agent and task, several in parallel with tasks. A background run wakes you when it finishes.",
 		parameters: LAUNCH,
+		optionSchema: optionPlaceholderSchema(optionKeys),
 		exposure: "direct",
 		outputSchema: LAUNCH_RESULT,
 		structured: launchResult,
 		errorFacts: failedStartFacts,
 		...(options.prepareLoadout ? { prepareLoadout: options.prepareLoadout } : {}),
 		prepare: (params) => {
-			const packed = typeof params.options === "object" && params.options !== null ? (params.options as Record<string, unknown>).action : undefined;
-			const action = params.action ?? packed;
-			if (action !== undefined) throw new Error(`${ACTION_REFUSAL}${options.rareTools ? RARE_TOOLS_HINT : ""}`);
-			if (params.workflow !== undefined || params.args !== undefined) throw new Error(scripts ? WORKFLOW_REFUSAL : STRUCTURED_REFUSAL);
+			refuseReplacedFields(params);
 			if (typeof params.tasks === "string") throw new Error("subagent: pass tasks as a JSON array of objects, not a string.");
 			if (Array.isArray(params.tasks)) rejectMixedBatch(params.agent, params.task);
 		},
-		call: ({ tasks, agent, task, options: rawOptions, output, ...rest }) => {
+		call: (params) => {
 			// A tool_call hook can still change the validated input.
+			refuseReplacedFields(params);
+			const { tasks, agent, task, options: rawOptions, output, ...rest } = params;
 			if (tasks !== undefined) rejectMixedBatch(agent, task);
-			const { chain, ...launchOptions } = checkOptions("subagent", rawOptions, [...LAUNCH_OPTION_KEYS, ...TASKS_OPTION_KEYS, ...(scripts ? [] : ["chain"])]) ?? {};
+			const { chain, ...launchOptions } = checkOptions("subagent", rawOptions, optionKeys) ?? {};
 			if (tasks === undefined && chain === undefined && (agent === undefined || agent === null) && (task === undefined || task === null)) throw new Error(scripts ? NO_CHILD_REFUSAL : NO_CHILD_STRUCTURED_REFUSAL);
 			// Pi's validation leaves "false" a string here, since output also takes a path.
 			const flat = { ...rest, output: output === "false" ? false : output, chain, options: launchOptions };
@@ -193,6 +212,7 @@ const WORKFLOW: Front = {
 		validate: bool(),
 		options: object(),
 	}),
+	optionSchema: optionPlaceholderSchema(WORKFLOW_OPTION_KEYS),
 	exposure: "direct",
 	outputSchema: LAUNCH_RESULT,
 	structured: launchResult,
@@ -251,6 +271,7 @@ export function coreFronts(options: CoreToolOptions = {}): Front[] {
 			name: "subagent_resume",
 			description: "Continue a finished or paused run; use the new id it returns from then on. Without message it relaunches a stopped workflow.",
 			parameters: strict({ id: Type.String(), message: str(), index, options: object() }),
+			optionSchema: optionPlaceholderSchema(RESUME_OPTION_KEYS),
 			exposure: "direct",
 			call: ({ options, ...rest }) => ({ action: "resume", ...rest, ...checkOptions("subagent_resume", options, RESUME_OPTION_KEYS) }),
 		},
@@ -258,6 +279,7 @@ export function coreFronts(options: CoreToolOptions = {}): Front[] {
 			name: "subagent_stop",
 			description: "End runs; interrupt pauses them for resume.",
 			parameters: strict({ ids: Type.Array(Type.String(), { minItems: 1 }), interrupt: bool(), drain: bool(), childId: str() }),
+			preserveFields: ["childId"],
 			exposure: "direct",
 			annotations: { destructiveHint: true },
 			call: ({ ids, interrupt, ...rest }) => {
@@ -271,6 +293,7 @@ export function coreFronts(options: CoreToolOptions = {}): Front[] {
 			name: "subagent_reply",
 			description: "Answer a child's question; replyTo is the id from the notice or subagent_status.",
 			parameters: strict({ replyTo: Type.String(), message: Type.String(), to: str() }),
+			preserveFields: ["to"],
 			exposure: "direct",
 			call: (params) => ({ action: "reply", ...params }),
 		},

@@ -4,11 +4,24 @@ import { Compile } from "typebox/compile";
 import { Value } from "typebox/value";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import type { DisabledFeatureSurface } from "../shared/disabled-features.ts";
+import { stripNullPlaceholders } from "./null-placeholders.ts";
 import { SubagentExtraFields, SubagentFlatParams, SubagentOptionParams } from "./schemas.ts";
 
 const optionsValidator = Compile(SubagentOptionParams);
 const FLAT_FIELDS: Record<string, TSchema> = SubagentFlatParams.properties;
 const EXTRA_FIELDS: Record<string, TSchema> = SubagentExtraFields;
+const OPTION_PLACEHOLDER_SCHEMA: TSchema = {
+	type: "object",
+	properties: SubagentOptionParams.properties,
+	required: ["replyTo", "to", "childId", "additional"],
+};
+const PLACEHOLDER_SCHEMA: TSchema = {
+	type: "object",
+	properties: { ...FLAT_FIELDS, ...EXTRA_FIELDS, options: OPTION_PLACEHOLDER_SCHEMA },
+	// Keep targets and old-shape discriminators intact so flattening cannot turn an invalid
+	// "null" into a missing value that selects a different run, request or workflow child.
+	required: ["action", "workflow", "args", "id", "message", "replyTo", "to", "childId", "additional"],
+};
 const fieldValidators = new Map<TSchema, ReturnType<typeof Compile>>();
 const fieldValidator = (schema: TSchema) => {
 	let validator = fieldValidators.get(schema);
@@ -33,6 +46,7 @@ function checkTopLevelFields(params: Record<string, unknown>): void {
  * flat API's schemas and moves the keys of `options` to the top level.
  */
 export function flattenSubagentToolOptions(params: Record<string, unknown>, disabled?: DisabledFeatureSurface): SubagentParamsLike {
+	params = stripNullPlaceholders(PLACEHOLDER_SCHEMA, params);
 	const { options, ...topLevel } = params;
 	checkTopLevelFields(topLevel);
 	if (options === undefined) return topLevel;
