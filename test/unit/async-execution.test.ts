@@ -34,6 +34,30 @@ const ctx = {
 };
 
 describe("async runner execution", () => {
+	it("keeps chain steps native for global rules and host extensions without overriding explicit placement", { skip: process.platform === "win32" }, (t) => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rex-policy-"));
+		const previous = process.env;
+		process.env = { ...previous, PI_CODING_AGENT_DIR: dir, REX_BLOCK: "block:test", HC_TERMINAL_ID: "", HERDR_ENV: "" };
+		t.after(() => { process.env = previous; fs.rmSync(dir, { recursive: true, force: true }); });
+		fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ subagents: { rex: { enabled: true } } }));
+		const build = (deny: boolean, machine?: string) => buildAsyncRunnerSteps("rex-policy", {
+			chain: [{ agent: "reviewer", task: "review", machine }], agents: [agent("reviewer")], asyncDir: dir, maxSubagentDepth: 2,
+			ctx: { ...ctx, permissions: deny ? { rules: { edit: "deny" } } : undefined },
+		});
+		const guarded = build(true);
+		assert.ok("steps" in guarded);
+		assert.equal(guarded.steps[0]?.machine, undefined);
+		const registration = registerRequiredChildExtensions({ sessionId: ctx.currentSessionId, extensions: [{ id: "host-policy", path: import.meta.filename }], requireForAllRunners: true });
+		t.after(registration.dispose);
+		const native = build(false);
+		assert.ok("steps" in native);
+		assert.equal(native.steps[0]?.machine, undefined);
+		assert.equal(native.steps[0]?.requiredExtensions?.[0]?.id, "host-policy");
+		const explicit = build(false, "local");
+		assert.ok("error" in explicit);
+		assert.match(explicit.error, /requires child extensions/u);
+	});
+
 	it("propagates static parallel machine placement before agent pins, rejects group worktrees, and tells a placed child to return its output", { skip: process.platform === "win32" ? "Herdr saved-machine launches are unsupported on Windows" : undefined }, (t) => {
 		const bin = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-bin-"));
 		const herdr = path.join(bin, "herdr");

@@ -1794,6 +1794,9 @@ export interface HerdrMachineReference {
 export interface RexLocalMachineReference {
 	provider: "rex";
 	id: "local";
+	/** Set only for floating placement. Never infer the parent from the active window. */
+	parentWindowId?: string;
+	retainCompleted?: number;
 	session: string;
 	server?: string;
 	cwd: string;
