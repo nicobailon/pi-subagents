@@ -21,7 +21,11 @@ export function readLocalManifestText(runtimeDir: string): string {
 		const stat = fs.lstatSync(file);
 		if (!stat.isFile() || stat.isSymbolicLink()) return "";
 		return fs.readFileSync(file, "utf8");
-	} catch { return ""; }
+	} catch (error) {
+		// A missing manifest is the normal "child not up yet" state; any other read failure keeps its cause.
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+		throw error;
+	}
 }
 
 /** The bridge endpoint belongs to this run: a socket inside its runtime directory, or the pipe named after the run. */
