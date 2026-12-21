@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -7,6 +8,8 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ChildSessionLaunch } from "../../src/runs/shared/child-session.ts";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { deriveForkPromptCacheKey } from "../../src/runs/shared/child-tool-plan.ts";
 import { createPlacementAwareChildSessionFactory, HerdrPiSession } from "../../src/runs/shared/herdr-placed-run.ts";
 import { resolveMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
 import { REX_BUNDLE_BIN, resolveRexBinary, rexCommandEnv } from "../../src/runs/shared/rex-machine.ts";
@@ -120,6 +123,46 @@ describe("Rex local placement against a private Rex server and a real Pi", { ski
 			const connection = await connectRex(machine, { bin: rexBin });
 			await closeOwnedRexPane(connection, { workspaceId: session, tabId: kept.tabId, paneId: kept.paneId });
 			assert.equal(rex(["block", "inspect", "-s", session, kept.paneId]).status, 3);
+
+			const parent = SessionManager.create(project, sessions);
+			const secret = `rex-secret-${randomBytes(8).toString("hex")}`;
+			const leaf = parent.appendMessage({ role: "user", content: `The test code is ${secret}.`, timestamp: Date.now() - 1000 });
+			const parentSessionFile = parent.getSessionFile()!, forkParentId = parent.getSessionId();
+			const original = fs.readFileSync(parentSessionFile, "utf8");
+			const forks = await Promise.all([0, 1, 2, 3].map(async (index) => {
+				const runId = `rexbranch${index}`, dir = path.join(sessions, runId);
+				const file = SessionManager.open(parentSessionFile, dir).createBranchedSession(leaf)!;
+				const branch: ChildSessionLaunch = { ...launch, machine: { ...machine, parentWindowId, retainCompleted: 3 }, parentSessionFile, forkParentId,
+					storage: { kind: "file", sessionFile: file }, runtime: { ...launch.runtime, runId, parentSessionId: forkParentId, forkCacheKey: deriveForkPromptCacheKey(forkParentId) } };
+				const child = await factory.create(branch);
+				assert.ok(child instanceof HerdrPiSession);
+				return { child, branch, file, marker: `branch-${randomBytes(8).toString("hex")}` };
+			}));
+			const window = JSON.parse(rex(["session", "inspect", session, "--json"]).stdout).windows[0];
+			assert.equal(window.window_id, parentWindowId);
+			assert.equal(window.focused_block_id, view.windows[0].focused_block_id);
+			assert.equal(new Set(forks.map(({ child }) => child.sessionId)).size, 4);
+			for (const { child } of forks) assert.ok(window.layers.some((layer: { state: string; blocks: { block_id: string }[] }) => layer.state === "minimized" && layer.blocks.some((block) => block.block_id === child.identity.paneId)));
+			log("four distinct minimized forks in the parent window");
+			for (const { child, marker } of forks) {
+				await child.prompt(`${marker}: Reply with only the test code from the previous user message.`);
+				const result = child.messages.findLast((message): message is AssistantMessage => message.role === "assistant");
+				assert.ok(result?.content.some((part) => part.type === "text" && part.text.includes(secret)));
+				await child.dispose();
+			}
+			for (const [index, { child, file, marker }] of forks.entries()) {
+				assert.equal(rex(["block", "inspect", "-s", session, child.identity.paneId]).status, index === 0 ? 3 : 0);
+				const transcript = fs.readFileSync(file, "utf8");
+				for (const other of forks) assert.equal(transcript.includes(other.marker), marker === other.marker);
+			}
+			const first = forks[0]!;
+			const resumed = await factory.create({ ...first.branch, restoresOwnSession: true });
+			assert.ok(resumed instanceof HerdrPiSession);
+			assert.equal(resumed.sessionId, first.child.sessionId);
+			await resumed.abort(); await resumed.dispose();
+			assert.equal(rex(["block", "inspect", "-s", session, resumed.identity.paneId]).status, 3);
+			assert.equal(fs.readFileSync(parentSessionFile, "utf8"), original);
+			log("fork inheritance, isolation, retention, resume and abort verified");
 			await factory.dispose();
 
 			await stopServer();

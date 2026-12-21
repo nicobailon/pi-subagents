@@ -22,6 +22,31 @@ function placed(machine: ChildSessionLaunch["machine"], sessionFile: string, res
 function tempDir(): string { return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "placed-resume-"))); }
 
 describe("pane-placed children save and restore their own transcript", () => {
+	it("admits only the current run's fork in a local Rex floating layer", () => {
+		const dir = tempDir();
+		try {
+			const parentSessionFile = path.join(dir, "parent.jsonl"), sessionFile = path.join(dir, "run-own", "child.jsonl");
+			fs.mkdirSync(path.dirname(sessionFile));
+			fs.writeFileSync(parentSessionFile, '{"type":"session","id":"parent"}\n');
+			const header = { type: "session", id: "child", parentSession: parentSessionFile, timestamp: new Date().toISOString(), cwd: rexLocal.cwd };
+			fs.writeFileSync(sessionFile, JSON.stringify(header) + "\n");
+			const launch = buildRunnerChildLaunch({ agent: "worker", task: "inspect", machine: { ...rexLocal, parentWindowId: "window:parent" }, context: "fork", parentSessionFile, parentSessionId: "parent", sessionFile, tools: ["read"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false }, { cwd: "/repo", id: "run-own", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {} }).session;
+			assert.deepEqual(serializeHerdrPiLaunch(launch).args.slice(-2), ["--session", sessionFile]);
+			for (const machine of [rexLocal, rexSsh]) assert.throws(() => serializeHerdrPiLaunch({ ...launch, machine }), /fork/u);
+			assert.throws(() => serializeHerdrPiLaunch({ ...launch, storage: { kind: "file", sessionFile: parentSessionFile } }), /fork/u);
+			assert.throws(() => serializeHerdrPiLaunch({ ...launch, runtime: { ...launch.runtime, runId: "other" } }), /fork/u);
+			fs.writeFileSync(sessionFile, JSON.stringify({ ...header, parentSession: "other" }) + "\n");
+			assert.throws(() => serializeHerdrPiLaunch(launch), /fork/u);
+			fs.unlinkSync(sessionFile);
+			assert.throws(() => serializeHerdrPiLaunch(launch), /fork/u);
+			if (process.platform !== "win32") {
+				fs.symlinkSync(parentSessionFile, sessionFile);
+				assert.throws(() => serializeHerdrPiLaunch(launch), /fork/u);
+			}
+			assert.equal(fs.readFileSync(parentSessionFile, "utf8"), '{"type":"session","id":"parent"}\n');
+		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+	});
+
 	it("hands a pane on this machine its session file, fresh or its own saved one", () => {
 		const dir = tempDir();
 		try {

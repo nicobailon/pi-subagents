@@ -288,6 +288,9 @@ describe("machine 'local' resolution", { skip: process.platform === "win32" }, (
 			assert.equal(defaultRexMachine({ runner: { type: "external-job", provider: "remote" } }, {}, insideRex), undefined);
 			assert.equal(defaultRexMachine({ launcher: "custom" }, {}, insideRex), undefined);
 			assert.equal(defaultRexMachine({ extensions: ["local.ts"] }, {}, insideRex), undefined);
+			fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ subagents: { rex: { enabled: true, placement: "floating" } } }));
+			assert.equal(defaultRexMachine({}, { context: "fork" }, insideRex), "local");
+			assert.equal(defaultRexMachine({}, { context: "fork", permissions }, insideRex), undefined);
 		} finally { restore(); }
 	});
 

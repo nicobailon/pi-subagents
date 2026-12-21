@@ -229,10 +229,12 @@ export function defaultRexMachine(agent: Partial<AgentConfig>, run: {
 }, env: NodeJS.ProcessEnv = process.env): "local" | undefined {
 	if (process.platform === "win32" || !env.REX_BLOCK?.trim() || env.HC_TERMINAL_ID?.trim() || (env.HERDR_ENV === "1" && env.HERDR_PANE_ID?.trim())) return;
 	if (agent.runner && agent.runner.type !== "pi" || agent.launcher || agent.override?.fields?.includes("machine")) return;
-	if (run.context === "fork" || run.worktree || run.nested || run.bindings || run.toolBudget || run.outputSchema || (run.fast ?? agent.fast)) return;
+	if (run.worktree || run.nested || run.bindings || run.toolBudget || run.outputSchema || (run.fast ?? agent.fast)) return;
 	if (agent.toolBudget || agent.mcpDirectTools?.length || agent.extensions?.length || agent.allowNestedSubagents) return;
 	if (run.hasRequiredExtensions || resolvePermissionRules(run.permissions, agent.permissions)) return;
-	return userRexSettings()?.enabled === true ? "local" : undefined;
+	const rex = userRexSettings();
+	if (run.context === "fork" && rex?.placement !== "floating") return;
+	return rex?.enabled === true ? "local" : undefined;
 }
 
 function localRexPlacement(): { placement?: "floating"; retainCompleted?: number } {
@@ -433,7 +435,7 @@ export function resolveMachinePlacement(input: ResolveHerdrMachinePlacementInput
 
 /** A placed Pi keeps its transcript on the pane's machine, so it can't start from a local one. */
 export const PLACED_RESTORE_UNSUPPORTED = "Pane-native remote Pi does not support fork, resume, or revival; use fresh context.";
-/** A pane on this machine reopens only its own saved session (a resume), never a fork's branched transcript. */
+/** Only a local Rex floating layer can launch a verified branch of the parent transcript. */
 export const PLACED_FORK_UNSUPPORTED = "A placed Pi child does not support forked context; use fresh context.";
 
 export function formatHerdrMachineRunnerUnsupported(input: {

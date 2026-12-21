@@ -6,7 +6,9 @@ Settings-level keys (`subagents.defaultModel`, `defaultProvider`, `defaultThinki
 
 ## Local Rex placement (user settings)
 
-Set `subagents.rex.enabled` to `true` to use `machine: "local"` by default for compatible native Pi children when the parent runs in Rex. The default is `false`. Explicit machine choices take priority. Outside Rex, in a nested Herdr terminal, or for incompatible requests such as forked context, managed worktrees, or external runners, the setting does not select a machine. It does not disable explicit `machine: "local"` when set to `false`.
+Set `subagents.rex.enabled` to `true` to use `machine: "local"` by default for compatible native Pi children when the parent runs in Rex. The default is `false`. Explicit machine choices take priority. Outside Rex, in a nested Herdr terminal, or for incompatible requests such as managed worktrees or external runners, the setting does not select a machine. It does not disable explicit `machine: "local"` when set to `false`.
+
+With `"placement": "floating"`, a local Rex child can inherit context from a separate fork of the parent session. Each parallel child reads and writes its own branch. Automatic placement leaves forked children on the normal runner in window mode.
 
 By default, `machine: "local"` opens each Rex child in a new background window (`"window"`). To keep children with their parent instead, add this to `~/.pi/agent/settings.json`:
 

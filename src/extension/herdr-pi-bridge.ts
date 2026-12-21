@@ -6,13 +6,13 @@ import { Type } from "typebox";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import packageJson from "../../package.json" with { type: "json" };
-import { encodeHerdrPiFrame, HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES, HERDR_PI_MAX_FRAME_BYTES, HERDR_PI_PROTOCOL, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV, HerdrPiFrameDecoder, validateHerdrPiRunId, type HerdrPiFrame } from "../runs/shared/herdr-pi-protocol.ts";
+import { encodeHerdrPiFrame, HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES, HERDR_PI_MAX_FRAME_BYTES, HERDR_PI_PROTOCOL, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV, REX_FORK_PARENT_ENV, HerdrPiFrameDecoder, validateHerdrPiRunId, type HerdrPiFrame } from "../runs/shared/herdr-pi-protocol.ts";
 import { configuredPackageIdentities, discoverAgents, plainPackageIdentity, resolveAgentName } from "../agents/agents.ts";
 import { buildSkillInjection, resolveSkills } from "../agents/skills.ts";
 import { buildAgentMemoryInjection } from "../agents/agent-memory.ts";
 import { appendAgentRefinementOverlay } from "../agents/agent-refinements.ts";
-import { rewriteSubagentPrompt } from "../runs/shared/subagent-prompt-runtime.ts";
-import { assertNoToolModifierEntries } from "../runs/shared/child-tool-plan.ts";
+import { childBoundary, registerChildRequestContext, rewriteSubagentPrompt, stripInheritedPromptText } from "../runs/shared/subagent-prompt-runtime.ts";
+import { assertNoToolModifierEntries, deriveForkPromptCacheKey } from "../runs/shared/child-tool-plan.ts";
 import { resolveExistingReadPaths } from "../shared/settings.ts";
 import { MODEL_ONLY_TOOL } from "../shared/extension-context.ts";
 import { captureWatchdogDiffBaseline, createWatchdogDiffTool, WATCHDOG_DIFF_TOOL_NAME } from "../watchdog/diff-tool.ts";
@@ -90,6 +90,9 @@ export function resolveRemoteHerdrResources(cwd: string, resources: { agent: str
 
 export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 	const runId = validateHerdrPiRunId(process.env[HERDR_PI_RUN_ENV]);
+	const forkParentId = process.env[REX_FORK_PARENT_ENV];
+	delete process.env[REX_FORK_PARENT_ENV];
+	if (forkParentId) registerChildRequestContext(pi, { parentSessionId: forkParentId, forkCacheKey: deriveForkPromptCacheKey(forkParentId) }, childBoundary({}));
 	const runDir = process.env[HERDR_PI_RUNTIME_DIR_ENV];
 	if (!runDir || !path.isAbsolute(runDir) || fs.lstatSync(runDir).isSymbolicLink()) throw new Error("Herdr bridge runtime directory was not authoritatively provisioned.");
 	const socketPath = path.join(runDir, "bridge.sock");
@@ -115,7 +118,7 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 		if (!client || client.destroyed) return;
 		client.write(encodeHerdrPiFrame(record));
 	};
-	const sendReady = (ctx: BridgeContext) => send({ type: "ready", packageVersion: packageJson.version, nativeSessionId, sessionFile: ctx.sessionManager?.getSessionFile?.(), cwd: process.cwd(), tools: pi.getActiveTools(), model: ctx.model?.provider && ctx.model.id ? `${ctx.model.provider}/${ctx.model.id}` : undefined, configured, activeRequestId, evidenceCursor, evidenceFloor: journal[0]?.cursor ?? evidenceCursor + 1, initialGit: gitEvidence(process.cwd()) });
+	const sendReady = (ctx: BridgeContext) => send({ type: "ready", ...(forkParentId ? { forkParentId } : {}), packageVersion: packageJson.version, nativeSessionId, sessionFile: ctx.sessionManager?.getSessionFile?.(), cwd: process.cwd(), tools: pi.getActiveTools(), model: ctx.model?.provider && ctx.model.id ? `${ctx.model.provider}/${ctx.model.id}` : undefined, configured, activeRequestId, evidenceCursor, evidenceFloor: journal[0]?.cursor ?? evidenceCursor + 1, initialGit: gitEvidence(process.cwd()) });
 	const sessionId = (ctx: BridgeContext) => ctx.sessionManager?.getSessionId?.();
 
 	pi.registerTool({
@@ -160,7 +163,7 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 		// prompt, as for local children. Cleared before event.systemPrompt renders from these options.
 		const options = event.systemPromptOptions as { appendSystemPrompt?: unknown } | undefined;
 		if (typeof options?.appendSystemPrompt === "string") options.appendSystemPrompt = "";
-		return resolvedSystemPrompt && resolvedContextPolicy ? { systemPrompt: `${rewriteSubagentPrompt(typeof event.systemPrompt === "string" ? event.systemPrompt : "", { inheritProjectContext: resolvedContextPolicy.inheritProjectContext, inheritGlobalContext: resolvedContextPolicy.inheritGlobalContext, inheritSkills: resolvedContextPolicy.inheritSkills })}\n\n<active_agent name=${JSON.stringify(resolvedContextPolicy.agent)}/>\n\n${resolvedSystemPrompt}` } : undefined;
+		return resolvedSystemPrompt && resolvedContextPolicy ? { systemPrompt: `${(forkParentId ? stripInheritedPromptText : rewriteSubagentPrompt)(typeof event.systemPrompt === "string" ? event.systemPrompt : "", { inheritProjectContext: resolvedContextPolicy.inheritProjectContext, inheritGlobalContext: resolvedContextPolicy.inheritGlobalContext, inheritSkills: resolvedContextPolicy.inheritSkills })}\n\n<active_agent name=${JSON.stringify(resolvedContextPolicy.agent)}/>\n\n${resolvedSystemPrompt}` } : undefined;
 	});
 	on("session_start", (_event, ctx) => {
 		if (claims.has(runDir)) return;
