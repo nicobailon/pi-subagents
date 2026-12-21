@@ -2687,6 +2687,8 @@ if (process.argv.some((arg) => arg.endsWith("subagent-runner-bootstrap.ts"))) pr
 			proc.once("close", (exitCode, signal) => { processEvents.push({ type: "close", exitCode, signal }); });
 		};
 		const preloadFile = path.join(tempDir, `${id}-exit-after-ack.mjs`);
+		// On Windows the spawned process is the cmd.exe that starts the runner, so the runner records its own pid.
+		const runnerPidFile = path.join(tempDir, `${id}-runner-pid`);
 		fs.writeFileSync(preloadFile, `
 import { createRequire, syncBuiltinESMExports } from "node:module";
 const require = createRequire(import.meta.url);
@@ -2696,7 +2698,10 @@ fs.renameSync = function(source, destination) {
 	const result = originalRenameSync.apply(this, arguments);
 	if (String(destination).endsWith("runner-startup.json")) {
 		try {
-			if (JSON.parse(fs.readFileSync(destination, "utf8")).state === "acknowledged") process.exit(42);
+			if (JSON.parse(fs.readFileSync(destination, "utf8")).state === "acknowledged") {
+				fs.writeFileSync(${JSON.stringify(runnerPidFile)}, String(process.pid));
+				process.exit(42);
+			}
 		} catch {}
 	}
 	return result;
@@ -2753,7 +2758,7 @@ syncBuiltinESMExports();
 		assert.equal(typeof status.error, "string");
 		assert.match(status.error, /exited before startup state '(?:acknowledged|confirmed)' \(exit code 42, signal none\)/);
 		assert.equal(result.content[0]?.text, `Failed to start async run '${id}': ${status.error}`);
-		assert.equal(status.pid, runnerPid);
+		assert.equal(status.pid, Number(fs.readFileSync(runnerPidFile, "utf8")));
 		assert.equal(terminal.state, "observed");
 		assert.equal(terminal.runId, id);
 		assert.equal(terminal.runnerProcessInstanceId, terminalEmission && (terminalEmission.candidate as { runnerProcessInstanceId?: unknown }).runnerProcessInstanceId);

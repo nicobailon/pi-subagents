@@ -27,7 +27,7 @@ import { JITI_ALIAS_ENV, resolveHostPeerAliases } from "./runner-aliases.ts";
 import { preflightLaunchCwd } from "../shared/launch-cwd.ts";
 import { resolveNodeExecutable } from "../../shared/node-executable.ts";
 import { resolveRuntimeModulePath } from "../../shared/runtime-module-path.ts";
-import { backgroundProcessOptions } from "../shared/background-process-options.ts";
+import { backgroundProcessOptions, windowsRunnerCommand } from "../shared/background-process-options.ts";
 import { normalizeSkillInput, resolveSkillsWithFallback } from "../../agents/skills.ts";
 import { PI_CODING_AGENT_PACKAGE_ROOT_ENV, PROMPT_REDACTED, resolveChildCwd } from "../../shared/utils.ts";
 import { resolveEffectiveSubagentModel, resolveModelOrigin, resolveModelSelection, resolveSubagentModelOverride, type AvailableModelInfo, type KnownProviders, type ModelOrigin, type ParentModel } from "../shared/model-resolution.ts";
@@ -625,6 +625,16 @@ function terminateRunnerBeforeProceed(pid: number): boolean {
 	return !runnerIsAlive(pid);
 }
 
+/** Ends the cmd.exe that starts a Windows runner (windowsRunnerCommand) and everything under it. */
+function terminateWindowsRunnerTree(wrapperPid: number, wrapperExited: boolean): boolean {
+	// After Pi has seen the exit, Windows may give the pid to another process.
+	if (wrapperExited) return true;
+	spawnSync("taskkill", ["/PID", String(wrapperPid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 5_000 });
+	const deadline = Date.now() + 1000;
+	while (runnerIsAlive(wrapperPid) && Date.now() < deadline) waitForStartupIntervalSync();
+	return !runnerIsAlive(wrapperPid);
+}
+
 function parentPid(pid: number): number | undefined {
 	let ppid: number;
 	if (process.platform === "linux") {
@@ -792,6 +802,9 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 	// its own identity before it is allowed to proceed.
 	const launcher = (cfg as { launcher?: RunnerLauncher }).launcher;
 	const bootId = launcher ? undefined : currentBootId();
+	// On Windows cmd.exe starts the runner (windowsRunnerCommand), so there too the spawned pid is only the wrapper's.
+	// Unlike a launcher, cmd.exe exits only when the runner does, so its close still proves the runner's exit.
+	const wrapped = launcher !== undefined || process.platform === "win32";
 	const launchConfig = { ...cfg, runnerProcessInstanceId, ...(launchBarrierToken ? { launchBarrierToken } : {}), ...(bootId ? { bootId } : {}) };
 	writePrivateAtomicJson(cfgPath, launchConfig);
 	const launchForStartup = launchConfig as typeof launchConfig & { asyncDir?: unknown; id?: unknown; sessionId?: unknown; completionOwnerId?: unknown; revivalLease?: unknown };
@@ -811,13 +824,16 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 	if (startupAckPath) fs.rmSync(startupAckPath, { force: true });
 	if (startupConfirmPath) fs.rmSync(startupConfirmPath, { force: true });
 	if (startupProceedPath) fs.rmSync(startupProceedPath, { force: true });
-	const identityPath = launcher && launchBarrierToken && launchAsyncDir ? path.join(launchAsyncDir, "runner-startup.json") : undefined;
+	const identityPath = wrapped && launchBarrierToken && launchAsyncDir ? path.join(launchAsyncDir, "runner-startup.json") : undefined;
 	if (identityPath) fs.rmSync(identityPath, { force: true });
 	let runnerIdentity: { pid: number; pidNamespaceScope?: string } | undefined;
+	let wrapper: ChildProcess | undefined;
 	// Wrapper exit is not runner exit, so only a reported runner in this namespace may be signalled, and only
 	// inside the spawned launcher's process tree. Otherwise the runner exits when proceed never arrives.
-	const terminateBeforeProceed = (pid: number): boolean => !launcher
+	// cmd.exe on Windows waits for its runner, so ending cmd.exe's tree ends the runner, reported or not.
+	const terminateBeforeProceed = (pid: number): boolean => !wrapped
 		? terminateRunnerBeforeProceed(pid)
+		: !launcher ? terminateWindowsRunnerTree(pid, wrapper !== undefined && (wrapper.exitCode !== null || wrapper.signalCode !== null))
 		: runnerIdentity !== undefined && runnerIdentity.pidNamespaceScope === currentPidNamespaceScope()
 			&& isInProcessTree(runnerIdentity.pid, pid) && terminateRunnerBeforeProceed(runnerIdentity.pid);
 	const adoptRunnerIdentity = (pid: unknown, pidNamespaceScope: unknown): string | undefined => {
@@ -838,8 +854,10 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 	try {
 		if (logPaths) {
 			fs.mkdirSync(path.dirname(logPaths.stdoutPath), { recursive: true });
-			stdoutFd = fs.openSync(logPaths.stdoutPath, "a");
-			stderrFd = fs.openSync(logPaths.stderrPath, "a");
+			if (process.platform !== "win32") {
+				stdoutFd = fs.openSync(logPaths.stdoutPath, "a");
+				stderrFd = fs.openSync(logPaths.stderrPath, "a");
+			}
 		}
 		// Short-circuit native peer aliases so Pi's loader and generated factories preserve filesystem resolution semantics.
 		const preload = Object.keys(hostPeerAliases.aliases).length > 0
@@ -864,13 +882,19 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 		};
 		if (launchParentSessionId === undefined) delete runnerEnv[SUBAGENT_PARENT_SESSION_ENV];
 		else runnerEnv[SUBAGENT_PARENT_SESSION_ENV] = launchParentSessionId;
-		const [spawnCommand, ...spawnArgs] = launcher ? [...launcher.argv, command, ...args] : [command, ...args];
+		const argv = launcher ? [...launcher.argv, command, ...args] : [command, ...args];
+		const windows = process.platform === "win32" ? windowsRunnerCommand(argv, logPaths, runnerEnv) : undefined;
+		// cmd.exe would report a missing executable only as exit code 9009.
+		if (windows && path.isAbsolute(argv[0]!) && !fs.existsSync(argv[0]!)) return { error: `async runner failed to spawn for cwd: ${cwd}: ENOENT: ${argv[0]} does not exist` };
+		const [spawnCommand, ...spawnArgs] = windows ? [windows.command, ...windows.args] : argv;
 		const proc = spawn(spawnCommand!, spawnArgs, {
 			cwd,
 			...backgroundProcessOptions(),
 			stdio: ["ignore", stdoutFd ?? "ignore", stderrFd ?? "ignore"],
-			env: runnerEnv,
+			env: windows?.env ?? runnerEnv,
+			...(windows ? { windowsVerbatimArguments: true } : {}),
 		});
+		wrapper = proc;
 		let observedProcessExit: { exitCode: number | null; signal: NodeJS.Signals | null } | undefined;
 		let spawnFailure: NodeJS.ErrnoException | undefined;
 		const spawnFailureObserved = new Promise<NodeJS.ErrnoException>((resolve) => {
@@ -981,7 +1005,7 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 		try {
 			writePrivateAtomicJson(initialStatusPath, {
 				...initialStatus,
-				...(launcher ? {} : { pid: proc.pid, pidNamespaceScope: currentPidNamespaceScope(), ...(bootId ? { bootId } : {}) }),
+				...(wrapped ? {} : { pid: proc.pid, pidNamespaceScope: currentPidNamespaceScope(), ...(bootId ? { bootId } : {}) }),
 				processTerminal: { version: 1, state: "pending", runId: initialStatus.runId, runnerProcessInstanceId },
 			});
 			// Aggregate waits must see the launch before the runner's first status update.
@@ -1042,8 +1066,8 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 			const persistStartupFailure = (message: string) => {
 				if (launchAsyncDir) persistPreProceedStartupFailure(launchAsyncDir, launchRunId, runnerProcessInstanceId, launchSessionId, launchCompletionOwnerId, message);
 			};
-			const handshake = completeRunnerStartupHandshake(startupPath, startupAckPath, startupConfirmPath, startupProceedPath, proc, processClosed, () => observedProcessExit ?? (proc.exitCode !== null || proc.signalCode !== null ? { exitCode: proc.exitCode, signal: proc.signalCode } : undefined), runnerProcessInstanceId, persistStartupFailure, launcher ? { adopt: adoptRunnerIdentity, terminate: () => terminateBeforeProceed(proc.pid!) } : undefined);
-			if (!launcher) return handshake;
+			const handshake = completeRunnerStartupHandshake(startupPath, startupAckPath, startupConfirmPath, startupProceedPath, proc, processClosed, () => observedProcessExit ?? (proc.exitCode !== null || proc.signalCode !== null ? { exitCode: proc.exitCode, signal: proc.signalCode } : undefined), runnerProcessInstanceId, persistStartupFailure, wrapped ? { adopt: adoptRunnerIdentity, terminate: () => terminateBeforeProceed(proc.pid!) } : undefined);
+			if (!wrapped) return handshake;
 			return handshake.then(({ pid: _wrapperPid, ...result }) => ({ ...result, ...(runnerIdentity ? { pid: runnerIdentity.pid } : {}) }));
 		}
 		return { pid: proc.pid, runnerProcessInstanceId };
