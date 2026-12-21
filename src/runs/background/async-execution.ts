@@ -843,7 +843,8 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 		runnerIdentity = { pid, ...(typeof pidNamespaceScope === "string" ? { pidNamespaceScope } : {}) };
 		try {
 			const status = JSON.parse(fs.readFileSync(initialStatusPath, "utf-8")) as AsyncStatus;
-			writePrivateAtomicJson(initialStatusPath, { ...status, pid, ...(runnerIdentity.pidNamespaceScope !== undefined ? { pidNamespaceScope: runnerIdentity.pidNamespaceScope } : {}) });
+			// Only a runner on Pi's own machine has a boot id: one cmd.exe started on Windows, never one behind a launcher.
+			writePrivateAtomicJson(initialStatusPath, { ...status, pid, ...(runnerIdentity.pidNamespaceScope !== undefined ? { pidNamespaceScope: runnerIdentity.pidNamespaceScope } : {}), ...(bootId ? { bootId } : {}) });
 			return undefined;
 		} catch (error) {
 			return `Failed to record async runner identity: ${error instanceof Error ? error.message : String(error)}`;
