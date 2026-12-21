@@ -7,7 +7,7 @@ import { readProcessTerminalCandidate, writeProcessTerminalCandidate, markProces
 import { persistRunnerStartupFailure } from "./runner-startup-failure.ts";
 import { currentPidNamespaceScope } from "./pid-namespace.ts";
 import { primeBootId } from "./boot-id.ts";
-import { WINDOWS_RUNNER_ARG_ENV_PREFIX } from "../shared/background-process-options.ts";
+import { enterWindowsRunnerCwd, WINDOWS_RUNNER_ARG_ENV_PREFIX } from "../shared/background-process-options.ts";
 import type { DefaultChildSessionFactoryOptions } from "../shared/child-session.ts";
 import type { SubagentRunConfig } from "./subagent-runner.ts";
 
@@ -116,9 +116,6 @@ export async function runConfiguredSubagent(rawConfig: unknown, options: RunnerB
 	validateSubagentRunConfig(rawConfig);
 	const config = rawConfig;
 	for (const key of Object.keys(process.env)) if (key.startsWith(WINDOWS_RUNNER_ARG_ENV_PREFIX)) delete process.env[key];
-	// config.cwd is the folder Pi spawned the runner in, but cmd.exe cannot start in a UNC folder and starts the runner
-	// in the Windows folder instead (windowsRunnerCommand).
-	if (process.platform === "win32" && process.cwd() !== config.cwd) process.chdir(config.cwd);
 	// The runner never reads the boot id from the OS (sysctl on macOS); Pi passes it to direct runners only.
 	primeBootId(typeof config.bootId === "string" && config.bootId ? config.bootId : undefined);
 	let lease: ReturnType<typeof acquireSessionLease> | undefined;
@@ -254,6 +251,7 @@ function monitorTestParent(): void {
 
 const isRunnerEntrypoint = Boolean(process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href);
 if (isRunnerEntrypoint) {
+	enterWindowsRunnerCwd();
 	monitorTestParent();
 	const configArg = process.argv[2];
 	if (configArg) {

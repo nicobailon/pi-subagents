@@ -27,7 +27,7 @@ import { JITI_ALIAS_ENV, resolveHostPeerAliases } from "./runner-aliases.ts";
 import { preflightLaunchCwd } from "../shared/launch-cwd.ts";
 import { resolveNodeExecutable } from "../../shared/node-executable.ts";
 import { resolveRuntimeModulePath } from "../../shared/runtime-module-path.ts";
-import { backgroundProcessOptions, findWindowsExecutable, windowsRunnerCommand } from "../shared/background-process-options.ts";
+import { backgroundProcessOptions, findWindowsExecutable, WINDOWS_RUNNER_CWD_ENV, windowsRunnerCommand } from "../shared/background-process-options.ts";
 import { normalizeSkillInput, resolveSkillsWithFallback } from "../../agents/skills.ts";
 import { PI_CODING_AGENT_PACKAGE_ROOT_ENV, PROMPT_REDACTED, resolveChildCwd } from "../../shared/utils.ts";
 import { resolveEffectiveSubagentModel, resolveModelOrigin, resolveModelSelection, resolveSubagentModelOverride, type AvailableModelInfo, type KnownProviders, type ModelOrigin, type ParentModel } from "../shared/model-resolution.ts";
@@ -892,11 +892,13 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 			windows = windowsRunnerCommand([executable, ...args], logPaths, runnerEnv);
 		}
 		const [spawnCommand, ...spawnArgs] = windows ? [windows.command, ...windows.args] : argv;
+		// cmd.exe cannot start in a UNC folder, so it starts in a local one and the runner moves (enterWindowsRunnerCwd).
+		const uncCwd = windows !== undefined && cwd.startsWith("\\\\");
 		const proc = spawn(spawnCommand!, spawnArgs, {
-			cwd,
+			cwd: uncCwd ? TEMP_ROOT_DIR : cwd,
 			...backgroundProcessOptions(),
 			stdio: ["ignore", stdoutFd ?? "ignore", stderrFd ?? "ignore"],
-			env: windows?.env ?? runnerEnv,
+			env: windows ? { ...windows.env, ...(uncCwd ? { [WINDOWS_RUNNER_CWD_ENV]: cwd } : {}) } : runnerEnv,
 			...(windows ? { windowsVerbatimArguments: true } : {}),
 		});
 		wrapper = proc;

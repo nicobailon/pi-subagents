@@ -14,6 +14,17 @@ export function backgroundProcessOptions(platform: NodeJS.Platform = process.pla
 /** Each runner argument reaches cmd.exe through one of these variables; the runner removes them at startup. */
 export const WINDOWS_RUNNER_ARG_ENV_PREFIX = "PI_SUBAGENTS_RUNNER_ARG_";
 
+/** cmd.exe cannot start in a UNC folder, so it starts in a local one and the runner moves to the folder named here. */
+export const WINDOWS_RUNNER_CWD_ENV = "PI_SUBAGENTS_RUNNER_CWD";
+
+/** Run first in a runner process: moves to the UNC folder cmd.exe could not start the runner in. */
+export function enterWindowsRunnerCwd(): void {
+	const cwd = process.env[WINDOWS_RUNNER_CWD_ENV];
+	if (cwd === undefined) return;
+	delete process.env[WINDOWS_RUNNER_CWD_ENV];
+	process.chdir(cwd);
+}
+
 /**
  * On Windows the background runner starts as a grandchild, under `cmd.exe /c`:
  * - Node puts every non-detached child in a job object that kills it when Pi exits, but lets that child's own

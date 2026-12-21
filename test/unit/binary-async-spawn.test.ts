@@ -25,7 +25,8 @@ for (const [entry, missingBootstrap] of [
 		const env = { ...process.env };
 		Object.defineProperty(process.versions, "bun", { value: "1.3.14", configurable: true });
 		process.argv[1] = entry;
-		process.env.PI_SUBAGENT_PI_BINARY = path.join(root, "pi-native");
+		// Windows looks an extensionless command up as .com or .exe, as Node's spawn does.
+		process.env.PI_SUBAGENT_PI_BINARY = path.join(root, process.platform === "win32" ? "pi-native.exe" : "pi-native");
 		// Windows refuses a missing runner executable before cmd.exe would start it.
 		fs.writeFileSync(process.env.PI_SUBAGENT_PI_BINARY, "");
 		process.env.PI_PACKAGE_DIR = path.join(root, "release-assets");
