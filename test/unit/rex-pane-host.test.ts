@@ -89,6 +89,32 @@ describe("Rex pane host exit codes and cleanup", { skip: process.platform === "w
 		assert.equal(calls().length, 1);
 	});
 
+	it("recovers only the new matching floating block after both create responses are lost", async () => {
+		const parent = { ...machine, parentWindowId: owned.tabId }, label = "subagent-89abcdef";
+		const layer = (kind: string, id: string, name = label) => ({ kind, blocks: [{ block_id: id, label: name }] });
+		const listing = (...extra: ReturnType<typeof layer>[]) => fs.writeFileSync(path.join(dir, "session.out"), JSON.stringify({ session_id: session, windows: [
+			{ window_id: "window:other", layers: [layer("floating", "block:other")] },
+			{ window_id: owned.tabId, layers: [layer("tiled", "block:parent"), layer("floating", "block:old"), ...extra] },
+		] }));
+		listing();
+		const connection = await connectRex(parent, { bin, access: localMachineAccess({ env: { PATH: process.env.PATH ?? "/usr/bin:/bin", FAKE_REX_DIR: dir, FAKE_REX_SESSION: session } }) });
+		const restore = withEnv({ PI_SUBAGENT_PI_BINARY: "/bin/echo" });
+		const launch = () => rexPaneHost.launch(connection, parent, "run_0123456789abcdef", dir, { kind: "pi", name: "pi", args: [] }, async () => assert.fail("no parsed response"));
+		try {
+			fs.writeFileSync(path.join(dir, "layer.out"), "not json");
+			listing(layer("floating", owned.paneId), layer("floating", "block:sibling", "another run"), layer("tiled", "block:split"));
+			script("inspect", [0, 3]);
+			await assert.rejects(launch(), /session.new_layer returned malformed JSON/u);
+			const attempts = calls().filter((call) => call.includes(" session.new_layer "));
+			assert.equal(attempts.length, 2);
+			assert.equal(attempts[0], attempts[1]);
+			assert.deepEqual(calls().filter((call) => call.includes(" block close ")), [`--autostart=false -S ${machine.server} block close -s ${session} ${owned.paneId}`]);
+			listing(layer("floating", "block:a"), layer("floating", "block:b"));
+			await assert.rejects(launch(), (error) => error instanceof AggregateError && /refusing to guess/u.test(error.errors[1].message));
+			assert.equal(calls().filter((call) => call.includes(" block close ")).length, 1);
+		} finally { restore(); }
+	});
+
 	it("creates a minimized floating child in the parent's window and only closes the child if minimization fails", async () => {
 		const connection = await connect(), restore = withEnv({ PI_SUBAGENT_PI_BINARY: "/bin/echo" });
 		const parent = { ...machine, parentWindowId: owned.tabId };
@@ -106,6 +132,14 @@ describe("Rex pane host exit codes and cleanup", { skip: process.platform === "w
 			script("minimize", [1]); script("inspect", [0, 3]);
 			await assert.rejects(launch(), /set_layer_state/u);
 			assert.deepEqual(calls().filter((call) => call.includes(" block close ")), [`--autostart=false -S ${machine.server} block close -s ${session} ${owned.paneId}`]);
+			script("inspect", [0]); script("close", [1]);
+			await assert.rejects(launch(), (error) => {
+				assert.ok(error instanceof AggregateError);
+				assert.equal(error.cause, error.errors[0]);
+				assert.match(error.errors[0].message, /session.set_layer_state/u);
+				assert.match(error.errors[1].message, /block close/u);
+				return true;
+			});
 		} finally { restore(); }
 	});
 

@@ -26,7 +26,9 @@ const floatingView = Compile(Type.Object({ session_id: Type.String(), windows: T
 	window_id: Type.String(), focused_block_id: Type.String(),
 	layers: Type.Array(Type.Object({ kind: Type.String(), blocks: Type.Array(Type.Object({ block_id: Type.String() })) })),
 })) }));
-const sessionWindows = Compile(Type.Object({ windows: Type.Array(Type.Object({ window_id: Type.String(), label: Type.Optional(Type.String()), layers: Type.Array(Type.Object({ blocks: Type.Array(Type.Object({ block_id: Type.String() })) })) })) }));
+const sessionBlock = Type.Object({ block_id: Type.String({ minLength: 1 }), label: Type.Optional(Type.String()) });
+const sessionLayer = Type.Object({ kind: Type.Optional(Type.String()), blocks: Type.Array(sessionBlock) });
+const sessionWindows = Compile(Type.Object({ session_id: Type.String(), windows: Type.Array(Type.Object({ window_id: Type.String(), label: Type.Optional(Type.String()), layers: Type.Array(sessionLayer) })) }));
 const blockProcess = Compile(Type.Object({ foreground: Type.Object({ pid: Type.Integer() }) }));
 const bridgeManifestPid = Compile(Type.Object({ pid: Type.Integer() }));
 
@@ -36,7 +38,7 @@ function rexAccess(): PlacementMachineAccess { return localMachineAccess({ env: 
 export function rexSshAccess(machine: Pick<RexSshMachineReference, "target">, access: PlacementMachineAccess = sshMachineAccess(machine)): PlacementMachineAccess { return { ...access, shellCommand: (script, args) => access.shellCommand(`TMPDIR=/tmp; export TMPDIR; ${script}`, args) }; }
 
 interface RexEndpoint { access: PlacementMachineAccess; bin: string; session: string; server?: string }
-export interface RexConnection extends RexEndpoint, PlacementSockets {}
+export interface RexConnection extends RexEndpoint, PlacementSockets { readonly initialBlocks?: ReadonlySet<string> }
 export interface RexPaneCandidate { present: boolean; foregroundPid?: number; bridgePid?: number }
 
 function asRexMachine(machine: PlacementMachineReference): RexMachineReference { if (machine.provider !== "rex") throw new Error("The Rex pane host only places runs on Rex machines."); return machine; }
@@ -131,7 +133,12 @@ export async function connectRex(machine: PlacementMachineReference, options: { 
 	if (inspected.status === REX_EXIT_GONE) throw new Error(`Rex session ${endpoint.session} no longer exists on the Rex server.`);
 	requireRexSuccess(inspected, "session inspect");
 	if (parseRexJson(inspected.stdout, sessionInspection, "session inspect")?.session_id !== endpoint.session) throw new Error("Rex session identity changed: the server reported a different session id.");
-	return { ...endpoint, ...endpoint.access.openSockets() };
+	const connection = { ...endpoint, ...endpoint.access.openSockets() };
+	if (isRexLocalMachine(rex) && rex.parentWindowId) {
+		const windows = parseRexJson(inspected.stdout, sessionWindows, "session inspect")?.windows;
+		if (windows) return { ...connection, initialBlocks: new Set(windows.flatMap((window) => window.layers.flatMap((layer) => layer.blocks.map((block) => block.block_id)))) };
+	}
+	return connection;
 }
 
 async function inspectBlock(connection: RexConnection, blockId: string): Promise<"present" | "gone"> {
@@ -249,11 +256,34 @@ async function openRexLayer(connection: RexConnection, windowId: string, label: 
 		return layer;
 	};
 	// Recover a lost response with the same idempotency key. Never clean up the shared window by title.
-	const layer = await create().catch(create);
+	const layer = await create().catch(create).catch(async (failure: unknown): Promise<never> => {
+		try {
+			const initial = connection.initialBlocks;
+			if (!initial) throw new Error("No initial Rex block listing; refusing to guess which block this run opened.");
+			const inspected = await runRex(connection, ["session", "inspect", connection.session, "--json"], "session inspect");
+			if (inspected.status !== REX_EXIT_GONE) {
+				requireRexSuccess(inspected, "session inspect");
+				const session = parseRexJson(inspected.stdout, sessionWindows, "session inspect");
+				if (session?.session_id !== connection.session) throw new Error("Cannot verify the Rex session's windows.");
+				const parent = session.windows.find((window) => window.window_id === windowId);
+				const matches = parent?.layers.filter((item) => item.kind === "floating").flatMap((item) => item.blocks)
+					.filter((block) => block.label === label && !initial.has(block.block_id)) ?? [];
+				if (matches.length > 1) throw new Error(`Multiple new Rex blocks labeled ${label}; refusing to guess which one this run opened.`);
+				if (matches[0]) await closeOwnedRexPane(connection, { workspaceId: connection.session, tabId: windowId, paneId: matches[0].block_id });
+			}
+		} catch (cleanupError) {
+			throw new AggregateError([failure, cleanupError], "Rex session.new_layer failed and its block could not be safely cleaned up.", { cause: failure });
+		}
+		throw failure;
+	});
 	try {
 		await call("session.set_layer_state", { layer_id: layer.layer_id, state: "minimized" });
 	} catch (error) {
-		await closeOwnedRexPane(connection, { workspaceId: connection.session, tabId: windowId, paneId: layer.block_ids[0] });
+		try {
+			await closeOwnedRexPane(connection, { workspaceId: connection.session, tabId: windowId, paneId: layer.block_ids[0] });
+		} catch (cleanupError) {
+			throw new AggregateError([error, cleanupError], "Rex session.set_layer_state failed and the child block could not be closed.", { cause: error });
+		}
 		throw error;
 	}
 	return { window_id: windowId, block_ids: layer.block_ids };
