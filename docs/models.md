@@ -126,6 +126,8 @@ Set `subagents.defaultThinking` to give builtin, package, user, and project agen
 }
 ```
 
+`defaultThinking` must be one of the supported levels (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); any other value fails settings loading with the file and field named. Custom agent frontmatter `thinking` accepts the same levels or `false`; an invalid value is reported through agent discovery diagnostics and never becomes a model suffix.
+
 If your provider rejects model IDs with thinking suffixes, set `subagents.disableThinking: true` in user or project settings. That clears bundled builtin thinking defaults in one place. An explicit higher-precedence `agentOverrides.<name>.thinking` value can opt a role back in or replace custom-agent frontmatter thinking.
 
 ### Thinking ceiling
