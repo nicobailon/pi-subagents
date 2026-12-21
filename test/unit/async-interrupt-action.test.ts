@@ -606,17 +606,87 @@ describe("async interrupt action", () => {
 	it("rejects ambiguous workflow steering without choosing a foreground child", async () => {
 		const state = createState();
 		const workflowRunId = `workflow-ambiguous-${Date.now().toString(36)}`;
+		const childOneId = `${workflowRunId}-one`;
+		const childTwoId = `${workflowRunId}-two`;
 		const asyncDir = createRunningAsync(state, workflowRunId, { track: false, mode: "workflow" });
-		const firstSteers = createWorkflowForegroundControl(state, workflowRunId, `${workflowRunId}-one`);
-		const secondSteers = createWorkflowForegroundControl(state, workflowRunId, `${workflowRunId}-two`);
+		const firstSteers = createWorkflowForegroundControl(state, workflowRunId, childOneId);
+		const secondSteers = createWorkflowForegroundControl(state, workflowRunId, childTwoId);
+		try {
+			const executor = executorWithKill(state, () => true);
+			const result = await executor
+				.execute("steer", { action: "steer", id: workflowRunId, message: "Do not guess." }, new AbortController().signal, undefined, ctx());
+
+			assert.equal(result.isError, true);
+			assert.equal(text(result), `Workflow '${workflowRunId}' has 2 live foreground children; steer one child run ID instead: ${childOneId}, ${childTwoId}.`);
+			assert.equal(firstSteers.length, 0);
+			assert.equal(secondSteers.length, 0);
+
+			const retry = await executor
+				.execute("steer", { action: "steer", id: childTwoId, message: "Target only the second child." }, new AbortController().signal, undefined, ctx());
+			assert.equal(retry.isError, undefined);
+			assert.equal(firstSteers.length, 0);
+			assert.deepEqual(secondSteers, [{ message: "Target only the second child." }]);
+		} finally {
+			cleanup(workflowRunId, asyncDir);
+		}
+	});
+
+	it("lists only eligible live workflow children in ambiguous steering refusals", async () => {
+		const state = createState();
+		const workflowRunId = `workflow-eligible-${Date.now().toString(36)}`;
+		const otherWorkflowRunId = `workflow-other-${Date.now().toString(36)}`;
+		const asyncDir = createRunningAsync(state, workflowRunId, { track: false, mode: "workflow" });
+		const childOneId = `${workflowRunId}-one`;
+		const childTwoId = `${workflowRunId}-two`;
+		const otherSessionId = `${workflowRunId}-other-session`;
+		const otherWorkflowChildId = `${otherWorkflowRunId}-child`;
+		const inactiveChildId = `${workflowRunId}-inactive`;
+		const firstSteers = createWorkflowForegroundControl(state, workflowRunId, childOneId);
+		const secondSteers = createWorkflowForegroundControl(state, workflowRunId, childTwoId);
+		createWorkflowForegroundControl(state, workflowRunId, otherSessionId);
+		state.foregroundControls.get(otherSessionId)!.sessionId = "other-session";
+		createWorkflowForegroundControl(state, otherWorkflowRunId, otherWorkflowChildId);
+		createWorkflowForegroundControl(state, workflowRunId, inactiveChildId);
+		state.foregroundControls.get(inactiveChildId)!.activeChildren!.clear();
 		try {
 			const result = await executorWithKill(state, () => true)
 				.execute("steer", { action: "steer", id: workflowRunId, message: "Do not guess." }, new AbortController().signal, undefined, ctx());
 
 			assert.equal(result.isError, true);
-			assert.match(text(result), /2 live foreground children/);
+			const message = text(result);
+			assert.match(message, /has 2 live foreground children/);
+			assert.ok(message.includes(childOneId));
+			assert.ok(message.includes(childTwoId));
+			assert.equal(message.includes(otherSessionId), false);
+			assert.equal(message.includes(otherWorkflowChildId), false);
+			assert.equal(message.includes(inactiveChildId), false);
 			assert.equal(firstSteers.length, 0);
 			assert.equal(secondSteers.length, 0);
+		} finally {
+			cleanup(workflowRunId, asyncDir);
+		}
+	});
+
+	it("bounds ambiguous workflow steering IDs and points to status for the rest", async () => {
+		const state = createState();
+		const workflowRunId = `workflow-bounded-${Date.now().toString(36)}`;
+		const asyncDir = createRunningAsync(state, workflowRunId, { track: false, mode: "workflow" });
+		const childIds = Array.from({ length: 8 }, (_, index) => `${workflowRunId}-child-${index + 1}`);
+		const steers = childIds.map((childId) => createWorkflowForegroundControl(state, workflowRunId, childId));
+		try {
+			const result = await executorWithKill(state, () => true)
+				.execute("steer", { action: "steer", id: workflowRunId, message: "Do not guess." }, new AbortController().signal, undefined, ctx());
+
+			assert.equal(result.isError, true);
+			const shown = childIds.slice(0, 5);
+			const omitted = childIds.slice(5);
+			const message = text(result);
+			assert.ok(message.includes(`has 8 live foreground children; steer one child run ID instead: ${shown.join(", ")}`));
+			assert.ok(message.includes(`(+3 more; run subagent_status({id:"${workflowRunId}"})`));
+			for (const childId of omitted) assert.equal(message.includes(childId), false, childId);
+			assert.ok(steers.every((received) => received.length === 0));
+			const statusView = text(inspectSubagentStatus({ id: workflowRunId }, { state, kill: () => true }));
+			for (const childId of childIds) assert.ok(statusView.includes(`subagent_steer({id:"${childId}"`), childId);
 		} finally {
 			cleanup(workflowRunId, asyncDir);
 		}

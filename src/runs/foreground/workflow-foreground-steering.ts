@@ -6,6 +6,7 @@ import { readStatus } from "../../shared/utils.ts";
 import { steeringReceipt, waitForSteeringAction } from "../background/steering.ts";
 import { requestAsyncSteer, type SteerDeliveryMode } from "../background/control-channel.ts";
 import { currentCompletionOwnerId } from "../../shared/completion-owner.ts";
+import { toolCall } from "../../shared/tool-call.ts";
 import { workflowAsyncChildSteeringGuidance } from "../shared/workflow-async-child-guidance.ts";
 
 export interface WorkflowForegroundSteeringTarget {
@@ -35,6 +36,17 @@ function controlIsLiveInWorkflow(control: ForegroundRunControl, workflowRunId: s
 		&& (control.activeChildren?.size ?? 0) > 0;
 }
 
+export function formatAmbiguousWorkflowSteeringTargetIds(
+	workflowRunId: string,
+	controls: readonly ForegroundRunControl[],
+): string {
+	const shown = controls.slice(0, 5).map((control) => control.runId);
+	const omitted = controls.length - shown.length;
+	return omitted > 0
+		? `${shown.join(", ")} (+${omitted} more; run ${toolCall("subagent_status", { id: workflowRunId })} to see every "Steer live foreground child" ID)`
+		: shown.join(", ");
+}
+
 export function resolveWorkflowForegroundSteeringTarget(input: {
 	state: SubagentState;
 	childRunId?: string;
@@ -60,7 +72,12 @@ export function resolveWorkflowForegroundSteeringTarget(input: {
 	if (workflowError) return { ok: false, message: workflowError };
 	const controls = [...state.foregroundControls.values()].filter((control) => controlIsLiveInWorkflow(control, workflowRunId, state.currentSessionId!));
 	if (controls.length === 0) return { ok: false, message: `Workflow '${workflowRunId}' has no live foreground child.` };
-	if (controls.length > 1) return { ok: false, message: `Workflow '${workflowRunId}' has ${controls.length} live foreground children; steer a child run id instead.` };
+	if (controls.length > 1) {
+		return {
+			ok: false,
+			message: `Workflow '${workflowRunId}' has ${controls.length} live foreground children; steer one child run ID instead: ${formatAmbiguousWorkflowSteeringTargetIds(workflowRunId, controls)}.`,
+		};
+	}
 	return { ok: true, target: { control: controls[0]!, workflowRunId, sourceRunId: workflowRunId } };
 }
 

@@ -98,6 +98,7 @@ import { closeSteerInbox, consumeSteerRequests, deliverInterruptRequest, readRev
 import { createSteeringStatus, recordSteeringRequest, steeringStatus, updateSteeringTarget, waitForSteeringAction } from "../background/steering.ts";
 import { canQueueRetainedAsyncFollowUp, steerAsyncRun } from "./async-steering-action.ts";
 import {
+	formatAmbiguousWorkflowSteeringTargetIds,
 	resolveWorkflowForegroundSteeringTarget,
 	steerWorkflowForegroundTarget,
 	steerWorkflowRun,
@@ -6362,7 +6363,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					if (indexes === undefined) {
 						if (liveControls.length !== 1) {
 							failWorkflowSteer(request, [0], liveControls.length > 1
-								? `workflow has ${liveControls.length} live children; steer a child run id instead`
+								? `workflow has ${liveControls.length} live children; steer one child run ID instead: ${formatAmbiguousWorkflowSteeringTargetIds(workflowRunId, liveControls)}`
 								: "workflow child is not live in this process");
 							return;
 						}
