@@ -101,7 +101,7 @@ A launch reply is the executor's result text, followed by these facts when they 
 3. A reviewer launched alone or in `tasks` with `context: "fork"` on the call: `⚠ <agent> reviews from a fork; reviewers usually work better with fresh context, since a fork inherits the conversation it should judge.` A reviewer is an agent with `acceptanceRole: read-only` that does not set `defaultContext: fork`, such as `reviewer` and `evidence-auditor`; `oracle`, which defaults to fork, is not one. The agent is the one the launch ran, found at the call's `cwd` and `agentScope`. A fork chosen by `defaultSubagentContext` and a reviewer step of `options.chain` get no line.
 4. Other runs working in the same folder: `⚠ Also running from <cwd>: <label> <id>, …`.
 5. A writer launched with a `toolBudget`: a warning that the budget can block it.
-6. A launch from a fanout child: `Its result does not wake you: collect it with subagent_wait before you finish.`
+6. When a child starts a background run or a run it started detaches: `You can end your turn; the result will wake you. Use subagent_wait if you need it this turn.`
 
 An error reply is the executor's error text. When a background launch passed its checks but its run could not be created or its runner could not start, so nothing ran, it ends with `Retry the same call once; if it fails again, report this error and the run's state to the user, since doing the work another way needs their approval.` A refused call, such as an unknown agent, a bad field or a missing `cwd`, does not get this line: its error names the fix. Neither does a foreground launch (`async: false`) that fails, a `tasks` run or workflow included, since it may have finished work that a retry would repeat.
 

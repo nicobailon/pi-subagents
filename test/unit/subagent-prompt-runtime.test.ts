@@ -892,6 +892,10 @@ describe("subagent prompt runtime", () => {
 		const watchdogWarning = { role: "custom", customType: SUBAGENT_WATCHDOG_WARNING_TYPE, content: "<subagent_watchdog>parent-only</subagent_watchdog>" };
 		const childWatchdogWarning = { role: "custom", customType: SUBAGENT_WATCHDOG_WARNING_TYPE, content: "<subagent_watchdog>child-visible</subagent_watchdog>", details: { source: "child" } };
 		const otherCustom = { role: "custom", customType: "other", content: "keep" };
+		const ownNotice = { ...notify, details: { ownerSessionId: "child" } };
+		const parentNotice = { ...notify, details: { ownerSessionId: "parent" } };
+		assert.deepEqual(stripParentOnlySubagentMessages([notify, parentNotice, ownNotice], { completionSessionId: "child" }), [ownNotice]);
+		assert.deepEqual(stripParentOnlySubagentMessages([ownNotice]), [], "a non-delegating leaf keeps no completion notices");
 
 		assert.deepEqual(stripParentOnlySubagentMessages([user, instruction, slashResult, slashTextResult, notify, control, watchdogWarning, childWatchdogWarning, otherCustom]), [user, otherCustom]);
 	});

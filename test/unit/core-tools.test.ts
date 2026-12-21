@@ -128,9 +128,10 @@ describe("launch reply facts", () => {
 		assert.deepEqual(launchFacts(reply({ runId: "1234567890ab", results: [{ agent: "scout", interrupted: true } as never] }), {}), ['Run 12345678 is paused. To continue it: subagent_resume({id:"12345678", message})']);
 	});
 
-	it("tell a fanout child that its background launch does not wake it", () => {
-		assert.deepEqual(launchFacts(reply({ asyncId: "abcdef12-run" }), { child: true }), ["Its result does not wake you: collect it with subagent_wait before you finish."]);
+	it("tell a fanout child when its background result will arrive", () => {
+		assert.deepEqual(launchFacts(reply({ asyncId: "abcdef12-run" }), { child: true }), ["You can end your turn; the result will wake you. Use subagent_wait if you need it this turn."]);
 		assert.deepEqual(launchFacts(reply({ asyncId: "abcdef12-run" }), {}), [], "a parent's background launch needs no fact: its result wakes the parent");
+		assert.deepEqual(launchFacts(reply({ mode: "parallel", runId: "done", results: [] }), { child: true }), [], "a finished batch has no wake to wait for");
 	});
 
 	it("list a fork's size, other live runs in the folder and a capped writer", () => {
