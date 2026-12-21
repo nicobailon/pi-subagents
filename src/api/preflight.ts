@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { discoverAgentSnapshot, findBlockingAgentDiagnostic, formatUnknownAgentError, resolveAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryAllResult, type AgentScope, type AgentSource } from "../agents/agents.ts";
+import { discoverAgentSnapshot, formatUnknownAgentError, resolveAgentName, resolveDiscoveredAgent, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryAllResult, type AgentScope, type AgentSource } from "../agents/agents.ts";
 import { projectScopeRequiresTrustMessage, resolveExecutionAgentScope } from "../agents/agent-scope.ts";
 import { normalizeSkillInput, resolveSkillsWithFallback } from "../agents/skills.ts";
 import { inheritsParentModel, resolveEffectiveSubagentModel, resolveModelOrigin, resolveModelSelection, type AvailableModelInfo, type KnownProviders, type ParentModel } from "../runs/shared/model-resolution.ts";
@@ -320,13 +320,9 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 	const parentProvider = input.preferredProvider ?? input.parentModel?.provider;
 	const discovery = discoverAgentSnapshot(effectiveCwd, scope, parentProvider, { includeChains: false, projectTrusted: input.projectTrusted });
 	const discovered = discovery.effective;
-	const resolvedAgent = resolveAgentName(input.agent, discovered.agents);
-	const ambiguousCandidates = resolvedAgent.error
-		? discovered.agents.filter((agent) => resolveAgentName(input.agent, [agent]).agent)
-		: resolvedAgent.agent;
-	const invalidAgent = findBlockingAgentDiagnostic(input.agent, ambiguousCandidates, discovered.agentDiagnostics);
-	if (invalidAgent) {
-		const message = `Agent '${input.agent}' has invalid configuration: ${invalidAgent.error}`;
+	const resolvedAgent = resolveDiscoveredAgent(input.agent, discovered);
+	if (resolvedAgent.diagnostic) {
+		const message = `Agent '${input.agent}' has invalid configuration: ${resolvedAgent.diagnostic.error}`;
 		return { ok: false, code: "missing_agent", message, diagnostics: [{ code: "missing_agent", severity: "error", message }] };
 	}
 	if (resolvedAgent.error) {

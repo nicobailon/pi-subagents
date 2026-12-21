@@ -779,6 +779,20 @@ export function resolveAgentName(name: string, agents: AgentConfig[]): { agent?:
 	return {};
 }
 
+/**
+ * Resolve a name against one discovery result. A blocking higher-priority
+ * definition diagnostic prevents selecting a lower-priority fallback or
+ * reporting ambiguity.
+ */
+export function resolveDiscoveredAgent(name: string, discovered: Pick<AgentDiscoveryResult, "agents" | "agentDiagnostics">): { agent?: AgentConfig; error?: string; diagnostic?: AgentDiscoveryDiagnostic } {
+	const resolved = resolveAgentName(name, discovered.agents);
+	const candidates = resolved.error
+		? discovered.agents.filter((agent) => resolveAgentName(name, [agent]).agent)
+		: resolved.agent;
+	const diagnostic = findBlockingAgentDiagnostic(name, candidates, discovered.agentDiagnostics);
+	return diagnostic ? { diagnostic } : resolved;
+}
+
 function splitToolList(rawTools: string[] | undefined): { tools?: string[]; mcpDirectTools?: string[] } {
 	const mcpDirectTools: string[] = [];
 	const tools: string[] = [];
