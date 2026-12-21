@@ -42,11 +42,11 @@ function earlierTurnHasJsBlock(branch: ReturnType<ExtensionContext["sessionManag
 	return false;
 }
 
-/** Whether a tool call in the reply runs the reply's ```js block: a subagent_workflow or schedule create with no script source. */
 const absent = (value: unknown): boolean => value === undefined || value === null || value === "null";
 
+/** Whether a tool call in the reply runs the reply's ```js block: a subagent_workflow or schedule create with no script source. */
 function readsReplyBlock(name: string, args: Record<string, unknown>): boolean {
-	if (name === "subagent_workflow") return absent(args.script) && absent(args.file) && absent(args.name);
+	if (name === "subagent_workflow") return absent(args.script) && absent(args.file) && (absent(args.name) || args.name === "true");
 	return name === "subagent_schedule" && args.op === "create" && absent(args.script) && absent(args.file);
 }
 

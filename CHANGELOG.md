@@ -5,6 +5,7 @@
 ### Fixed
 
 - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).
+- Models that fill every unused optional tool field with the exact string `"null"`, such as GLM-5.3, work with the typed `subagent_*` tools again. The typed-tool refactor removed the 0.90 normalization, so optional boolean, integer, enum, array and object fields failed validation and string fields could pass `"null"` as a real path, model or label. Only exact declared optional `"null"` values are omitted; required targets, real JSON nulls, and genuine text are unchanged (#3285).
 
 ## [0.91.0] - 2026-12-20
 
