@@ -31,7 +31,10 @@ interface Family {
 	properties: Record<string, TSchema>;
 	call?(params: Record<string, unknown>, action: string): Record<string, unknown>;
 	scriptRefusal?: Front["scriptRefusal"];
+	preserveFields?(params: Record<string, unknown>): readonly string[];
 }
+
+const SCHEDULE_TARGET_OPS = new Set(["show", "history", "pause", "resume", "run", "delete"]);
 
 const SCHEDULE: Family = {
 	name: "subagent_schedule",
@@ -57,6 +60,7 @@ const SCHEDULE: Family = {
 		workflow: typeof file === "string" ? scriptPath(file) : action === "schedule.create" && script === undefined ? true : undefined,
 		workflowScript: script,
 	}),
+	preserveFields: ({ op }) => typeof op === "string" && SCHEDULE_TARGET_OPS.has(op) ? ["id"] : [],
 };
 
 const MISSION: Family = {
@@ -171,6 +175,7 @@ function front(family: Family): Front {
 		exposure: "deferred",
 		namespace: SUBAGENTS_NAMESPACE,
 		...(family.scriptRefusal ? { scriptRefusal: family.scriptRefusal } : {}),
+		...(family.preserveFields ? { preserveFields: (params: Record<string, unknown>) => family.preserveFields!(params) } : {}),
 		call: ({ op, ...rest }) => {
 			const action = family.actions[single ? opValues[0]! : op as string]!;
 			return family.call ? family.call(rest, action) : { ...rest, action };

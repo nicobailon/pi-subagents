@@ -124,6 +124,31 @@ it("send the executor each rare tool op as its old action with the flat fields",
 	}
 });
 
+it("omits exact \"null\" placeholders in rare tool arguments before validation", async () => {
+	const { tools, requests } = rareToolsWithRecorder();
+	const prepared = tools.get("subagent_schedule")!.prepare!({
+		op: "create", name: "nightly", every: "1h", script: "return 1;",
+		file: "null", args: "null", cwd: "null", timeoutMs: "null", quiet: "null", missionId: "null", baseRef: "null",
+	}) as Record<string, unknown>;
+	assert.deepEqual(prepared, { op: "create", name: "nightly", every: "1h", script: "return 1;" });
+	await tools.get("subagent_schedule")!("glm", prepared, undefined, undefined, {});
+	assert.deepEqual(requests, [{ action: "schedule.create", name: "nightly", every: "1h", workflowScript: "return 1;" }]);
+	assert.deepEqual(tools.get("subagent_agent_edit")!.prepare!({ op: "null", agent: "reviewer", cwd: "null" }), { op: "null", agent: "reviewer" }, "a required value is not silently dropped");
+});
+
+it("preserves a targeted schedule id but omits create's unused id placeholder", async () => {
+	const { tools, requests } = rareToolsWithRecorder();
+	const paused = tools.get("subagent_schedule")!.prepare!({ op: "pause", id: "null" }) as Record<string, unknown>;
+	assert.deepEqual(paused, { op: "pause", id: "null" });
+	await tools.get("subagent_schedule")!("glm", paused, undefined, undefined, {});
+	assert.deepEqual(requests, [{ action: "schedule.pause", id: "null" }]);
+	requests.length = 0;
+	const created = tools.get("subagent_schedule")!.prepare!({ op: "create", id: "null", name: "nightly", every: "1h", script: "return 1;" }) as Record<string, unknown>;
+	assert.deepEqual(created, { op: "create", name: "nightly", every: "1h", script: "return 1;" });
+	await tools.get("subagent_schedule")!("glm", created, undefined, undefined, {});
+	assert.deepEqual(requests, [{ action: "schedule.create", name: "nightly", every: "1h", workflowScript: "return 1;" }]);
+});
+
 it("leave out exactly the rare tools of each disabled feature", () => {
 	const names = (config: Parameters<typeof resolveDisabledFeatureSurface>[0]) => rareFronts(resolveDisabledFeatureSurface(config)).map((front) => front.name);
 	const all = names({});
