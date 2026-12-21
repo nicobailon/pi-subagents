@@ -2,12 +2,40 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { inheritedSessionIds } from "../../shared/session-succession.ts";
 import type { HerdrCoreLocalMachineReference, HerdrLocalMachineReference, PlacementMachineReference, RexLocalMachineReference } from "../../shared/types.ts";
 
 /** `machine: "local"` is reserved: this machine, in the Herdr, Herdr Core, or Rex session this Pi runs in. It never consults the Herdr catalog. */
 export const REX_LOCAL_MACHINE = "local";
 /** Rex CLI exit codes: 3 means the target is gone, 4 means the server is unreachable (state unknown, never "gone"). */
 export const REX_EXIT_GONE = 3, REX_EXIT_UNREACHABLE = 4;
+
+export interface InheritedRexFork { parentFile: string; parentId: string; childId: string }
+
+export function readRexForkHeader(file: string): { id: string; parentSession?: string; timestamp?: string } {
+	if (!path.isAbsolute(file) || !fs.lstatSync(file).isFile()) throw new Error("Expected a regular Rex fork session file.");
+	const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+	try {
+		const stat = fs.fstatSync(fd);
+		if (!stat.isFile() || stat.nlink !== 1) throw new Error("Expected a separate regular Rex fork session file.");
+		const buffer = Buffer.alloc(64 * 1024);
+		const line = buffer.toString("utf8", 0, fs.readSync(fd, buffer)).split("\n", 1)[0] ?? "";
+		const header = JSON.parse(line);
+		if (header?.type !== "session" || typeof header.id !== "string" || !header.id) throw new Error("Invalid Rex fork session header.");
+		return header;
+	} finally { fs.closeSync(fd); }
+}
+
+/** Only the supervising Pi knows which sessions the operator brought along. Never open a path on the branch's word alone. */
+export function inheritedRexFork(supervisor: string, file: string): InheritedRexFork | undefined {
+	const inherited = inheritedSessionIds(supervisor);
+	if (!inherited.length) return undefined;
+	const branch = readRexForkHeader(file);
+	const parentFile = branch.parentSession;
+	if (parentFile === supervisor) return undefined;
+	if (!parentFile || !inherited.includes(parentFile)) throw new Error("Rex fork source is not owned by this session.");
+	return { parentFile, parentId: readRexForkHeader(parentFile).id, childId: branch.id };
+}
 
 /** A Rex pane in the parent's own Rex session; the other Rex reference is an SSH machine. */
 export function isRexLocalMachine(machine: PlacementMachineReference | undefined): machine is RexLocalMachineReference { return machine?.provider === "rex" && !("target" in machine); }

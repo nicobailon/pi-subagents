@@ -13,7 +13,7 @@ import { discoverPlacedBridgeManifest, type PlacedBridgeManifest, type PlacedRun
 import type { PlacementBridgeIdentity, PlacementPaneHost, PlacementReconnectCheck, PlacementRunState, PlacementSockets } from "./placement-host.ts";
 import { retainCompletedRexPane, RexPlacedRunOwner } from "./rex-pane-host.ts";
 import { ensureSupervisorChannelDir } from "../../intercom/native-supervisor-channel.ts";
-import { editsLocalDisk, isRexLocalMachine } from "./rex-machine.ts";
+import { editsLocalDisk, isRexLocalMachine, readRexForkHeader } from "./rex-machine.ts";
 import { PLACED_FORK_UNSUPPORTED, PLACED_RESTORE_UNSUPPORTED } from "./herdr-machine.ts";
 import { assertPlacedChildThinkingApplied } from "../../shared/child-strict-thinking.ts";
 
@@ -46,22 +46,18 @@ function excludedToolMatcher(entries: readonly string[]): (name: string) => bool
 }
 
 function verifiedForkId(launch: ChildSessionLaunch, file: string): string {
-	const parent = launch.parentSessionFile;
+	const inherited = launch.inheritedFork;
+	const parent = inherited?.parentFile ?? launch.parentSessionFile;
 	// Revival leases the original branch file under a new run ID. Only first launches create a new run directory.
-	if (!parent || !path.isAbsolute(file) || !launch.runtime.runId || (!launch.restoresOwnSession && path.basename(path.dirname(file)) !== launch.runtime.runId) ||
-		launch.forkParentId !== launch.runtime.parentSessionId || !launch.runtime.forkCacheKey) throw new Error("Invalid Rex fork source.");
+	if (!parent || !launch.parentSessionFile || !launch.runtime.runId || (!launch.restoresOwnSession && (inherited || path.basename(path.dirname(file)) !== launch.runtime.runId)) ||
+		launch.forkParentId !== (inherited?.parentId ?? launch.runtime.parentSessionId) || !launch.runtime.forkCacheKey) throw new Error("Invalid Rex fork source.");
 	try {
-		const stat = fs.lstatSync(file);
-		if (!stat.isFile() || stat.nlink !== 1 || fs.realpathSync(parent) === fs.realpathSync(file)) throw new Error("Expected a separate regular file.");
-		const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-		try {
-			const buffer = Buffer.alloc(64 * 1024);
-			const line = buffer.toString("utf8", 0, fs.readSync(fd, buffer)).split("\n", 1)[0] ?? "";
-			const header = JSON.parse(line);
-			if (header.type !== "session" || typeof header.id !== "string" || !header.id || header.id === launch.forkParentId ||
-				!Number.isFinite(Date.parse(header.timestamp)) || header.parentSession !== parent) throw new Error("Invalid branch header.");
-			return header.id;
-		} finally { fs.closeSync(fd); }
+		const header = readRexForkHeader(file);
+		if (header.id === launch.forkParentId || !header.timestamp || !Number.isFinite(Date.parse(header.timestamp)) ||
+			header.parentSession !== parent || fs.realpathSync(parent) === fs.realpathSync(file)) throw new Error("Invalid branch header.");
+		if (inherited && (header.id !== inherited.childId || readRexForkHeader(parent).id !== inherited.parentId ||
+			header.id === launch.runtime.parentSessionId || fs.realpathSync(file) === fs.realpathSync(launch.parentSessionFile))) throw new Error("Inherited branch identity changed.");
+		return header.id;
 	} catch (cause) { throw new Error("Cannot verify the Rex fork transcript.", { cause }); }
 }
 

@@ -5,6 +5,7 @@ export interface RunnerSubagentStep {
 	parentSessionId?: string;
 	/** Parent session file, recorded as the new child session's `parentSession` header. */
 	parentSessionFile?: string;
+	inheritedFork?: import("./rex-machine.ts").InheritedRexFork;
 	/** Resolved opt-in rules for native Pi child tool calls. */
 	permissionRules?: import("./permissions.ts").PermissionRules;
 	agent: string;

@@ -158,7 +158,11 @@ describe("Rex local placement against a private Rex server and a real Pi", { ski
 			const first = forks[0]!;
 			// This parent-only notice is newer than the fork and must not reach the resumed model request.
 			SessionManager.open(first.file).appendCustomMessageEntry("subagent-notify", `The test code is rex-secret-${randomBytes(8).toString("hex")}.`, false);
-			const resumed = await factory.create({ ...first.branch, restoresOwnSession: true, runtime: { ...first.branch.runtime, runId: "rexrevival" } });
+			const supervisor = SessionManager.create(project, sessions);
+			supervisor.appendMessage({ role: "user", content: "Take over the saved worker.", timestamp: Date.now() });
+			const resumed = await factory.create({ ...first.branch, parentSessionFile: supervisor.getSessionFile(), restoresOwnSession: true,
+				inheritedFork: { parentFile: parentSessionFile, parentId: forkParentId, childId: first.child.identity.nativeSessionId },
+				runtime: { ...first.branch.runtime, parentSessionId: supervisor.getSessionId(), runId: "rexrevival" } });
 			assert.ok(resumed instanceof HerdrPiSession);
 			assert.equal(resumed.sessionId, first.child.sessionId);
 			await resumed.prompt("Repeat only the test code from the previous message.");

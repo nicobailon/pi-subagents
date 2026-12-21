@@ -14,7 +14,7 @@ import { buildEffectiveSystemPrompt } from "../shared/effective-system-prompt.ts
 import { currentCompletionOwnerId } from "../../shared/completion-owner.ts";
 import { planChildLaunch, projectChainOutputSchemas, resolveStepBehavior, suppressProgressForReadOnlyTask, type ResolvedStepBehavior } from "../shared/child-launch-plan.ts";
 import { defaultRexMachine, formatHerdrMachineRunnerUnsupported, PLACED_RESTORE_UNSUPPORTED, resolveMachinePlacement } from "../shared/herdr-machine.ts";
-import { REX_LOCAL_MACHINE } from "../shared/rex-machine.ts";
+import { inheritedRexFork, isRexLocalMachine, REX_LOCAL_MACHINE } from "../shared/rex-machine.ts";
 import { applyThinkingSuffix, projectLaunchResolvedChildExtensions, resolvePiLaunchToolPlan } from "../shared/child-tool-plan.ts";
 import { assertClaudeCodeModelScope, isClaudeCodeAdapterId, resolveClaudeCodeOverride, type ClaudeCodeOverride } from "../shared/claude-code-adapter.ts";
 import { injectSingleOutputInstruction, normalizeSingleOutputOverride, resolveSingleOutputPath, validateFileOnlyOutputMode } from "../shared/single-output.ts";
@@ -2364,6 +2364,9 @@ export function executeAsyncSingle(
 	const completionOwnerProcess = currentRecordedPid();
 	const launchParentSessionId = ctx.parentSessionId ?? ctx.currentSessionId;
 	try {
+		const restoresOwnSession = !externalRunner && sessionFile && params.revivalLease?.sessionFile === sessionFile;
+		const inheritedFork = restoresOwnSession && params.context === "fork" && ctx.parentSessionFile && isRexLocalMachine(machine) && machine.parentWindowId
+			? inheritedRexFork(ctx.parentSessionFile, sessionFile) : undefined;
 		spawnResultOrPromise = spawnRunner(
 			{
 				id,
@@ -2417,7 +2420,8 @@ export function executeAsyncSingle(
 						outputMode,
 						...(!externalRunner && sessionFile ? { sessionFile } : {}),
 						// A resume restores this child's own saved session; only that lets a placed pane reopen an existing file.
-						...(!externalRunner && sessionFile && params.revivalLease?.sessionFile === sessionFile ? { restoresOwnSession: true } : {}),
+						...(restoresOwnSession ? { restoresOwnSession: true } : {}),
+						...(inheritedFork ? { inheritedFork } : {}),
 						...(params.revivedNestedScopes?.length ? { revivedNestedScopes: params.revivedNestedScopes } : {}),
 						maxSubagentDepth: resolveChildMaxSubagentDepth(maxSubagentDepth, agentConfig.maxSubagentDepth),
 						...(params.agentContract ? { agentContract: params.agentContract } : {}),
