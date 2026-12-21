@@ -65,7 +65,7 @@ describe("Claude Code override launch", { skip: !available ? "pi packages not av
 	it("carries a model suffix into --model and --effort through a real launch", asyncOnly, async () => {
 		const claude = fakeClaude();
 		const id = `cc-dispatch-suffix-${Date.now().toString(36)}`;
-		const launched = executeAsyncSingle(id, {
+		const launched = await executeAsyncSingle(id, {
 			agent: "claude-code",
 			task: "Review the handoff",
 			modelOverride: "claude-opus-5.5:high",
@@ -88,7 +88,7 @@ describe("Claude Code override launch", { skip: !available ? "pi packages not av
 	it("gives each chain step and each parallel item its own flags", asyncOnly, async () => {
 		const claude = fakeClaude();
 		const id = `cc-dispatch-chain-${Date.now().toString(36)}`;
-		const launched = executeAsyncChain(id, {
+		const launched = await executeAsyncChain(id, {
 			chain: [
 				{ agent: "claude-code", task: "First", model: "sonnet:low" },
 				{ parallel: [{ agent: "claude-code", task: "Second", model: "haiku:xhigh" }] },
@@ -109,9 +109,9 @@ describe("Claude Code override launch", { skip: !available ? "pi packages not av
 		assert.deepEqual(launch[1]?.slice(-4), ["--model", "haiku", "--effort", "xhigh"]);
 	});
 
-	it("rejects an effort above maxThinking before the CLI runs", asyncOnly, () => {
+	it("rejects an effort above maxThinking before the CLI runs", asyncOnly, async () => {
 		const claude = fakeClaude();
-		const launched = executeAsyncSingle(`cc-dispatch-ceiling-${Date.now().toString(36)}`, {
+		const launched = await executeAsyncSingle(`cc-dispatch-ceiling-${Date.now().toString(36)}`, {
 			agent: "claude-code",
 			task: "Review the handoff",
 			modelOverride: "sonnet:max",

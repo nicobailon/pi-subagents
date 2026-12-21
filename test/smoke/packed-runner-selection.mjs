@@ -18,7 +18,7 @@ const jiti = createJiti(import.meta.url, { fsCache: false });
 const { executeAsyncSingle } = await jiti.import(path.join(installed, "src/runs/background/async-execution.js"));
 const spawn = mock.method(childProcess, "spawn", () => { throw new Error("packed spawn captured"); });
 nodeModule.syncBuiltinESMExports();
-const result = executeAsyncSingle("packed-selection", {
+const result = await executeAsyncSingle("packed-selection", {
 	agent: "worker",
 	task: "Inspect packed launch",
 	agentConfig: {

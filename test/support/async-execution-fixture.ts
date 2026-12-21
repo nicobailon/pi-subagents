@@ -378,6 +378,8 @@ export function observeSharedCwdRunner(id: string) {
 	const notifications: unknown[] = [];
 	const processes: Array<{ proc: ChildProcess; events: unknown[]; dispose: () => void }> = [];
 	let pid: number | undefined;
+	// On Windows the runner's ChildProcess is the cmd.exe that starts it and exits with it (windowsRunnerCommand).
+	const isRunner = (proc: ChildProcess) => pid !== undefined && (proc.pid === pid || (process.platform === "win32" && path.basename(proc.spawnfile).toLowerCase() === "cmd.exe"));
 	let reported = false;
 	let signalZero: { at: number; state: string } | undefined;
 	const diagnosticChannel = channel("child_process");
@@ -401,27 +403,27 @@ export function observeSharedCwdRunner(id: string) {
 			else if (type !== "subagent:process-terminal" || raw.runId !== id) return;
 			if (notifications.length < 8) notifications.push({ type, at: Date.now(), ...project(raw) });
 		},
-		launch(run: () => AsyncExecutionResult) {
+		async launch(run: () => AsyncExecutionResult | Promise<AsyncExecutionResult>) {
 			diagnosticChannel.subscribe(onProcess);
 			try {
-				const receipt = run();
+				const receipt = await run();
 				marks.launchReturnedAt = Date.now();
 				marks.launchIsError = receipt.isError === true;
 				marks.launchIdMatches = receipt.details.asyncId === id;
 				return receipt;
 			} finally {
 				diagnosticChannel.unsubscribe(onProcess);
-				for (const entry of processes) if (pid === undefined || entry.proc.pid !== pid) entry.dispose();
+				for (const entry of processes) if (!isRunner(entry.proc)) entry.dispose();
 			}
 		},
 		summary() {
-			const matched = processes.filter(({ proc }) => pid !== undefined && proc.pid === pid);
+			const matched = processes.filter(({ proc }) => isRunner(proc));
 			return { id, pid, marks, notifications, capturedProcesses: processes.length, correlatedProcesses: matched.length, processEvents: matched.map(({ events }) => events) };
 		},
 		// One bounded read per known file, only after failure. No arbitrary text escapes.
 		snapshot() {
 			const snapshotAt = Date.now();
-			const matched = processes.filter(({ proc }) => pid !== undefined && proc.pid === pid);
+			const matched = processes.filter(({ proc }) => isRunner(proc));
 			const processState = matched.map(({ proc }) => ({
 				exitCode: proc.exitCode,
 				signalCode: proc.signalCode === null ? null : known(proc.signalCode, ["SIGTERM", "SIGKILL", "SIGINT", "SIGABRT", "SIGSEGV"]) ?? "other",
@@ -640,8 +642,8 @@ export function installAsyncExecutionHooks(): void {
 		return JSON.parse(fs.readFileSync(resultPath, "utf-8")) as AsyncResultPayload;
 	}
 
-	function launchProtocolTest(id: string): void {
-		const receipt = executeAsyncSingle(id, {
+	async function launchProtocolTest(id: string): Promise<void> {
+		const receipt = await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Exercise child protocol",
 			agentConfig: makeAgent("worker"),

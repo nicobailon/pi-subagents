@@ -173,12 +173,12 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		}
 	});
 
-	it("refuses up front to revive a transcript onto a machine", () => {
+	it("refuses up front to revive a transcript onto a machine", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "placed-revival-"));
 		const runId = `placed-revival-${Date.now().toString(36)}`;
 		try {
 			const sessionFile = path.join(root, "sessions", "run-0", "session.jsonl");
-			const result = executeAsyncSingle(runId, {
+			const result = await executeAsyncSingle(runId, {
 				agent: "worker", task: "Continue", agentConfig: makeAgent("worker", { machine: "workmac" }),
 				ctx: { pi: { events: { emit() {} } }, cwd: root, currentSessionId: "placed-revival" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },

@@ -13,6 +13,7 @@ import { installRunnerHttpDispatcher } from "./runner-http-dispatcher.ts";
 import { resolveRuntimeModuleExtension } from "../../shared/runtime-module-path.ts";
 import { runConfiguredSubagent, validateSubagentRunConfig } from "./subagent-runner-bootstrap.ts";
 import { getAgentDir } from "../../shared/utils.ts";
+import { enterWindowsRunnerCwd } from "../shared/background-process-options.ts";
 
 /**
  * Pi's extension loader supplies the embedded SDK. Bare Bun/Node cannot replace
@@ -25,6 +26,7 @@ export default async function runBinaryBootstrap(): Promise<never> {
 	const configPath = process.env.PI_SUBAGENT_RUNNER_CONFIG;
 	delete process.env.PI_SUBAGENT_RUNNER_CONFIG;
 	try {
+		enterWindowsRunnerCwd();
 		if (!configPath || !path.isAbsolute(configPath)) throw new Error("Missing absolute PI_SUBAGENT_RUNNER_CONFIG path");
 		const rawConfig: unknown = JSON.parse(fs.readFileSync(configPath, "utf8"));
 		validateSubagentRunConfig(rawConfig);

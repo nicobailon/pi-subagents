@@ -26,7 +26,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		const task = "Reply with OK. You may reference {outputs.name} if it helps.";
 		mockPi.onCall({ output: "OK" });
 		const id = `async-single-literal-output-ref-${Date.now().toString(36)}`;
-		const result = executeAsyncSingle(id, {
+		const result = await executeAsyncSingle(id, {
 			agent: "worker",
 			task,
 			agentConfig: makeAgent("worker"),
@@ -58,7 +58,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		try {
 			mockPi.onCall({ output: "non-node exec async done" });
 			const id = `async-non-node-exec-${Date.now().toString(36)}`;
-			const result = executeAsyncSingle(id, {
+			const result = await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Say non-node exec async done. Do not edit files.",
 				agentConfig: makeAgent("worker"),
@@ -92,7 +92,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		try {
 			mockPi.onCall({ output: "stale node exec async done" });
 			const id = `async-stale-node-exec-${Date.now().toString(36)}`;
-			const result = executeAsyncSingle(id, {
+			const result = await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Say stale node exec async done. Do not edit files.",
 				agentConfig: makeAgent("worker"),
@@ -153,7 +153,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		mockPi.onCall({ delay: 5_000, output: "two done" });
 		mockPi.onCall({ delay: 5_000, output: "three done" });
 		const id = `async-interrupt-parallel-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [{
 				parallel: [
 					{ agent: "one", task: "Wait" },
@@ -221,7 +221,7 @@ syncBuiltinESMExports();
 		process.env.NODE_OPTIONS = [previousNodeOptions, `--import=${pathToFileURL(preload).href}`].filter(Boolean).join(" ");
 		process.env.PAUSED_STOP_GATE_DIR = gateDir;
 		try {
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{ parallel: [{ agent: "first", task: "Finish", acceptance: false }, { agent: "second", task: "Wait", acceptance: false }], concurrency: 2 }],
 				resultMode: "parallel",
 				agents: [makeAgent("first"), makeAgent("second")],
@@ -272,7 +272,7 @@ syncBuiltinESMExports();
 						{ waitForPath: path.join(tempDir, `${id}-release`) },
 					] : []),
 				] });
-				const launch = executeAsyncChain(id, {
+				const launch = await executeAsyncChain(id, {
 					chain: [{
 						agent: "worker",
 						task: "Inspect the task and return a report. Do not edit files.",
@@ -334,7 +334,7 @@ syncBuiltinESMExports();
 		const release = path.join(tempDir, "steer-release");
 		mockPi.onCall({ steps: [{ waitForPath: release, jsonl: [events.assistantMessage("steered result")] }] });
 		const id = `async-inbox-steer-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Wait for guidance",
 			agentConfig: makeAgent("worker"),
@@ -384,7 +384,7 @@ syncBuiltinESMExports();
 			holdQueuedMessagesUntilAbort: true,
 		});
 		const id = `async-steer-unconsumed-queued-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Wait for guidance",
 			agentConfig: makeAgent("worker"),
@@ -446,7 +446,7 @@ syncBuiltinESMExports();
 			queuedMessageOutput: "after steer",
 		});
 		const id = `async-steer-consumed-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Wait for guidance",
 			agentConfig: makeAgent("worker"),
@@ -500,7 +500,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ delay: 5_000, output: "one late" });
 		mockPi.onCall({ delay: 250, output: "two done" });
 		const id = `async-child-stop-parallel-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [{
 				parallel: [
 					{ agent: "one", task: "Wait" },
@@ -547,7 +547,7 @@ syncBuiltinESMExports();
 		const repo = createRepo("pi-subagents-parallel-timeout-");
 		try {
 			const id = `async-timeout-parallel-${Date.now().toString(36)}`;
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{
 					parallel: [
 						{ agent: "one", task: "Wait" },
@@ -599,7 +599,7 @@ syncBuiltinESMExports();
 	it("enforces an agent-level timeout on an async serial child without a composite deadline", { skip: !isAsyncAvailable() ? "jiti not available" : process.platform === "win32" ? "timeout signal delivery intermittent on Windows CI" : undefined }, async () => {
 		mockPi.onCall({ delay: 5_000, output: "too late" });
 		const id = `async-child-timeout-chain-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [{ agent: "slow", task: "Wait" }],
 			agents: [makeAgent("slow", { defaultTimeoutMs: 150 })],
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -633,7 +633,7 @@ syncBuiltinESMExports();
 		try {
 			const id = `async-timeout-recovery-${Date.now().toString(36)}`;
 			const outputPath = path.join(repo, "missing-report.md");
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{ agent: "slow", task: "Write the requested report" }],
 				agents: [makeAgent("slow", { output: outputPath, outputMode: "file-only" })],
 				ctx: { pi: { events: { emit() {} } }, cwd: repo, currentSessionId: "session-1" },
@@ -701,7 +701,7 @@ syncBuiltinESMExports();
 		const id = `async-tool-timeout-${Date.now().toString(36)}`;
 		process.env.PI_SUBAGENT_TOOL_TIMEOUT_MS = "1000";
 		try {
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{ agent: "one", task: "Wait" }],
 				agents: [makeAgent("one")],
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -738,7 +738,7 @@ syncBuiltinESMExports();
 		const id = `async-terminal-tool-timeout-${Date.now().toString(36)}`;
 		process.env.PI_SUBAGENT_TOOL_TIMEOUT_MS = "600";
 		try {
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{ agent: "one", task: "Do work" }],
 				agents: [makeAgent("one")],
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -771,7 +771,7 @@ syncBuiltinESMExports();
 		const id = `async-tool-timeout-overlap-${Date.now().toString(36)}`;
 		process.env.PI_SUBAGENT_TOOL_TIMEOUT_MS = "1000";
 		try {
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{ agent: "one", task: "Wait" }],
 				agents: [makeAgent("one")],
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -807,7 +807,7 @@ syncBuiltinESMExports();
 		const id = `async-tool-timeout-run-budget-${Date.now().toString(36)}`;
 		process.env.PI_SUBAGENT_TOOL_TIMEOUT_MS = "1000";
 		try {
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{ agent: "one", task: "Wait" }],
 				agents: [makeAgent("one")],
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -845,7 +845,7 @@ syncBuiltinESMExports();
 		const id = `async-tool-complete-${Date.now().toString(36)}`;
 		process.env.PI_SUBAGENT_TOOL_TIMEOUT_MS = "1000";
 		try {
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{ agent: "one", task: "Done" }],
 				agents: [makeAgent("one")],
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -890,7 +890,7 @@ syncBuiltinESMExports();
 		const id = `async-tool-allowlist-${Date.now().toString(36)}`;
 		process.env.PI_SUBAGENT_TOOL_TIMEOUT_MS = "1000";
 		try {
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{ agent: "one", task: "Ask" }],
 				agents: [makeAgent("one")],
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -922,7 +922,7 @@ syncBuiltinESMExports();
 				{ delay: 2_000, jsonl: [{ ...events.toolEnd("contact_supervisor"), toolCallId: "ask-1" }, events.assistantMessage("done"), { type: "agent_end", willRetry: false }, { type: "agent_settled" }] },
 			] });
 			const id = `async-supervisor-wait-${reason}-${Date.now().toString(36)}`;
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{ agent: "one", task: "Ask" }],
 				agents: [makeAgent("one")],
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -951,7 +951,7 @@ syncBuiltinESMExports();
 			{ delay: 1_800, jsonl: [events.assistantMessage("worker done"), { type: "agent_end", willRetry: false }, { type: "agent_settled" }] },
 		] });
 		const id = `async-supervisor-wait-sibling-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [{ parallel: [{ agent: "one", task: "Ask the supervisor" }, { agent: "two", task: "Keep working" }] }],
 			agents: [makeAgent("one"), makeAgent("two")],
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -979,7 +979,7 @@ syncBuiltinESMExports();
 		const id = `async-supervisor-wait-tool-timeout-${Date.now().toString(36)}`;
 		process.env.PI_SUBAGENT_TOOL_TIMEOUT_MS = "2700";
 		try {
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{ parallel: [{ agent: "one", task: "Ask the supervisor" }, { agent: "two", task: "Run a wedged tool" }] }],
 				agents: [makeAgent("one"), makeAgent("two")],
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -999,7 +999,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ delay: 5_000, output: "one too late" });
 		mockPi.onCall({ delay: 5_000, output: "two too late" });
 		const id = `async-child-timeout-parallel-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [{
 				parallel: [
 					{ agent: "slow-one", task: "Wait" },
@@ -1037,7 +1037,7 @@ syncBuiltinESMExports();
 		const id = `async-timeout-hard-kill-${Date.now().toString(36)}`;
 		const timeoutMs = process.platform === "win32" ? 5_000 : 1_500;
 		const startedAt = Date.now();
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "stubborn",
 			task: "Ignore soft termination",
 			agentConfig: makeAgent("stubborn", { model: "primary-model" }),
@@ -1075,7 +1075,7 @@ syncBuiltinESMExports();
 		const id = `async-timeout-acceptance-${Date.now().toString(36)}`;
 		const timeoutMs = 1_000;
 		const startedAt = Date.now();
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Implement with verified acceptance",
 			agentConfig: makeAgent("worker"),
@@ -1119,7 +1119,7 @@ syncBuiltinESMExports();
 	it("bridges a typed gate's json stdout into an async child's structuredOutput", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ output: "Review complete. See report." });
 		const id = `async-typed-gate-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "reviewer",
 			task: "Review the report without edits",
 			agentConfig: makeAgent("reviewer"),
@@ -1173,7 +1173,7 @@ syncBuiltinESMExports();
 		const singleId = `async-handoff-single-${Date.now().toString(36)}`;
 		const wrappedTask = `Fork preamble: ${"execution ".repeat(20)}`;
 		const rawGoal = `Caller-facing goal: ${"raw ".repeat(40)}`;
-		const singleResult = executeAsyncSingle(singleId, {
+		const singleResult = await executeAsyncSingle(singleId, {
 			agent: "worker",
 			task: wrappedTask,
 			goal: rawGoal,
@@ -1191,7 +1191,7 @@ syncBuiltinESMExports();
 
 		mockPi.onCall({ output: "interactive done" });
 		const interactiveId = `async-handoff-interactive-${Date.now().toString(36)}`;
-		const interactiveResult = executeAsyncSingle(interactiveId, {
+		const interactiveResult = await executeAsyncSingle(interactiveId, {
 			agent: "worker",
 			task: "Interactive handoff",
 			agentConfig: makeAgent("worker"),
@@ -1206,7 +1206,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: "parallel one done" });
 		mockPi.onCall({ output: "parallel two done" });
 		const parallelId = `async-handoff-parallel-${Date.now().toString(36)}`;
-		const parallelResult = executeAsyncChain(parallelId, {
+		const parallelResult = await executeAsyncChain(parallelId, {
 			chain: [{ parallel: [{ agent: "worker", task: "Do one" }, { agent: "reviewer", task: "Do two" }] }],
 			resultMode: "parallel",
 			agents: [makeAgent("worker"), makeAgent("reviewer")],
@@ -1226,7 +1226,7 @@ syncBuiltinESMExports();
 		const chainId = `async-handoff-chain-${Date.now().toString(36)}`;
 		const chainGoal = `Coordinate the complete workflow ${"goal ".repeat(30)}`;
 		const chainChildTask = `Do chained work ${"child ".repeat(15)}`;
-		const chainResult = executeAsyncChain(chainId, {
+		const chainResult = await executeAsyncChain(chainId, {
 			task: chainGoal,
 			chain: [{ agent: "worker", task: chainChildTask }],
 			agents: [makeAgent("worker")],
@@ -1256,7 +1256,7 @@ syncBuiltinESMExports();
 
 		mockPi.onCall({ output: "background done" });
 		const id = `async-tool-menu-parity-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: agent.name, task: "Inspect using fixture search", agentConfig: agent,
 			ctx: { pi: host, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -1273,7 +1273,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: "Model incorrectly claimed success", missingTools: ["fixture_search"] });
 		const id = `async-missing-extension-tool-${Date.now().toString(36)}`;
 
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [{ agent: "extension-worker", task: "Use fixture search" }],
 			agents: [makeAgent("extension-worker", { tools: ["read", "fixture_search"] })],
 			ctx: { pi: { events: { emit() {} }, getAllTools: () => [{ name: "read", sourceInfo: { source: "extension" } }, { name: "bash", sourceInfo: { source: "builtin" } }] }, cwd: tempDir, currentSessionId: "session-1" },
@@ -1294,7 +1294,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: "I cannot edit because fixture_search is missing", missingTools: ["fixture_search"] });
 		const id = `async-missing-implementation-tool-${Date.now().toString(36)}`;
 
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Implement the requested source fix",
 			agentConfig: makeAgent("worker", { tools: ["read", "fixture_search"] }),
@@ -1324,7 +1324,7 @@ syncBuiltinESMExports();
 		});
 		const id = `async-undeclared-tools-${Date.now().toString(36)}`;
 
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "probe",
 			task: "Report your tool names",
 			agentConfig: makeAgent("probe", { tools: ["read", "grep"] }),
@@ -1367,7 +1367,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: "reviewed" });
 
 		const patchId = `async-role-task-template-patch-${Date.now().toString(36)}`;
-		executeAsyncChain(patchId, {
+		await executeAsyncChain(patchId, {
 			task: "Patch src/auth.ts",
 			chain: [{ agent: "explorer", task: "{task}" }],
 			agents: [makeAgent("explorer", { acceptanceRole: "read-only" })],
@@ -1380,7 +1380,7 @@ syncBuiltinESMExports();
 		assert.equal(patchPayload.results[0]?.acceptance?.effectiveAcceptance?.level, "none");
 
 		const reviewId = `async-role-task-template-review-${Date.now().toString(36)}`;
-		executeAsyncChain(reviewId, {
+		await executeAsyncChain(reviewId, {
 			task: "Review only; do not edit files",
 			chain: [{ agent: "implementer", task: "{task}" }],
 			agents: [makeAgent("implementer", { acceptanceRole: "writer" })],
@@ -1405,7 +1405,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ matchArgIncludes: "Write first", output: "chain first report" });
 		mockPi.onCall({ matchArgIncludes: "Write second", output: "chain second report" });
 		const id = `async-chain-parallel-output-${Date.now().toString(36)}`;
-		const launch = executeAsyncChain(id, {
+		const launch = await executeAsyncChain(id, {
 			chain: [{ parallel: [{ agent: "worker", task: "Write first" }, { agent: "worker", task: "Write second" }] }],
 			agents: [makeAgent("worker", { output: "context.md" })],
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-chain-output" },
@@ -1444,7 +1444,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ matchArgIncludes: "Write first", output: report("alpha") });
 		mockPi.onCall({ matchArgIncludes: "Write second", output: report("beta") });
 		const id = `async-parallel-saved-cap-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [{ parallel: [{ agent: "worker", task: "Write first" }, { agent: "worker", task: "Write second" }] }],
 			resultMode: "parallel",
 			agents: [makeAgent("worker", { output: "report.md" })],
@@ -1494,7 +1494,7 @@ syncBuiltinESMExports();
 			cleanupDays: 7,
 		};
 		const id = `async-acceptance-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Implement acceptance-covered fix",
 			agentConfig: makeAgent("worker"),
@@ -1518,7 +1518,7 @@ syncBuiltinESMExports();
 
 	it("persists background staged-index baseline failures without launching a child", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const id = `async-preserved-index-failure-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Preserve the staged index",
 			agentConfig: makeAgent("worker"),
@@ -1541,7 +1541,7 @@ syncBuiltinESMExports();
 
 	it("async chains reject malformed named output references before spawning", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const id = `async-malformed-output-ref-${Date.now().toString(36)}`;
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [{ agent: "consumer", task: "Use {outputs.bad-name}" }],
 			agents: [makeAgent("consumer")],
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-malformed" },
@@ -1564,7 +1564,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ structuredOutput: { value: "Alpha structured" } });
 		mockPi.onCall({ output: "used named output" });
 		const id = `async-structured-chain-${Date.now().toString(36)}`;
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [
 				{
 					agent: "producer",
@@ -1607,7 +1607,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ matchArgIncludes: "Review funnel A:", output: "Async reviewer A done" });
 		mockPi.onCall({ matchArgIncludes: "Review funnel B:", output: "Async reviewer B done" });
 		const id = `async-parallel-funnel-fanout-${Date.now().toString(36)}`;
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [
 				{
 					parallel: [
@@ -1670,7 +1670,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: "review-b", structuredOutput: { ok: "b" } });
 		mockPi.onCall({ output: "used reviews" });
 		const id = `async-dynamic-placeholder-${Date.now().toString(36)}`;
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -1722,7 +1722,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: "review-b" });
 		mockPi.onCall(heldBashCall(releaseConsumer, "used reviews"));
 		const id = `async-dynamic-budget-${Date.now().toString(36)}`;
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -1758,7 +1758,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ matchArgIncludes: "Review src/b.ts", output: "review-b", structuredOutput: { ok: "b" } });
 		mockPi.onCall({ output: "used reviews" });
 		const id = `async-dynamic-chain-${Date.now().toString(36)}`;
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -1827,7 +1827,7 @@ syncBuiltinESMExports();
 			] });
 		}
 		const id = `async-dynamic-tool-calls-${Date.now().toString(36)}`;
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{ expand: { from: { output: "targets", path: "/items" }, item: "target", key: "/path", maxItems: 4 }, parallel: { agent: "reader", task: "Read {target.path}" }, collect: { as: "reads" } },
@@ -1849,7 +1849,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: "targets", structuredOutput: { items: [{ path: "src/a.ts" }, { path: "src/b.ts" }] } });
 		mockPi.onCall({ matchArgIncludes: "Review src/a.ts", output: "review-a", structuredOutput: { ok: "a" } });
 		const id = `async-dynamic-usage-budget-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -1881,7 +1881,7 @@ syncBuiltinESMExports();
 	it("rejects a shared explicit output before dynamic fanout children start", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ matchArgIncludes: "Produce targets", output: "targets", structuredOutput: { items: [{ path: "src/a.ts" }, { path: "src/b.ts" }] } });
 		const id = `async-dynamic-explicit-output-${Date.now().toString(36)}`;
-		const launch = executeAsyncChain(id, {
+		const launch = await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -1913,7 +1913,7 @@ syncBuiltinESMExports();
 			runner: { type: "external-cli", command: process.execPath, args: ["-e", "let s='';process.stdin.on('data',c=>s+=c);process.stdin.on('end',()=>{const m=s.match(/Review (src\\/\\S+)/);process.stdout.write('external-review:'+(m?m[1]:'none'))})"] },
 		} as never);
 		const id = `async-dynamic-external-runner-${Date.now().toString(36)}`;
-		const launch = executeAsyncChain(id, {
+		const launch = await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -1951,7 +1951,7 @@ syncBuiltinESMExports();
 		const id = `async-dynamic-fork-thinking-${Date.now().toString(36)}`;
 		const sessionA = path.join(tempDir, "dynamic-a.jsonl");
 		const sessionB = path.join(tempDir, "dynamic-b.jsonl");
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -2010,7 +2010,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: readOnlyReport, structuredOutput: { ok: "a" } });
 		mockPi.onCall({ output: readOnlyReport, structuredOutput: { ok: "b" } });
 		const id = `async-dynamic-acceptance-role-${Date.now().toString(36)}`;
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -2055,7 +2055,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: writerReport, structuredOutput: { ok: "a" } });
 		mockPi.onCall({ output: writerReport, structuredOutput: { ok: "b" } });
 		const id = `async-dynamic-role-item-template-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -2086,7 +2086,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: "review-a", structuredOutput: { ok: "a" } });
 		const id = `async-dynamic-acceptance-timeout-${Date.now().toString(36)}`;
 		const startedAt = Date.now();
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -2129,7 +2129,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: "review-b", structuredOutput: { ok: "b" } });
 		mockPi.onCall({ output: "consumed" });
 		const id = `async-dynamic-targets-${Date.now().toString(36)}`;
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -2161,7 +2161,7 @@ syncBuiltinESMExports();
 	it("async dynamic pre-spawn failures persist failed graph status and error", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ output: "targets", structuredOutput: { items: [{ path: "src/a.ts" }, { path: "src/b.ts" }] } });
 		const id = `async-dynamic-prespawn-fail-${Date.now().toString(36)}`;
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -2194,7 +2194,7 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: "targets", structuredOutput: { items: [{ path: "src/a.ts" }] } });
 		mockPi.onCall({ output: "review-a", structuredOutput: { ok: "a" } });
 		const id = `async-dynamic-collect-fail-${Date.now().toString(36)}`;
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -2281,7 +2281,7 @@ syncBuiltinESMExports();
 	it("background runs fail when a configured provider-qualified model starts on a different child model", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ jsonl: [events.assistantMessage("wrong async provider", "openai-codex/gpt-5.6-sol")] });
 		const id = `async-model-verification-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do work",
 			agentConfig: makeAgent("worker", { model: "opencode-go/ox-alpha-free:max" }),
@@ -2326,7 +2326,7 @@ syncBuiltinESMExports();
 		});
 		mockPi.onCall({ output: "second launch must not run" });
 		const id = `async-single-launch-toolfail-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do work",
 			agentConfig: makeAgent("worker", {
@@ -2374,7 +2374,7 @@ syncBuiltinESMExports();
 		});
 		mockPi.onCall({ output: "second launch must not run" });
 		const id = `async-single-launch-raw-stderr-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do work",
 			agentConfig: makeAgent("worker", {
@@ -2421,7 +2421,7 @@ syncBuiltinESMExports();
 		});
 		mockPi.onCall({ output: "Recovered asynchronously from retained session" });
 		const id = `async-same-model-abort-recovery-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do work",
 			sessionFile,
@@ -2456,7 +2456,7 @@ syncBuiltinESMExports();
 		});
 		mockPi.onCall({ output: "unexpected recovery" });
 		const id = `async-abort-recovery-no-session-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do work",
 			agentConfig: makeAgent("worker", { model: "openai/gpt-5-mini:high" }),

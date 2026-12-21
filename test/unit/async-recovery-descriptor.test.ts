@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 describe("async recovery descriptor", () => {
-	it("rejects a mandatory-policy launch on an external runner before spawning the runner", (t) => {
+	it("rejects a mandatory-policy launch on an external runner before spawning the runner", async (t) => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-async-required-all-"));
 		const runId = `required-all-${Date.now().toString(36)}`;
 		const asyncDir = path.join(DIRS.async, runId);
@@ -34,7 +34,7 @@ describe("async recovery descriptor", () => {
 		syncBuiltinESMExports();
 		const registration = registerRequiredChildExtensions({ sessionId: "required-all-runners", extensions: [{ id: "host-policy", path: import.meta.filename }], requireForAllRunners: true });
 		try {
-			const result = executeAsyncSingle(runId, {
+			const result = await executeAsyncSingle(runId, {
 				agent: "external", task: "Review", agentConfig: makeAgent("external", { runner: { type: "external-cli", command: process.execPath, args: ["fake.mjs"] } }),
 				ctx: { pi: { events: { emit() {} } }, cwd: root, currentSessionId: "required-all-runners" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -53,14 +53,14 @@ describe("async recovery descriptor", () => {
 		}
 	});
 
-	it("snapshots an explicit empty descendant allowlist before detached spawn", (t) => {
+	it("snapshots an explicit empty descendant allowlist before detached spawn", async (t) => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-async-recovery-allowed-agents-"));
 		const runId = `recovery-allowed-agents-${Date.now().toString(36)}`;
 		const asyncDir = path.join(DIRS.async, runId);
 		const spawn = t.mock.method(childProcess, "spawn", () => { throw new Error("captured detached spawn"); });
 		syncBuiltinESMExports();
 		try {
-			const result = executeAsyncSingle(runId, {
+			const result = await executeAsyncSingle(runId, {
 				agent: "worker", task: "Coordinate", agentConfig: makeAgent("worker", { allowedAgents: [] }),
 				ctx: { pi: { events: { emit() {} } }, cwd: root, currentSessionId: "recovery-allowed-agents" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },

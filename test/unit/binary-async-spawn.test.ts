@@ -8,6 +8,7 @@ import test from "node:test";
 import { executeAsyncChain, executeAsyncSingle } from "../../src/runs/background/async-execution.ts";
 import { PI_CODING_AGENT_PACKAGE, resolveHostPiPackageRoot } from "../../src/runs/shared/pi-spawn.ts";
 import { makeAgent } from "../support/helpers.ts";
+import { runnerArgv } from "../support/runner-argv.ts";
 
 // Spawn-boundary tests, not substitutes for the real official Linux loader gate.
 for (const [entry, missingBootstrap] of [
@@ -17,14 +18,17 @@ for (const [entry, missingBootstrap] of [
 	["B:\\~BUN\\root\\pi-native.exe", false],
 	["B:/~BUN/root/pi-native.exe", true],
 ] as const) {
-	test(`compiled background launch ${entry} ${missingBootstrap ? "rejects a missing bootstrap" : "uses Pi's loader without npm aliases"}`, (t) => {
+	test(`compiled background launch ${entry} ${missingBootstrap ? "rejects a missing bootstrap" : "uses Pi's loader without npm aliases"}`, async (t) => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "binary-spawn-"));
 		const argv1 = process.argv[1];
 		const bun = Object.getOwnPropertyDescriptor(process.versions, "bun");
 		const env = { ...process.env };
 		Object.defineProperty(process.versions, "bun", { value: "1.3.14", configurable: true });
 		process.argv[1] = entry;
-		process.env.PI_SUBAGENT_PI_BINARY = path.join(root, "pi-native");
+		// Windows looks an extensionless command up as .com or .exe, as Node's spawn does.
+		process.env.PI_SUBAGENT_PI_BINARY = path.join(root, process.platform === "win32" ? "pi-native.exe" : "pi-native");
+		// Windows refuses a missing runner executable before cmd.exe would start it.
+		fs.writeFileSync(process.env.PI_SUBAGENT_PI_BINARY, "");
 		process.env.PI_PACKAGE_DIR = path.join(root, "release-assets");
 		process.env.PI_SUBAGENTS_PI_CODING_AGENT_PACKAGE_ROOT = "/stale/npm-root";
 		process.env.JITI_ALIAS = '{"stale":"alias"}';
@@ -36,7 +40,7 @@ for (const [entry, missingBootstrap] of [
 		}
 		syncBuiltinESMExports();
 		try {
-			const result = executeAsyncSingle(`binary-${missingBootstrap}`, {
+			const result = await executeAsyncSingle(`binary-${missingBootstrap}`, {
 				agent: "worker", task: "Inspect files", agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: root, currentSessionId: "binary-spawn" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -49,7 +53,8 @@ for (const [entry, missingBootstrap] of [
 			} else {
 				assert.match(result.content[0]!.text, /captured binary spawn/);
 				assert.equal(spawn.mock.callCount(), 1, "no alternate runtime retry");
-				const [command, args, options] = spawn.mock.calls[0]!.arguments;
+				const [spawnCommand, spawnArgs, options] = spawn.mock.calls[0]!.arguments;
+				const [command, ...args] = runnerArgv(spawnCommand, spawnArgs, options.env);
 				assert.equal(command, process.env.PI_SUBAGENT_PI_BINARY);
 				assert.deepEqual(args.slice(0, -1), ["--no-extensions", "--no-skills", "--no-prompt-templates", "--no-session", "--mode", "rpc", "--extension"]);
 				assert.ok(args.at(-1).endsWith("binary-bootstrap.ts"));
@@ -61,7 +66,7 @@ for (const [entry, missingBootstrap] of [
 				assert.equal(options.cwd, root);
 				assert.equal(options.stdio[0], "ignore");
 
-				const withoutParent = executeAsyncSingle("binary-no-parent", {
+				const withoutParent = await executeAsyncSingle("binary-no-parent", {
 					agent: "worker", task: "Inspect files", agentConfig: makeAgent("worker"),
 					ctx: { pi: { events: { emit() {} } }, cwd: root },
 					artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -71,7 +76,7 @@ for (const [entry, missingBootstrap] of [
 				assert.equal(spawn.mock.callCount(), 2);
 				assert.equal(spawn.mock.calls[1]!.arguments[2].env.PI_SUBAGENT_PARENT_SESSION, undefined);
 
-				const attached = executeAsyncChain("binary-attached", {
+				const attached = await executeAsyncChain("binary-attached", {
 					chain: [{ agent: "worker", task: "Continue" }],
 					attachRoot: { runId: "source", asyncDir: root, resultPath: path.join(root, "source.json"), index: 0, agent: "worker" },
 					agents: [makeAgent("worker")],
@@ -87,7 +92,7 @@ for (const [entry, missingBootstrap] of [
 				assert.deepEqual(attachedConfig.steps.map((step: { parentSessionId?: string }) => step.parentSessionId), ["attach-parent", "attach-parent"]);
 
 				let parentRead = 0;
-				const inconsistent = executeAsyncChain("binary-inconsistent", {
+				const inconsistent = await executeAsyncChain("binary-inconsistent", {
 					chain: [{ agent: "worker", task: "Continue" }],
 					attachRoot: { runId: "source", asyncDir: root, resultPath: path.join(root, "source.json"), index: 0, agent: "worker" },
 					agents: [makeAgent("worker")],
@@ -158,7 +163,8 @@ test("pi-rust launches the binary bootstrap with a virtual SDK and no npm host",
 	assert.equal(availablePreflight.binaryHost, binary);
 	const result = await launch("pi-rust-present", params);
 	assert.match(result.content[0]!.text, /captured pi-rust spawn/);
-	const [command, args, options] = spawn.mock.calls[0]!.arguments;
+	const [spawnCommand, spawnArgs, options] = spawn.mock.calls[0]!.arguments;
+	const [command, ...args] = runnerArgv(spawnCommand, spawnArgs, options.env);
 	assert.equal(command, binary);
 	assert.deepEqual(args.slice(0, -1), ["--no-extensions", "--no-skills", "--no-prompt-templates", "--no-session", "--mode", "rpc", "--extension"]);
 	assert.ok(args.at(-1).endsWith("binary-bootstrap.ts"));

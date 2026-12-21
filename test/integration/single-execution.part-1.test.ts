@@ -5,7 +5,7 @@ import {
 	mockAssistantMessage, readCall, readCallArgs, readAllCallArgs, makeExecutor,
 	installSingleExecutionHooks,
 } from "../support/single-execution-fixture.ts";
-import { waitForAsyncResultFile, waitForAsyncState } from "../support/async-execution-fixture.ts";
+import { waitForAsyncEvent, waitForAsyncResultFile, waitForAsyncState } from "../support/async-execution-fixture.ts";
 import assert from "node:assert/strict";
 import fsDefault, * as fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -3634,6 +3634,9 @@ Answer only from the supplied synthetic text.
 				const localPath = path.join(childDir, localResultDir);
 				assert.deepEqual(fs.existsSync(localPath) ? fs.readdirSync(localPath, { recursive: true }).filter((entry) => String(entry).endsWith(".json")) : [], []);
 			}
+			// The launched runner is still running in childDir. On Windows cmd.exe keeps its log files open, without
+			// delete sharing, until the runner exits, so the folder can be removed only after that.
+			await waitForAsyncEvent(runId, "subagent.run.process_terminal", 30_000);
 		} finally {
 			t.mock.restoreAll();
 			syncBuiltinESMExports();

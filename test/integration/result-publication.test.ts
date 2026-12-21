@@ -88,7 +88,7 @@ describe("native runner result publication", { skip: !available ? "pi packages u
 			process.env.NODE_OPTIONS = `${oldOptions ?? ""} --import=${new URL("../support/result-publication-capacity-preload.mjs", import.meta.url).href}`;
 			process.env.RESULT_PUBLICATION_TEST_ROOT = root;
 			mockPi.onCall({ output: "targets", structuredOutput: { items: [{ path: "a.ts" }, { path: "b.ts" }] } });
-			const receipt = executeAsyncChain(id, {
+			const receipt = await executeAsyncChain(id, {
 				chain: [
 					{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 					{
@@ -362,7 +362,7 @@ describe("native runner result publication", { skip: !available ? "pi packages u
 				process.env.NODE_OPTIONS = `${oldOptions ?? ""} --import=${new URL("../support/result-publication-capacity-preload.mjs", import.meta.url).href}`;
 				process.env.RESULT_PUBLICATION_TEST_ROOT = root;
 				mockPi.onCall({ output: "Indexed completion after capacity recovery" });
-				const receipt = executeAsyncSingle(id, {
+				const receipt = await executeAsyncSingle(id, {
 					agent: "worker", task: "Complete without a provider", agentConfig: makeAgent("worker"),
 					ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: sessionId, completionOwnerId: owner },
 					artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
