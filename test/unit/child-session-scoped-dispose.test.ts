@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
 	createDefaultChildSessionFactory,
 	type ChildSessionLaunch,
+	type ParentProviderRegistry,
 	type PiCodingAgentModule,
 } from "../../src/runs/shared/child-session.ts";
 
@@ -114,5 +115,195 @@ describe("disposeForParent scopes child disposal to one session", () => {
 		await a2.waiting;
 		await factory.disposeForParent("/tmp/sessions/parent-a.jsonl");
 		await assert.rejects(a2.child, /disposed while the child waited for its MCP tools/);
+	});
+});
+
+function emptyParentRegistry(): ParentProviderRegistry {
+	return {
+		getRegisteredProviderIds: () => [],
+		getRegisteredProviderConfig: () => undefined,
+		getRegisteredNativeProvider: () => undefined,
+	};
+}
+
+describe("ModelRuntime disposal", () => {
+	it("disposes an isolated child runtime on child.dispose() and awaits async completion", async () => {
+		const events: string[] = [];
+		let releaseDispose!: () => void;
+		const disposeGate = new Promise<void>((resolve) => { releaseDispose = resolve; });
+		const pi = {
+			...stubPiModule([])(),
+			ModelRuntime: {
+				create: async () => ({
+					refresh: async () => {},
+					dispose: async () => {
+						events.push("runtime.dispose:start");
+						await disposeGate;
+						events.push("runtime.dispose:end");
+					},
+				}),
+			},
+			createAgentSession: async () => ({
+				session: {
+					bindExtensions: async () => {},
+					dispose() { events.push("session.dispose"); },
+					extensionRunner: { hasHandlers: () => false },
+					subscribe: () => () => {},
+					prompt: async () => {},
+					abort: async () => {},
+					steer: async () => {},
+					followUp: async () => {},
+					messages: [],
+					sessionId: "isolated-child",
+				},
+			}),
+		} as unknown as PiCodingAgentModule;
+		const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => pi });
+		const child = await factory.create({ ...launchFor("/tmp/sessions/p.jsonl"), parentProviderRegistry: emptyParentRegistry() });
+
+		let settled = false;
+		const disposing = child.dispose().then(() => { settled = true; });
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(settled, false, "child.dispose() must await modelRuntime.dispose()");
+		assert.deepEqual(events, ["session.dispose", "runtime.dispose:start"]);
+
+		releaseDispose();
+		await disposing;
+		assert.equal(settled, true);
+		assert.deepEqual(events, ["session.dispose", "runtime.dispose:start", "runtime.dispose:end"]);
+
+		await factory.dispose();
+		assert.equal(events.filter((e) => e === "runtime.dispose:start").length, 1, "isolated runtime is disposed only once");
+	});
+
+	it("disposes an isolated child runtime when startup fails and keeps the original error", async () => {
+		for (const stage of ["resolveCliModel", "bindExtensions", "refresh"] as const) {
+			let disposeCalls = 0;
+			const pi = {
+				...stubPiModule([])(),
+				ModelRuntime: {
+					create: async () => ({
+						registerProvider() {},
+						registerNativeProvider() {},
+						getModels: () => [],
+						refresh: async () => {
+							if (stage === "refresh") throw new Error("refresh boom");
+						},
+						dispose: async () => {
+							disposeCalls += 1;
+							throw new Error("dispose error should be swallowed");
+						},
+					}),
+				},
+				resolveCliModel: () => (stage === "resolveCliModel" ? { error: "resolve boom" } : {}),
+				createAgentSession: async () => ({
+					session: {
+						bindExtensions: async () => {
+							if (stage === "bindExtensions") throw new Error("bind boom");
+						},
+						dispose() {},
+						extensionRunner: { hasHandlers: () => false },
+						subscribe: () => () => {},
+						sessionId: `fail-${stage}`,
+					},
+				}),
+			} as unknown as PiCodingAgentModule;
+			const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => pi });
+			const parent = stage === "refresh"
+				? {
+					getRegisteredProviderIds: () => ["router"],
+					getRegisteredProviderConfig: () => ({} as never),
+					getRegisteredNativeProvider: () => undefined,
+				}
+				: emptyParentRegistry();
+			const expected = stage === "resolveCliModel" ? /resolve boom/ : stage === "bindExtensions" ? /bind boom/ : /refresh boom/;
+			await assert.rejects(() => factory.create({ ...launchFor("/tmp/sessions/p.jsonl"), model: "router/m", parentProviderRegistry: parent }), expected);
+			assert.equal(disposeCalls, 1, `expected single runtime dispose when ${stage} fails`);
+		}
+	});
+
+	it("disposes the shared runtime only once no live, detached, or in-flight users remain", async () => {
+		const created: Array<{ id: number; disposed: number }> = [];
+		let releaseInflight!: () => void;
+		let inflightStarted!: () => void;
+		const inflightGate = new Promise<void>((resolve) => { releaseInflight = resolve; });
+		const inflightEntered = new Promise<void>((resolve) => { inflightStarted = resolve; });
+		let blockNextSession = false;
+
+		const pi = {
+			...stubPiModule([])(),
+			ModelRuntime: {
+				create: async () => {
+					const entry = { id: created.length + 1, disposed: 0 };
+					created.push(entry);
+					return {
+						refresh: async () => {},
+						dispose: async () => { entry.disposed += 1; },
+					};
+				},
+			},
+			createAgentSession: async () => {
+				if (blockNextSession) {
+					blockNextSession = false;
+					inflightStarted();
+					await inflightGate;
+				}
+				return {
+					session: {
+						bindExtensions: async () => {},
+						dispose() {},
+						extensionRunner: { hasHandlers: () => false },
+						subscribe: () => () => {},
+						abort: async () => {},
+						sessionId: `shared-${created.length}`,
+					},
+				};
+			},
+		} as unknown as PiCodingAgentModule;
+
+		const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => pi });
+		await factory.create(launchFor("/tmp/sessions/a.jsonl"));
+		const c2 = await factory.create(launchFor("/tmp/sessions/b.jsonl"));
+		c2.detached = true;
+
+		// Disposing parent a leaves detached c2 holding the shared runtime.
+		await factory.disposeForParent("/tmp/sessions/a.jsonl");
+		assert.equal(created.length, 1);
+		assert.equal(created[0]!.disposed, 0);
+
+		// Even factory.dispose() leaves detached c2 holding the shared runtime.
+		await factory.dispose();
+		assert.equal(created[0]!.disposed, 0);
+
+		// An in-flight launch holding the shared runtime also prevents retirement.
+		blockNextSession = true;
+		const inflight = factory.create(launchFor("/tmp/sessions/c.jsonl"));
+		await inflightEntered;
+		await c2.dispose();
+		await factory.dispose();
+		assert.equal(created[0]!.disposed, 0);
+
+		releaseInflight();
+		const c3 = await inflight;
+		assert.equal(created.length, 1);
+
+		await factory.disposeForParent("/tmp/sessions/c.jsonl");
+		assert.equal(c3.shutDown, true);
+		assert.equal(created[0]!.disposed, 1);
+
+		// A launch after retirement gets a fresh runtime.
+		await factory.create(launchFor("/tmp/sessions/d.jsonl"));
+		assert.equal(created.length, 2);
+		assert.equal(created[1]!.disposed, 0);
+	});
+
+	it("remains compatible with runtimes without a dispose() method", async () => {
+		const logs: string[][] = [];
+		const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: stubPiModule(logs) });
+		const isolated = await factory.create({ ...launchFor("/tmp/sessions/a.jsonl"), parentProviderRegistry: emptyParentRegistry() });
+		await isolated.dispose();
+		await factory.create(launchFor("/tmp/sessions/b.jsonl"));
+		await factory.dispose();
+		assert.deepEqual(logs, [["dispose"], ["abort", "dispose"]]);
 	});
 });

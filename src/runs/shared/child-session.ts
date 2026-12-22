@@ -275,6 +275,17 @@ function disposeChildSession(session: { readonly sessionId: string; dispose(): v
 	}
 }
 
+type DisposableModelRuntime = ModelRuntimeInstance & { dispose?: () => Promise<void> | void };
+
+async function disposeModelRuntime(modelRuntime: DisposableModelRuntime | undefined): Promise<void> {
+	if (typeof modelRuntime?.dispose !== "function") return;
+	try {
+		await modelRuntime.dispose();
+	} catch {
+		/* best effort */
+	}
+}
+
 /** One launch at a time from env application through `session_start`, so parallel launches never observe each other's `processEnv` while their extensions load and start. */
 let loading: Promise<unknown> = Promise.resolve();
 
@@ -503,6 +514,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 	const loadPiCodingAgent = options.loadPiCodingAgent ?? loadHostPiCodingAgent;
 	const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5_000;
 	let runtime: ReturnType<PiCodingAgentModule["ModelRuntime"]["create"]> | undefined;
+	let sharedRuntimeUsers = 0;
 	const live = new Map<ChildSession, string | undefined>();
 	/** Extension shutdowns still running for disposed children; `dispose()` waits for them. */
 	const shutdowns = new Set<Promise<void>>();
@@ -531,7 +543,11 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			...shutdowns,
 			...[...mcpWaits.values()].filter((wait) => matches(wait.parent)).map((wait) => wait.ready),
 		]);
-		if (live.size === 0) runtime = undefined;
+		if (live.size === 0 && sharedRuntimeUsers === 0) {
+			const retired = runtime;
+			runtime = undefined;
+			if (retired) await retired.then((resolved) => disposeModelRuntime(resolved as DisposableModelRuntime), () => {});
+		}
 	};
 	return {
 		async create(launch) {
@@ -542,9 +558,34 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			const builtinMcpTools = launch.builtinMcpTools ?? [];
 			let readinessTool: ToolDefinition | undefined;
 			const builtinMcp = builtinMcpTools.length ? selectedBuiltinMcpExtension(pi, builtinMcpTools, () => readinessTool) : undefined;
-			const modelRuntime = launch.parentProviderRegistry
-				? await pi.ModelRuntime.create()
-				: await sharedRuntime(pi);
+			const ownsModelRuntime = Boolean(launch.parentProviderRegistry);
+			let holdsSharedRuntime = false;
+			let modelRuntime: ModelRuntimeInstance;
+			if (ownsModelRuntime) {
+				modelRuntime = await pi.ModelRuntime.create();
+			} else {
+				sharedRuntimeUsers += 1;
+				holdsSharedRuntime = true;
+				try {
+					modelRuntime = await sharedRuntime(pi);
+				} catch (error) {
+					sharedRuntimeUsers -= 1;
+					holdsSharedRuntime = false;
+					throw error;
+				}
+			}
+			let runtimeReleased = false;
+			const releaseModelRuntime = async (): Promise<void> => {
+				if (runtimeReleased) return;
+				runtimeReleased = true;
+				if (holdsSharedRuntime) {
+					holdsSharedRuntime = false;
+					sharedRuntimeUsers -= 1;
+					return;
+				}
+				if (ownsModelRuntime) await disposeModelRuntime(modelRuntime as DisposableModelRuntime);
+			};
+			try {
 			const agentDir = getAgentDir();
 			const commands = launch.runtime.runId && launch.runtime.agent && launch.runtime.childIndex !== undefined
 				&& launch.tools?.includes("bash") && launch.tools.includes(CHILD_COMMAND_TOOL)
@@ -624,6 +665,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					launch.onExtensionError?.({ extensionPath: "<session>", event: "session_shutdown", error });
 				} finally {
 					disposeChildSession(session);
+					await releaseModelRuntime();
 				}
 			};
 			let inheritedProviders = new Set<string>();
@@ -790,6 +832,10 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			};
 			live.set(child, launch.parentSessionFile);
 			return child;
+			} catch (error) {
+				await releaseModelRuntime();
+				throw error;
+			}
 		},
 		async dispose() {
 			globalDisposals += 1;
