@@ -294,7 +294,7 @@ export interface LaunchFacts {
 	fork?: { sessionBytes: number; folder: string; freeBytes?: number };
 }
 
-export const CHILD_LAUNCH_FACT = "Its result does not wake you: collect it with subagent_wait before you finish.";
+export const CHILD_LAUNCH_FACT = "You can end your turn; the result will wake you. Use subagent_wait if you need it this turn.";
 
 /** Ends the error reply of a background launch whose run could not be created or whose runner could not start. */
 const FAILED_START_FACT = "Retry the same call once; if it fails again, report this error and the run's state to the user, since doing the work another way needs their approval.";
@@ -347,7 +347,7 @@ export function launchFacts(result: AgentToolResult<Details>, facts: LaunchFacts
 		const id = details.runId.slice(0, 8);
 		const state = details.results.some((run) => run.interrupted) ? "paused" : "done";
 		lines.push(`Run ${id} is ${state}. To continue it: ${toolCall("subagent_resume", { id, message: FILL_IN })}`);
-	} else if (facts.child) {
+	} else if (facts.child && (details.asyncId || details.results.some(run => run.detached))) {
 		lines.push(CHILD_LAUNCH_FACT);
 	}
 	if (facts.fork) lines.push(forkNote(facts.fork));

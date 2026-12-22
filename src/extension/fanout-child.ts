@@ -1,7 +1,13 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createParentWake } from "../shared/parent-wake.ts";
+import { currentCompletionOwnerId } from "../shared/completion-owner.ts";
+import { createResultDeliveryOwnership } from "../runs/background/result-delivery-ownership.ts";
+import { createResultWatcher } from "../runs/background/result-watcher.ts";
+import registerSubagentNotify from "../runs/background/notify.ts";
+import { waitRunScopes } from "../runs/background/subagent-wait.ts";
 import { discoverAgents } from "../agents/agents.ts";
 import { getArtifactsDir } from "../shared/artifacts.ts";
 import { createSubagentExecutor } from "../runs/foreground/subagent-executor.ts";
@@ -20,7 +26,7 @@ import { coreFronts, launchFacts, scriptOnlyLoadout } from "./core-tools.ts";
 import { registerFronts } from "./typed-tools.ts";
 import { isSubagentToolName } from "../shared/tool-call.ts";
 import { loadConfig, resolveAsyncByDefault } from "./config.ts";
-import { SUBAGENT_ASYNC_STARTED_EVENT, type AsyncStartedEvent, type SubagentState } from "../shared/types.ts";
+import { SUBAGENT_ASYNC_STARTED_EVENT, type AsyncStartedEvent, type CompletionBatchConfig, type SubagentState } from "../shared/types.ts";
 import { createChildExternalJobBridgeSweeper } from "../runs/shared/external-job-bridge.ts";
 
 function getSubagentSessionRoot(parentSessionFile: string | null): string {
@@ -149,6 +155,48 @@ function startNestedControlInboxListener(pi: ExtensionAPI, state: SubagentState,
 	return () => clearInterval(timer);
 }
 
+function bindChildCompletions(pi: ExtensionAPI, ctx: ExtensionContext, state: SubagentState, nestedRootRunId: string | undefined, batchConfig: CompletionBatchConfig | undefined) {
+	const ownerSessionId = state.currentSessionId;
+	const wake = createParentWake(pi);
+	wake.bindSession(ctx);
+	const ownership = createResultDeliveryOwnership(state);
+	const notifier = registerSubagentNotify({
+		events: pi.events, on: pi.on,
+		isHeld() {
+			if (ctx.signal?.aborted) wake.userAborted();
+			return wake.isHeld();
+		},
+		appendEntry: (type, data) => pi.appendEntry(type, data),
+		sendMessage(message, options) {
+			const details = message.details && typeof message.details === "object" ? message.details : {};
+			return wake.sendMessage({ ...message, details: { ...details, ownerSessionId } }, options);
+		},
+	}, state, { ownership, batchConfig });
+	notifier.bindSession(ctx.sessionManager);
+	const collected = new Set<string>();
+	state.completedResults ??= new Map();
+	// Separate coalescers, shared wait cache. Neither scope installs a filesystem watcher or poller.
+	const scopes = waitRunScopes({ nestedRootRunId }).map(({ resultsDir }) => createResultWatcher(pi, {
+		...state, watcher: null, watcherRestartTimer: null,
+	}, resultsDir, 10 * 60 * 1000, {
+		notifier, ownership, deliverIntercomResults: false,
+	}));
+	return {
+		collected, wake, notifier,
+		async flush(triggerTurn = true) {
+			if (ctx.signal?.aborted) wake.userAborted();
+			for (const scope of scopes) await scope.deliverSessionResults(id => triggerTurn && !collected.has(id));
+			collected.clear();
+		},
+		dispose(reason: string | undefined) {
+			for (const scope of scopes) scope.stopResultWatcher();
+			notifier.sessionShutdown(reason);
+			notifier.dispose();
+			wake.sessionShutdown(reason);
+		},
+	};
+}
+
 /** Register delegation and supervisor replies for fanout-authorized children. */
 export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, childConfig: ChildRuntimeConfig): void {
 	if (!childConfig.fanoutChild) return;
@@ -197,12 +245,21 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 	});
 	const hasPendingSupervisorRequest = supervisorChannel.hasPendingRequests;
 	childConfig.hasPendingSupervisorRequest = hasPendingSupervisorRequest;
+	const nestedRootRunId = inheritedNestedRouteOf(childConfig)?.rootRunId;
+	const wait = createWaitExecute(pi, state, undefined, { nestedRootRunId }, hasPendingSupervisorRequest);
+	let completions: ReturnType<typeof bindChildCompletions> | undefined;
+	pi.on("agent_start", () => completions?.wake.agentStarted());
+	pi.on("message_start", event => completions?.notifier.messageStarted(event.message));
 	const executor = createSubagentExecutor({
 		pi,
 		state,
 		config,
 		asyncByDefault: resolveAsyncByDefault(config),
-		wait: createWaitExecute(pi, state, undefined, { nestedRootRunId: inheritedNestedRouteOf(childConfig)?.rootRunId }, hasPendingSupervisorRequest),
+		async wait(...args) {
+			const result = await wait(...args);
+			for (const item of result.details.completions ?? []) completions?.collected.add(item.runId);
+			return result;
+		},
 		runSupervisorAction: supervisorChannel.runParentAction,
 		tempArtifactsDir: getArtifactsDir(null),
 		getSubagentSessionRoot,
@@ -228,9 +285,16 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		if (info.id && info.asyncDir && info.sessionId === state.currentSessionId) bridgeSweeper.track(info.id, info.asyncDir);
 	});
 	let unsubscribeAsyncStarted: (() => void) | undefined;
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", async (_event, ctx) => {
 		if (!pi.getAllTools().some(tool => isSubagentToolName(tool.name))) return;
+		completions?.dispose("reload");
+		unsubscribeAsyncStarted?.();
+		state.answeredSupervisorCall = supervisorChannel.answeredSupervisorCall;
+		state.baseCwd = ctx.cwd;
 		state.currentSessionId = resolveCurrentSessionId(ctx.sessionManager);
+		state.completionOwnerId ??= currentCompletionOwnerId();
+		completions = bindChildCompletions(pi, ctx, state, nestedRootRunId, config.completionBatch);
+		childConfig.deliverPendingCompletions = completions.flush;
 		restoreForegroundRunHistory(state);
 		// Downward asks belong to this coordinator, not its parent or persisted session file.
 		state.supervisorOwnerSessionId = ctx.sessionManager.getSessionId() || null;
@@ -243,8 +307,13 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		});
 		supervisorChannel.start();
 		supervisorChannel.activateTransport();
+		// The host is about to prompt the reopened session. Append recovered results; do not start a competing turn.
+		await completions.flush(false);
 	});
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", event => {
+		if (childConfig.deliverPendingCompletions === completions?.flush) childConfig.deliverPendingCompletions = undefined;
+		completions?.dispose(event?.reason);
+		completions = undefined;
 		unsubscribeAsyncStarted?.();
 		unsubscribeBridgeStarted?.();
 		bridgeSweeper.dispose();
@@ -252,6 +321,7 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		foregroundChannels.clear();
 		supervisorChannel.dispose();
 		if (childConfig.hasPendingSupervisorRequest === hasPendingSupervisorRequest) childConfig.hasPendingSupervisorRequest = undefined;
+		state.answeredSupervisorCall = undefined;
 		state.supervisorOwnerSessionId = null;
 	});
 	const route = resolveNestedControlRoute(childConfig);

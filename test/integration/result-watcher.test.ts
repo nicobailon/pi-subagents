@@ -325,6 +325,52 @@ describe("result watcher", () => {
 		}
 	});
 
+	it("drains only session-owned results, retrying a declined notice before returning", async t => {
+		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-result-drain-"));
+		t.after(() => fs.rmSync(resultsDir, { recursive: true, force: true }));
+		const state = createState();
+		state.currentSessionId = "coordinator";
+		const attempts: string[] = [];
+		const watcher = createResultWatcher({ events: { on: () => () => {}, emit() {} } }, state, resultsDir, 60_000, {
+			notifier: { async deliver(result) {
+				attempts.push(String(result.id));
+				assert.equal(result.triggerTurn, result.id !== "workflow", "a recovered result is appended without starting another turn");
+				return attempts.length > 1;
+			} },
+		});
+		t.after(watcher.stopResultWatcher);
+		for (const [id, extra] of [["mine", {}], ["foreign", { sessionId: "other" }], ["wrong-owner", { completionOwnerId: "other" }], ["private", { parentWorkflowRunId: "workflow" }]] as const) {
+			writeAsyncResultFile(path.join(resultsDir, `${id}.json`), { id, sessionId: state.currentSessionId, completionOwnerId: state.completionOwnerId, success: true, ...extra });
+		}
+		await watcher.deliverSessionResults(() => true);
+		assert.deepEqual(attempts, ["mine", "mine"]);
+		// A workflow's result can describe its children. Only a top-level parentWorkflowRunId makes this a private child result.
+		writeIndexedResult(path.join(resultsDir, "workflow.json"), { id: "workflow", sessionId: "coordinator", mode: "workflow", success: true, results: [{ agent: "worker", parentWorkflowRunId: "workflow" }] });
+		await watcher.deliverSessionResults(() => false);
+		await watcher.deliverSessionResults(() => true);
+		assert.deepEqual(attempts, ["mine", "mine", "workflow"]);
+		assert.equal(state.watcher, null);
+		assert.equal(state.watcherRestartTimer, null);
+		for (const id of ["foreign", "wrong-owner", "private"]) assert.ok(fs.existsSync(path.join(resultsDir, `${id}.json`)));
+	});
+
+	it("reports a declined session completion at the drain deadline without consuming it", async t => {
+		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-result-deadline-"));
+		t.after(() => fs.rmSync(resultsDir, { recursive: true, force: true }));
+		const state = createState();
+		state.currentSessionId = "coordinator";
+		let now = Date.now();
+		t.mock.method(Date, "now", () => now);
+		const watcher = createResultWatcher({ events: { on: () => () => {}, emit() {} } }, state, resultsDir, 60_000, {
+			notifier: { async deliver() { now += 60_000; return false; } },
+		});
+		t.after(watcher.stopResultWatcher);
+		const file = path.join(resultsDir, "failed.json");
+		writeIndexedResult(file, { id: "failed", sessionId: "coordinator", success: false, error: "leaf failed" });
+		await assert.rejects(watcher.deliverSessionResults(() => true), /Could not deliver pending subagent results/);
+		assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).notificationDeliveredAt, undefined);
+	});
+
 	it("delivers a result once when the Pi process that launched it has exited, and keeps one from a live Pi", async () => {
 		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-result-watcher-dead-owner-"));
 		try {

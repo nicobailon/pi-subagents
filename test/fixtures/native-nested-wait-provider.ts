@@ -11,7 +11,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.registerProvider("nested-wait-fixture", {
 		baseUrl: "http://unused.invalid", apiKey: "fixture", api: "openai-completions",
-		models: ["reviewer", "arm-a", "arm-b", "persona"].map((id) => ({ id, name: id, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 2048 })),
+		models: ["reviewer", "arm-a", "arm-b", "persona", "yield-root", "coordinator", "asking-leaf"].map((id) => ({ id, name: id, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 2048 })),
 		streamSimple(model, context, options) {
 			const stream = createAssistantMessageEventStream();
 			void (async () => {
@@ -33,7 +33,27 @@ export default function (pi: ExtensionAPI) {
 					const waits = results.filter((message) => message.toolName === "subagent_wait");
 					const reads = results.filter((message) => message.toolName === "read");
 					const call = (name: string, args: ToolCall["arguments"], index = 0) => ({ type: "toolCall" as const, id: `${name}_${results.length}_${index}`, name, arguments: args });
-					if (model.id === "persona") {
+					const received = (evidence: string) => context.messages.some(message => message.role === "user" && JSON.stringify(message.content).includes(evidence));
+					if (model.id === "yield-root") {
+						if (!spawned.length) output.content = [call("subagent_workflow", { async: true, script: 'const child = await runs.run("review", { agent: "coordinator", task: "Review with the assigned leaf." }); return child.output;' })];
+						else if (received("CONSUMED_LEAF_EVIDENCE")) output.content = [{ type: "text", text: "CONSUMED_WORKFLOW_EVIDENCE" }];
+					} else if (model.id === "asking-leaf") {
+						if (!results.length) output.content = [call("contact_supervisor", { reason: "need_decision", message: "Which source should I review?" })];
+						else if (textOf(results[0]!).includes("checked-in source")) output.content = [{ type: "text", text: "LEAF_EVIDENCE" }];
+						else throw new Error("Leaf did not receive its coordinator’s answer");
+					} else if (model.id === "coordinator") {
+						if (!spawned.length) output.content = [call("subagent", { agent: "asking-leaf", task: "Ask which source to review, then report evidence.", async: true })];
+						else if (!waits.length) output.content = [call("subagent_wait", { all: true, timeoutMs: 20000 })];
+						else if (!results.some(message => message.toolName === "subagent_status")) output.content = [call("subagent_status", {})];
+						else if (!results.some(message => message.toolName === "subagent_reply")) {
+							const status = textOf(results.find(message => message.toolName === "subagent_status")!);
+							const replyTo = status.match(/replyTo:"([\w-]+)"/)?.[1];
+							if (!replyTo) throw new Error(`Missing leaf question in status: ${status}`);
+							output.content = [call("subagent_reply", { replyTo, message: "Review the checked-in source." })];
+						} else if (received("LEAF_EVIDENCE")) {
+							output.content = [{ type: "text", text: "CONSUMED_LEAF_EVIDENCE" }];
+						} // Otherwise yield: the session must not settle before the leaf result arrives.
+					} else if (model.id === "persona") {
 						const arm = context.messages.filter((message) => message.role === "user").map((message) => JSON.stringify(message.content)).join("\n").match(/arm-[ab]/)?.[0];
 						if (!arm) throw new Error("Persona task omitted its owning arm");
 						const release = `${process.env.PI_SUBAGENTS_NATIVE_WAIT_AUDIT}.${arm}.release`;

@@ -2400,6 +2400,8 @@ export interface SubagentState {
 	currentSessionId: string | null;
 	/** Exact SDK runtime session ID (`getSessionId()`) for supervisor ownership and background-work matching; never a session file path. */
 	supervisorOwnerSessionId?: string | null;
+	/** Did this coordinator already answer the native ask still displayed in the runner’s status? */
+	answeredSupervisorCall?: (runId: string, agent: string, index: number, toolStartedAt: number) => boolean;
 	/** Session for which active status projections were restored successfully. */
 	statusProjectionSessionId?: string | null;
 	/** Reload-stable identity for this parent Pi process/window. */

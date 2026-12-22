@@ -101,6 +101,8 @@ export interface ChildRuntimeConfig {
 	holdFinalDrain?: (held: boolean) => void;
 	/** Installation-local downward owner-channel barrier; never inherited or serialized into descendants. */
 	hasPendingSupervisorRequest?: () => boolean;
+	/** Installation-local completion flush, run before the final-drain hold is released. */
+	deliverPendingCompletions?: () => Promise<void>;
 	structuredOutput?: ChildStructuredOutput;
 	requiredTools?: string[];
 	mcpDirectTools?: string[];

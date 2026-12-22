@@ -10,7 +10,7 @@ import { resolveHostPiPackageRoot } from "../../src/runs/shared/pi-spawn.ts";
 import { DIRS } from "../../src/shared/types.ts";
 import { makeAgent } from "../support/helpers.ts";
 
-it("native reviewer consumes nested persona results via exact, prefix, and aggregate waits", {
+for (const mode of ["wait", "yield"] as const) it(`native coordinator consumes its results via ${mode}`, {
 	skip: !process.env.PI_SUBAGENTS_NATIVE_PI_ROOT && "Requires PI_SUBAGENTS_NATIVE_PI_ROOT and native-peer-loader.mjs",
 	timeout: 60000,
 }, async () => {
@@ -25,26 +25,35 @@ it("native reviewer consumes nested persona results via exact, prefix, and aggre
 	const extension = fileURLToPath(new URL("../fixtures/native-nested-wait-provider.ts", import.meta.url));
 	fs.mkdirSync(path.join(agentDir, "agents"), { recursive: true });
 	fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ compaction: { enabled: false }, retry: { enabled: false } }));
-	for (const name of ["arm-a", "arm-b", "persona"]) {
+	for (const name of ["arm-a", "arm-b", "persona", "coordinator", "asking-leaf"]) {
 		fs.writeFileSync(path.join(agentDir, "agents", `${name}.md`), [
 			"---", `name: ${name}`, "description: Native nested wait test", `model: nested-wait-fixture/${name}`,
-			`tools: ${name === "persona" ? "read" : "read, subagent"}`, `extensions: ${extension}`,
+			`tools: ${name === "asking-leaf" ? "read, contact_supervisor" : name === "persona" ? "read" : "read, subagent"}`, `extensions: ${extension}`,
 			"inheritGlobalContext: false", "inheritProjectContext: false", "inheritSkills: false", "acceptanceRole: read-only", "---", "Complete only the fixture task.",
 		].join("\n"));
 	}
 	const factory = createDefaultChildSessionFactory();
 	setChildSessionFactory(factory);
 	try {
-		const reviewer = makeAgent("reviewer", { model: "nested-wait-fixture/reviewer", tools: ["read", "subagent"], extensions: [extension], inheritGlobalContext: false, inheritProjectContext: false, inheritSkills: false });
+		const reviewer = makeAgent("reviewer", { model: `nested-wait-fixture/${mode === "wait" ? "reviewer" : "yield-root"}`, tools: ["read", "subagent"], extensions: [extension], inheritGlobalContext: false, inheritProjectContext: false, inheritSkills: false });
 		const result = await runSync(root, [reviewer], "reviewer", "Review using the two assigned arms", {
 			runId: "native-nested-wait", sessionDir: path.join(root, "sessions"), share: true, maxSubagentDepth: 4,
 			timeoutMs: 45000, childSessionFactory: factory,
 		});
 		assert.equal(result.exitCode, 0, `${result.error}\nAudit: ${fs.readFileSync(auditPath, "utf8")}`);
-		assert.equal(result.finalOutput, "CONSUMED_reviewer: PERSONA_EVIDENCE");
 		const audit = fs.readFileSync(auditPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		if (mode === "yield") {
+			assert.equal(result.finalOutput, "CONSUMED_WORKFLOW_EVIDENCE");
+			for (const [model, text] of [["coordinator", "CONSUMED_LEAF_EVIDENCE"], ["yield-root", "CONSUMED_WORKFLOW_EVIDENCE"]]) {
+				const turns = audit.filter(entry => entry.model === model).map(entry => entry.content);
+				const yieldAt = turns.findIndex(content => content.length === 0);
+				assert.deepEqual(turns.slice(yieldAt), [[], [{ type: "text", text }]], `${model}: one empty yield, then one continuation`);
+			}
+			return;
+		}
+		assert.equal(result.finalOutput, "CONSUMED_reviewer: PERSONA_EVIDENCE");
 		for (const model of ["reviewer", "arm-a", "arm-b"]) {
-			assert.ok(audit.some((entry) => entry.model === model && entry.content.some((part: { text?: string }) => part.text === `CONSUMED_${model}: PERSONA_EVIDENCE`)), `${model} must actually read and consume its descendants' findings`);
+			assert.equal(audit.filter((entry) => entry.model === model && entry.content.some((part: { text?: string }) => part.text === `CONSUMED_${model}: PERSONA_EVIDENCE`)).length, 1, `${model} consumes its waited-for results without another wake`);
 			const readTurns: string[][] = audit.filter((entry) => entry.model === model)
 				.map((entry) => entry.content.filter((part: { name?: string }) => part.name === "read").map((part: { arguments: { path: string } }) => part.arguments.path))
 				.filter((paths: string[]) => paths.length > 0);

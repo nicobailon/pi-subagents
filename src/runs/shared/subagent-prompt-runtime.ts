@@ -562,7 +562,7 @@ function stripAssistantSubagentToolCallBlocks(message: unknown): unknown | undef
  * inherited as the parent sent it, so its requests can reuse the parent's prompt cache; only tool
  * ids are still made portable there. The child cannot run `subagent` either way.
  */
-export function stripParentOnlySubagentMessages(messages: unknown[], options: { sanitizeToolIds?: boolean; preserveBoundedCompositeToolIds?: boolean; ownSubagentHistorySince?: number; inheritedBefore?: number } = {}): unknown[] {
+export function stripParentOnlySubagentMessages(messages: unknown[], options: { sanitizeToolIds?: boolean; preserveBoundedCompositeToolIds?: boolean; ownSubagentHistorySince?: number; completionSessionId?: string | null; inheritedBefore?: number } = {}): unknown[] {
 	const ownSince = options.ownSubagentHistorySince;
 	const sanitizeToolIds = options.sanitizeToolIds ?? true;
 	const inheritedBefore = options.inheritedBefore;
@@ -577,7 +577,9 @@ export function stripParentOnlySubagentMessages(messages: unknown[], options: { 
 	let changed = false;
 	const filtered: unknown[] = [];
 	for (const message of messages) {
-		const keep = inherited(message);
+		const notice = message as { role?: string; customType?: string; details?: { ownerSessionId?: string } };
+		const keep = inherited(message) || (options.completionSessionId && notice?.role === "custom"
+			&& notice.customType === "subagent-notify" && notice.details?.ownerSessionId === options.completionSessionId);
 		const ownHistory = own(message);
 		if (!keep && (isParentOnlySubagentMessage(message) || (!ownHistory && isSubagentToolResultMessage(message)))) {
 			changed = true;
@@ -792,7 +794,11 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 		try {
 			await drainOutstandingWork({ state: waitState, events: pi.events, nestedRootRunId, hasPendingSupervisorRequest: config.hasPendingSupervisorRequest }, drainObservation);
 		} finally {
-			config.holdFinalDrain?.(false);
+			try {
+				if (config.deliverPendingCompletions) await config.deliverPendingCompletions();
+			} finally {
+				config.holdFinalDrain?.(false);
+			}
 		}
 	});
 	if (config.structuredOutput) registerStructuredOutputTool(pi, config.structuredOutput);
@@ -832,6 +838,7 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 			// Providers that reuse the Codex Responses wire under their own api id (e.g. cliproxyapi-codex-responses) split call_id|item_id the same way.
 			preserveBoundedCompositeToolIds: ctx?.model?.api?.endsWith("-codex-responses") === true,
 			ownSubagentHistorySince: sessionStart,
+			completionSessionId: config.fanoutChild ? waitState.currentSessionId : undefined,
 			...(fork ? { inheritedBefore: fork.forkedAt } : {}),
 		});
 		const messages = fork ? projectForkRequest(stripped as Array<{ role: string }>, fork.system, fork.forkedAt, { boundary }) : stripped;
