@@ -306,4 +306,46 @@ describe("ModelRuntime disposal", () => {
 		await factory.dispose();
 		assert.deepEqual(logs, [["dispose"], ["abort", "dispose"]]);
 	});
+
+	it("releases isolated and shared runtimes even when session.dispose() throws", async () => {
+		const isolatedCreated: Array<{ disposed: number }> = [];
+		const sharedCreated: Array<{ disposed: number }> = [];
+		const makePi = (bucket: Array<{ disposed: number }>) => ({
+			...stubPiModule([])(),
+			ModelRuntime: {
+				create: async () => {
+					const entry = { disposed: 0 };
+					bucket.push(entry);
+					return {
+						refresh: async () => {},
+						dispose: async () => { entry.disposed += 1; },
+					};
+				},
+			},
+			createAgentSession: async () => ({
+				session: {
+					bindExtensions: async () => {},
+					dispose() { throw new Error("session.dispose boom"); },
+					extensionRunner: { hasHandlers: () => false },
+					subscribe: () => () => {},
+					abort: async () => {},
+					sessionId: "throwing-child",
+				},
+			}),
+		}) as unknown as PiCodingAgentModule;
+
+		const isolatedFactory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => makePi(isolatedCreated) });
+		const isolatedChild = await isolatedFactory.create({ ...launchFor("/tmp/sessions/a.jsonl"), parentProviderRegistry: emptyParentRegistry() });
+		await assert.rejects(() => isolatedChild.dispose(), /session\.dispose boom/);
+		assert.equal(isolatedCreated.length, 1);
+		assert.equal(isolatedCreated[0]!.disposed, 1);
+
+		const sharedFactory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => makePi(sharedCreated) });
+		const sharedChild = await sharedFactory.create(launchFor("/tmp/sessions/b.jsonl"));
+		await assert.rejects(() => sharedChild.dispose(), /session\.dispose boom/);
+		assert.equal(sharedCreated.length, 1);
+		assert.equal(sharedCreated[0]!.disposed, 0);
+		await sharedFactory.dispose();
+		assert.equal(sharedCreated[0]!.disposed, 1);
+	});
 });

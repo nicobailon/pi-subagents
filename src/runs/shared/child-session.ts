@@ -664,8 +664,11 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				} catch (error) {
 					launch.onExtensionError?.({ extensionPath: "<session>", event: "session_shutdown", error });
 				} finally {
-					disposeChildSession(session);
-					await releaseModelRuntime();
+					try {
+						disposeChildSession(session);
+					} finally {
+						await releaseModelRuntime();
+					}
 				}
 			};
 			let inheritedProviders = new Set<string>();
@@ -817,7 +820,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 						const shutdownDone = shutdown();
 						pending = shutdownDone;
 						shutdowns.add(shutdownDone);
-						void shutdownDone.finally(() => shutdowns.delete(shutdownDone));
+						void shutdownDone.then(() => shutdowns.delete(shutdownDone), () => shutdowns.delete(shutdownDone));
 					}
 					return pending;
 				},
