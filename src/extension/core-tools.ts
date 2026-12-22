@@ -24,7 +24,7 @@ const childLabel = Type.Optional(Type.String({ minLength: 1, maxLength: 80 }));
 const TASK = strict({ agent: Type.String(), task: Type.String(), cwd: str(), model: str("Omit: the top-level model, else the same default as model"), label: childLabel });
 
 const LAUNCH = strict({
-	agent: str("Agent name: scout reads, worker edits, reviewer reviews; subagent_agents lists all"),
+	agent: str("Agent name; subagent_agents lists all"),
 	task: str("The child starts cold: goal, paths, what to return"),
 	tasks: Type.Optional(Type.Array(TASK, { minItems: 1 })),
 	cwd: str(),

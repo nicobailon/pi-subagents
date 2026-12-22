@@ -43,7 +43,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: { 
 
 | Field | Type | Default | What it does |
 |-------|------|---------|--------------|
-| `agent` | string | - | Agent name: scout reads, worker edits, reviewer reviews; `subagent_agents` lists all. Goes with `task`; excludes `tasks`. |
+| `agent` | string | - | Agent name; `subagent_agents` lists all. Goes with `task`; excludes `tasks`. |
 | `task` | string | agent default | The child starts cold: goal, paths, what to return. |
 | `tasks` | array of `{ agent, task, cwd?, model?, label? }`, at least 1 | - | Children that run in parallel; their results come back in order. Use `label` inside each item to name that child. Excludes top-level `agent` and `task`. An item without `model` takes the top-level `model`, else falls back as `model` below. With `workflow-scripts` disabled, see [Chain and tasks without workflow scripts](configuration.md#chain-and-tasks-without-workflow-scripts). |
 | `cwd` | string | session cwd | The child's working directory. With `options.machine`, the directory on that machine. |
