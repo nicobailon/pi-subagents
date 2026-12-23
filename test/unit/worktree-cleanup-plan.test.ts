@@ -63,6 +63,22 @@ function interruptCleanup(repo: string, planId: string, boundary: "after-intent"
 }
 
 describe("reviewed cleanup apply", () => {
+	it("inspects the managed checkout when Git points at the parent during cleanup planning", () => cleanupFixture(async ({ repo, baseDir, setup }) => {
+		const previous = process.env;
+		try {
+			process.env = { ...previous, GIT_DIR: path.join(repo, ".git"), GIT_WORK_TREE: repo };
+			const inspect = () => buildWorktreeCleanupPlan({ repo, worktreeBaseDir: baseDir, foregroundRunOwnership: () => "terminal" }).entries[0];
+			assert.equal(inspect()?.decision, "remove");
+			fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), "\nignored.txt\n");
+			fs.writeFileSync(path.join(setup.worktrees[0]!.path, "ignored.txt"), "local output");
+			assert.match(inspect()?.reasons.join(" ") ?? "", /ignored files/);
+			fs.writeFileSync(path.join(setup.worktrees[0]!.path, "result.txt"), "child work");
+			assert.equal(inspect()?.state, "dirty");
+		} finally {
+			process.env = previous;
+		}
+	}));
+
 	it("removes the reviewed tree, retains its branch, records ownership facts and refuses replay", () => cleanupFixture(async ({ repo, setup, manifestPath, planId }) => {
 		const args = { repo, planId, authorized: true, foregroundRunOwnership: () => "terminal" as const };
 		const applied = await applyReviewedCleanupPlan(args);
