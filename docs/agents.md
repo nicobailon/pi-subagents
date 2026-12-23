@@ -248,6 +248,7 @@ Supported override fields: `description`, `machine`, `output`, `outputMode`, `de
 `launcher` is not a supported override field, and an override that sets it is rejected. To run a builtin under a launcher, copy it into a user agent file (for example with `eject`) and set `launcher` there.
 
 - `description` replaces the discovered description for builtin and custom agents, which lets list output show deployment-specific routing or model metadata.
+- In `extensions` and `subagentOnlyExtensions`, a `./` or `../` entry is relative to the directory of the settings file that declares it (`~/.pi/agent/` or the project's `.pi/`), not the launch directory, as frontmatter paths are relative to the agent file. An entry written against the project root, such as `./tools/x.ts`, becomes `../tools/x.ts` in `.pi/settings.json`. Other entries, including `.\x`, are passed on as written.
 - Use `output: false`, `defaultReads: false`, `defaultContext: false`, `acceptanceRole: false`, `machine: false`, `extensions: false`, or `subagentOnlyExtensions: false` to clear an inherited value.
 - Use `tools: "inherit"` when that one role should omit its bundled or frontmatter tool allowlist and receive Pi's normal builtins (plus ambient extensions when it runs as a background child).
 - Project overrides beat user overrides field by field: a project override replaces only the fields it sets, and fields set only in the user override still apply.
