@@ -1346,7 +1346,7 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 			|| subagentsObject.defaultExtensions.some((item) => typeof item !== "string" || !item.trim())) {
 			throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultExtensions'; expected an array of non-empty strings.`);
 		}
-		defaultExtensions = subagentsObject.defaultExtensions.map((item) => item.trim());
+		defaultExtensions = resolveDeclaredExtensionPaths(subagentsObject.defaultExtensions.map((item) => item.trim()), filePath);
 	}
 	let defaultSubagentOnlyExtensions: string[] | undefined;
 	if ("defaultSubagentOnlyExtensions" in subagentsObject) {
@@ -1354,7 +1354,7 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 			|| subagentsObject.defaultSubagentOnlyExtensions.some((item) => typeof item !== "string" || !item.trim())) {
 			throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultSubagentOnlyExtensions'; expected an array of non-empty strings.`);
 		}
-		defaultSubagentOnlyExtensions = subagentsObject.defaultSubagentOnlyExtensions.map((item) => item.trim());
+		defaultSubagentOnlyExtensions = resolveDeclaredExtensionPaths(subagentsObject.defaultSubagentOnlyExtensions.map((item) => item.trim()), filePath);
 	}
 	let agentScanDirs: string[] | undefined;
 	if ("agentScanDirs" in subagentsObject) {

@@ -72,6 +72,14 @@ describe("extension paths declared in settings", () => {
 		assert.deepEqual(agent("reviewer", "anthropic")?.subagentOnlyExtensions, [path.join(project, ".pi", "g.ts")]);
 	});
 
+	it("resolves default lists against the settings file that declares each one", () => {
+		writeSettings(userSettingsPath(), { defaultExtensions: ["./user ext.ts", "npm:pi-pkg"] });
+		writeSettings(projectSettingsPath(), { defaultSubagentOnlyExtensions: ["../project-child.ts"] });
+
+		assert.deepEqual(agent("scout")?.extensions, [path.join(home, ".pi", "agent", "user ext.ts"), "npm:pi-pkg"]);
+		assert.deepEqual(agent("scout")?.subagentOnlyExtensions, [path.join(project, "project-child.ts")]);
+	});
+
 	it("keeps the written spelling in the file when an override is updated", () => {
 		writeSettings(projectSettingsPath(), { agentOverrides: { reviewer: { subagentOnlyExtensions: ["./h.ts"] } } });
 

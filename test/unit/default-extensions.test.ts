@@ -78,11 +78,11 @@ describe("subagent extension defaults", () => {
 		const scout = discoverAgentsAll(tempProject).builtin.find((agent) => agent.name === "scout");
 		assert.ok(scout);
 		assert.equal(scout.extensions, undefined);
-		assert.deepEqual(scout.subagentOnlyExtensions, ["./child.ts"]);
+		assert.deepEqual(scout.subagentOnlyExtensions, [path.join(tempHome, ".pi", "agent", "child.ts")]);
 
 		const plan = resolvePiLaunchToolPlan(scout);
 		assert.equal(plan.disableAmbientExtensions, false);
-		assert.ok(plan.extensionArgs.includes("./child.ts"));
+		assert.ok(plan.extensionArgs.includes(path.join(tempHome, ".pi", "agent", "child.ts")));
 
 		writeJson(path.join(tempHome, ".pi", "agent", "settings.json"), {
 			subagents: {
@@ -94,8 +94,8 @@ describe("subagent extension defaults", () => {
 		assert.ok(allowlisted);
 		const allowlistedPlan = resolvePiLaunchToolPlan(allowlisted);
 		assert.equal(allowlistedPlan.disableAmbientExtensions, true);
-		assert.ok(allowlistedPlan.extensionArgs.includes("./allowlisted.ts"));
-		assert.ok(allowlistedPlan.extensionArgs.includes("./child.ts"));
+		assert.ok(allowlistedPlan.extensionArgs.includes(path.join(tempHome, ".pi", "agent", "allowlisted.ts")));
+		assert.ok(allowlistedPlan.extensionArgs.includes(path.join(tempHome, ".pi", "agent", "child.ts")));
 	});
 
 	it("preserves an explicit child-only field and applies overrides after defaults", () => {
@@ -141,7 +141,7 @@ describe("subagent extension defaults", () => {
 		const agents = discoverAgents(tempProject, "both").agents;
 		assert.deepEqual(
 			agents.find((agent) => agent.name === "inherited")?.extensions,
-			["./shared.ts"],
+			[path.join(tempHome, ".pi", "agent", "shared.ts")],
 		);
 		assert.deepEqual(
 			agents.find((agent) => agent.name === "explicit")?.extensions,
@@ -196,7 +196,7 @@ describe("subagent extension defaults", () => {
 		writeProjectAgent("overridden");
 		writeProjectAgent("declared", "subagentOnlyExtensions: ./declared.ts");
 		const discovered = new Map(discoverAgents(tempProject, "both").agents.map((agent) => [agent.name, agent]));
-		for (const name of ["defaulted", "overridden"]) assert.deepEqual(discovered.get(name)?.subagentOnlyExtensions, ["./child-default.ts"]);
+		for (const name of ["defaulted", "overridden"]) assert.deepEqual(discovered.get(name)?.subagentOnlyExtensions, [path.join(tempProject, ".pi", "child-default.ts")]);
 		assert.deepEqual(discovered.get("declared")?.subagentOnlyExtensions, [path.join(tempProject, ".pi", "agents", "declared.ts")]);
 
 		const ctx = {
@@ -258,9 +258,9 @@ describe("subagent extension defaults", () => {
 		const user = discoverAgents(tempProject, "user").agents.find((agent) => agent.name === "scout");
 		const project = discoverAgents(tempProject, "project").agents.find((agent) => agent.name === "scout");
 		assert.deepEqual(both?.extensions, []);
-		assert.deepEqual(both?.subagentOnlyExtensions, ["./user-child.ts"]);
-		assert.deepEqual(user?.extensions, ["./user.ts"]);
-		assert.deepEqual(user?.subagentOnlyExtensions, ["./user-child.ts"]);
+		assert.deepEqual(both?.subagentOnlyExtensions, [path.join(tempHome, ".pi", "agent", "user-child.ts")]);
+		assert.deepEqual(user?.extensions, [path.join(tempHome, ".pi", "agent", "user.ts")]);
+		assert.deepEqual(user?.subagentOnlyExtensions, [path.join(tempHome, ".pi", "agent", "user-child.ts")]);
 		assert.deepEqual(project?.extensions, []);
 		assert.equal(project?.subagentOnlyExtensions, undefined);
 
