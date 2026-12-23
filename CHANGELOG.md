@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Worktree cleanup and patch capture now inspect the child's checkout even when Pi inherits Git settings pointing at the parent. This prevents cleanup from discarding uncommitted child work (#3588).
+- Worktree cleanup and patch capture now inspect the child's checkout even when Pi inherits Git settings pointing at the parent. This prevents cleanup from discarding uncommitted child work. Thanks to [@raony](https://github.com/raony) for the report (#3588) and [@qinruizhang001-hash](https://github.com/qinruizhang001-hash) for the fix (#3592).
 - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).
 
 ## [0.91.0] - 2026-12-20
