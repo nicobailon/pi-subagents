@@ -14,14 +14,14 @@ function okResult(runId: string): WorkflowScriptChildResult {
 }
 
 describe("workflow reuse across a relaunch chain", () => {
-	const withRoot = (body: (root: string, writeRun: (runId: string, options?: { reusedFrom?: string; mode?: string; scriptDigest?: string; head?: boolean; records?: Array<{ key: string; start?: string; settle?: string }> }) => void) => void) => {
+	const withRoot = (body: (root: string, writeRun: (runId: string, options?: { reusedFrom?: string; mode?: string; scriptDigest?: string; cwd?: string; head?: boolean; records?: Array<{ key: string; start?: string; settle?: string }> }) => void) => void) => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-reuse-chain-"));
 		try {
 			body(root, (runId, options = {}) => {
 				const asyncDir = path.join(root, runId);
 				fs.mkdirSync(asyncDir, { recursive: true });
 				fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
-					runId, sessionId: "session", mode: options.mode ?? "workflow", state: "failed", startedAt: 1, endedAt: 2, cwd: CWD,
+					runId, sessionId: "session", mode: options.mode ?? "workflow", state: "failed", startedAt: 1, endedAt: 2, cwd: options.cwd ?? CWD,
 					workflow: { trace: [], emits: [], console: [], scriptDigest: options.scriptDigest ?? "digest", ...(options.head ? { stopCause: "runtime-replaced" } : {}), ...(options.reusedFrom ? { reusedFrom: options.reusedFrom } : {}) },
 				}));
 				for (const record of options.records ?? []) {
@@ -48,11 +48,12 @@ describe("workflow reuse across a relaunch chain", () => {
 		});
 	});
 
-	it("stops at a missing link, a non-workflow link, or a different script, keeping what it read", () => {
+	it("stops at a missing link, a non-workflow link, or a different script or cwd, keeping what it read", () => {
 		for (const [name, link] of [
 			["missing", undefined],
 			["non-workflow", { mode: "single" }],
 			["other script", { scriptDigest: "other" }],
+			["other cwd", { cwd: "/other" }],
 		] as const) {
 			withRoot((root, writeRun) => {
 				if (link) writeRun("link", { ...link, reusedFrom: "beyond", records: [{ key: "link-key", settle: "link-run" }] });
