@@ -109,26 +109,40 @@ describe("Herdr placement on this machine (machine 'local' in Herdr)", { skip: p
 		assert.equal(requests.length, 0);
 	});
 
-	it("places a native Pi child through the local server and its bridge, recorded as machine 'local'", async () => {
-		// The bridge runs in this process, so the pane's directory is this process's directory.
-		const cwd = process.cwd(), machine: HerdrLocalMachineReference = { provider: "herdr", id: "local", socket, cwd };
-		const handlers = new Map<string, Function>(), pi = { registerTool() {}, registerCommand() {}, on(name: string, handler: Function) { handlers.set(name, handler); }, getActiveTools: () => ["read"], setActiveTools() {} };
-		let restorePane = () => {};
-		onAgentStart = (created) => {
-			const env = created.env as Record<string, string>;
-			restorePane = withEnv({ [HERDR_PI_MODE_ENV]: env[HERDR_PI_MODE_ENV]!, [HERDR_PI_RUN_ENV]: env[HERDR_PI_RUN_ENV]!, [HERDR_PI_RUNTIME_DIR_ENV]: env[HERDR_PI_RUNTIME_DIR_ENV]! });
-			registerHerdrPiBridge(pi as never);
-			handlers.get("session_start")?.({}, { sessionManager: { getSessionId: () => "native", getSessionFile: () => "/local/session" }, model: { provider: "p", id: "m" }, isIdle: () => true, hasPendingMessages: () => false });
-		};
-		const launch: ChildSessionLaunch = { cwd, machine, remoteResources: { agent: "worker", toolCeiling: ["read"] }, storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: true, hooks: [], noSkills: true, noContextFiles: true, tools: ["read"], runtime: { ...runtime, runId: "run_herdrlocal01" } };
-		let child: Awaited<ReturnType<typeof createPlacedPiSession>> | undefined;
-		try {
-			child = await createPlacedPiSession(launch);
-			assert.ok(child instanceof HerdrPiSession);
-			const { runtimeDir: _runtimeDir, runId: _runId, agentName: _agentName, ...identity } = child.identity;
-			assert.deepEqual(identity, { machineId: "local", target: "local", session: null, workspaceId: "w1", tabId: "t1", paneId: "p1", terminalId: "term1", nativeSessionId: "native", cwd });
-		} finally { await child?.dispose(); handlers.get("session_shutdown")?.(); restorePane(); }
-	});
+	for (const { name, requestedModel, modelId, reject } of [
+		{ name: "without a model override", requestedModel: undefined, modelId: "m" },
+		{ name: "with a colon-free model id", requestedModel: "p/plain", modelId: "plain" },
+		{ name: "with a colon in the model id", requestedModel: "p/catalog:variant", modelId: "catalog:variant" },
+		{ name: "with a colon in the model id and a thinking suffix", requestedModel: "p/catalog:variant:high", modelId: "catalog:variant" },
+		{ name: "with a model id that ends in a thinking-level name", requestedModel: "p/catalog:high", modelId: "catalog:high" },
+		{ name: "with an incorrectly truncated model", requestedModel: "p/catalog:variant", modelId: "catalog", reject: true },
+	]) {
+		it(`checks the configured model for local placement ${name}`, async () => {
+			// The bridge runs in this process, so the pane's directory is this process's directory.
+			const cwd = process.cwd(), machine: HerdrLocalMachineReference = { provider: "herdr", id: "local", socket, cwd };
+			const handlers = new Map<string, Function>(), pi = { registerTool() {}, registerCommand() {}, on(name: string, handler: Function) { handlers.set(name, handler); }, getActiveTools: () => ["read"], setActiveTools() {} };
+			let restorePane = () => {};
+			onAgentStart = (created) => {
+				const env = created.env as Record<string, string>;
+				restorePane = withEnv({ [HERDR_PI_MODE_ENV]: env[HERDR_PI_MODE_ENV]!, [HERDR_PI_RUN_ENV]: env[HERDR_PI_RUN_ENV]!, [HERDR_PI_RUNTIME_DIR_ENV]: env[HERDR_PI_RUNTIME_DIR_ENV]! });
+				registerHerdrPiBridge(pi as never);
+				handlers.get("session_start")?.({}, { sessionManager: { getSessionId: () => "native", getSessionFile: () => "/local/session" }, model: { provider: "p", id: modelId }, isIdle: () => true, hasPendingMessages: () => false });
+			};
+			const launch: ChildSessionLaunch = { cwd, machine, model: requestedModel, remoteResources: { agent: "worker", toolCeiling: ["read"] }, storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: true, hooks: [], noSkills: true, noContextFiles: true, tools: ["read"], runtime: { ...runtime, runId: "run_herdrlocal01" } };
+			let child: Awaited<ReturnType<typeof createPlacedPiSession>> | undefined;
+			try {
+				if (reject) {
+					await assert.rejects(createPlacedPiSession(launch), /did not resolve to the requested provider\/model/u);
+					assert.deepEqual(requests.filter((request) => request.method === "pane.close").map((request) => request.params.pane_id), ["p1"]);
+					return;
+				}
+				child = await createPlacedPiSession(launch);
+				assert.ok(child instanceof HerdrPiSession);
+				const { runtimeDir: _runtimeDir, runId: _runId, agentName: _agentName, ...identity } = child.identity;
+				assert.deepEqual(identity, { machineId: "local", target: "local", session: null, workspaceId: "w1", tabId: "t1", paneId: "p1", terminalId: "term1", nativeSessionId: "native", cwd });
+			} finally { await child?.dispose(); handlers.get("session_shutdown")?.(); restorePane(); }
+		});
+	}
 
 	it("refuses a placed child whose remote Pi ran another thinking level when PI_SUBAGENT_STRICT_THINKING is set, and closes its pane", async () => {
 		const cwd = process.cwd(), machine: HerdrLocalMachineReference = { provider: "herdr", id: "local", socket, cwd };
