@@ -125,7 +125,7 @@ describe("subagent extension defaults", () => {
 		const agents = discoverAgents(tempProject, "both").agents;
 		assert.deepEqual(agents.find((agent) => agent.name === "empty")?.subagentOnlyExtensions, []);
 		assert.deepEqual(agents.find((agent) => agent.name === "explicit")?.subagentOnlyExtensions, [path.join(tempProject, ".pi", "agents", "explicit.ts")]);
-		assert.deepEqual(agents.find((agent) => agent.name === "replaced")?.subagentOnlyExtensions, ["./replacement.ts"]);
+		assert.deepEqual(agents.find((agent) => agent.name === "replaced")?.subagentOnlyExtensions, [path.join(tempProject, ".pi", "replacement.ts")]);
 		assert.equal(agents.find((agent) => agent.name === "cleared")?.subagentOnlyExtensions, undefined);
 		assert.deepEqual(agents.find((agent) => agent.name === "scout")?.subagentOnlyExtensions, []);
 	});
@@ -170,15 +170,15 @@ describe("subagent extension defaults", () => {
 		const agents = discoverAgents(tempProject, "both").agents;
 		assert.deepEqual(
 			agents.find((agent) => agent.name === "scout")?.extensions,
-			["./scout.ts"],
+			[path.join(tempHome, ".pi", "agent", "scout.ts")],
 		);
 		assert.deepEqual(
 			agents.find((agent) => agent.name === "inherited")?.extensions,
-			["./inherited.ts"],
+			[path.join(tempHome, ".pi", "agent", "inherited.ts")],
 		);
 		assert.deepEqual(
 			agents.find((agent) => agent.name === "explicit")?.extensions,
-			["./ignored.ts"],
+			[path.join(tempHome, ".pi", "agent", "ignored.ts")],
 		);
 	});
 
