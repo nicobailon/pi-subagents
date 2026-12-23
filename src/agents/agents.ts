@@ -1275,10 +1275,10 @@ function parseBuiltinOverrideEntry(
 	if (allowedAgents !== undefined) override.allowedAgents = allowedAgents === false ? false : normalizeCapabilityCeilingAllowedAgents(allowedAgents);
 
 	const extensions = parseOverrideStringArrayOrFalse(input.extensions, { filePath, name, field: "extensions" });
-	if (extensions !== undefined) override.extensions = extensions;
+	if (extensions !== undefined) override.extensions = extensions && resolveDeclaredExtensionPaths(extensions, filePath);
 
 	const subagentOnlyExtensions = parseOverrideStringArrayOrFalse(input.subagentOnlyExtensions, { filePath, name, field: "subagentOnlyExtensions" });
-	if (subagentOnlyExtensions !== undefined) override.subagentOnlyExtensions = subagentOnlyExtensions;
+	if (subagentOnlyExtensions !== undefined) override.subagentOnlyExtensions = subagentOnlyExtensions && resolveDeclaredExtensionPaths(subagentOnlyExtensions, filePath);
 
 	const mutationTools = parseOverrideStringArrayOrFalse(input.mutationTools, { filePath, name, field: "mutationTools" });
 	if (mutationTools !== undefined) override.mutationTools = mutationTools;
@@ -1346,7 +1346,7 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 			|| subagentsObject.defaultExtensions.some((item) => typeof item !== "string" || !item.trim())) {
 			throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultExtensions'; expected an array of non-empty strings.`);
 		}
-		defaultExtensions = subagentsObject.defaultExtensions.map((item) => item.trim());
+		defaultExtensions = resolveDeclaredExtensionPaths(subagentsObject.defaultExtensions.map((item) => item.trim()), filePath);
 	}
 	let defaultSubagentOnlyExtensions: string[] | undefined;
 	if ("defaultSubagentOnlyExtensions" in subagentsObject) {
@@ -1354,7 +1354,7 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 			|| subagentsObject.defaultSubagentOnlyExtensions.some((item) => typeof item !== "string" || !item.trim())) {
 			throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultSubagentOnlyExtensions'; expected an array of non-empty strings.`);
 		}
-		defaultSubagentOnlyExtensions = subagentsObject.defaultSubagentOnlyExtensions.map((item) => item.trim());
+		defaultSubagentOnlyExtensions = resolveDeclaredExtensionPaths(subagentsObject.defaultSubagentOnlyExtensions.map((item) => item.trim()), filePath);
 	}
 	let agentScanDirs: string[] | undefined;
 	if ("agentScanDirs" in subagentsObject) {
@@ -2282,9 +2282,10 @@ function readAgentDefinitionFiles(dir: string, inspection = inspectAgentDefiniti
 	return files;
 }
 
-function resolveAgentRelativeExtensionPaths(paths: string[] | undefined, agentFilePath: string): string[] | undefined {
+// Explicit ./ and ../ entries are relative to the file that declares them, not the launch cwd.
+function resolveDeclaredExtensionPaths(paths: string[] | undefined, declaringFilePath: string): string[] | undefined {
 	if (paths === undefined) return undefined;
-	const baseDir = path.dirname(agentFilePath);
+	const baseDir = path.dirname(declaringFilePath);
 	return paths.map((entry) => {
 		const trimmed = entry.trim();
 		if (trimmed === "." || trimmed === ".." || trimmed.startsWith("./") || trimmed.startsWith("../")) {
@@ -2389,8 +2390,8 @@ function loadAgentsFromDefinitionFiles(files: AgentDefinitionFile[], source: Age
 			else throw new Error(`Agent '${localName}' has invalid acceptanceRole frontmatter; expected 'read-only' or 'writer'.`);
 		}
 
-		const extensions = resolveAgentRelativeExtensionPaths(parseUnquotedList(frontmatter.extensions), filePath);
-		const subagentOnlyExtensions = resolveAgentRelativeExtensionPaths(parseUnquotedList(frontmatter.subagentOnlyExtensions), filePath);
+		const extensions = resolveDeclaredExtensionPaths(parseUnquotedList(frontmatter.extensions), filePath);
+		const subagentOnlyExtensions = resolveDeclaredExtensionPaths(parseUnquotedList(frontmatter.subagentOnlyExtensions), filePath);
 		const mutationTools = parseUnquotedList(frontmatter.mutationTools);
 		let fast: boolean | undefined;
 		if (frontmatter.fast !== undefined) {

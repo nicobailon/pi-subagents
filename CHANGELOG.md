@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- A `./` or `../` extension path in Pi settings (`agentOverrides`, `agentOverridesByProvider`, `defaultExtensions` and `defaultSubagentOnlyExtensions`) was resolved from the launch directory, so a child could fail to start. It is now resolved from the directory of the settings file that declares it, as agent frontmatter paths are resolved from the agent file. If you wrote such a path relative to the project root in `.pi/settings.json`, add one `../` level; otherwise the extension is not loaded, and the child reports it only when its `tools` list names a tool from it. Thanks to [@argium](https://github.com/argium) for the report (#3582) and [@kolinabir](https://github.com/kolinabir) for the fix (#3596).
 - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).
 
 ## [0.91.0] - 2026-12-20
