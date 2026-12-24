@@ -179,7 +179,7 @@ export function readTerminalRunToolCallIndex(asyncDirRoot: string, toolCallId: s
 	return runIds;
 }
 
-export function readRecentTerminalRunIndex(asyncDirRoot: string, options: { sessionId?: string; limit?: number; endedAfter?: number; onCorruptStatus?: (warning: string) => void } = {}): string[] {
+export function readRecentTerminalRunIndex(asyncDirRoot: string, options: { sessionId?: string; limit?: number; endedAfter?: number; mode?: AsyncStatus["mode"]; onCorruptStatus?: (warning: string) => void } = {}): string[] {
 	const limit = options.limit === undefined ? Number.POSITIVE_INFINITY : Math.max(0, Math.floor(options.limit));
 	const candidates = recentMarkerFiles(sessionDirs(asyncDirRoot, options.sessionId), limit, options.endedAfter);
 	const runIds: string[] = [];
@@ -214,6 +214,8 @@ export function readRecentTerminalRunIndex(asyncDirRoot: string, options: { sess
 			continue;
 		}
 		seen.add(entry.runId);
+		// Filter after marker validation and deduplication; mode is only a candidate hint, not an admission check.
+		if (options.mode !== undefined && status.mode !== options.mode) continue;
 		runIds.push(entry.runId);
 	}
 	return runIds;
