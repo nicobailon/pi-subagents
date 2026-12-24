@@ -5,7 +5,7 @@
 ### Fixed
 
 - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).
-- On Pi 1.11 and later, a required child extension that failed to load from a path with a non-ASCII space, such as a no-break space, was reported without the real error, and an ordinary broken extension in such a folder could block a child whose required extension was fine (#3584).
+- On Pi 1.11 and later, a required child extension that failed to load from a path with a non-ASCII space, such as a no-break space, was reported without the real error, and an ordinary broken extension in such a folder could block a child whose required extension was fine. Thanks to [@socaseinpoint](https://github.com/socaseinpoint) for the fix (#3584).
 
 ## [0.91.0] - 2026-12-20
 
