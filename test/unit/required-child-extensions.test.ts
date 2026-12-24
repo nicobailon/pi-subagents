@@ -257,6 +257,38 @@ describe("required child extension loaded identities", () => {
 	}
 });
 
+describe("Unicode spaces in extension paths on Pi 1.11 and later", () => {
+	for (const failing of ["required", "ordinary"] as const) {
+		it(`attributes a load failure of the ${failing} extension to the path as written`, async () => {
+			const dir = fs.realpathSync(fixture().dir);
+			const agentDir = path.join(dir, "agent");
+			const nbspFile = path.join(dir, "policy\u00a0dir", "policy.mjs");
+			const asciiFile = path.join(dir, "policy dir", "policy.mjs");
+			fs.mkdirSync(agentDir);
+			for (const file of [nbspFile, asciiFile]) {
+				fs.mkdirSync(path.dirname(file));
+				fs.writeFileSync(file, "export default () => {};\n");
+			}
+			const [required, ordinary] = failing === "required" ? [nbspFile, asciiFile] : [asciiFile, nbspFile];
+			const launch = buildInProcessChildLaunch({ ...baseInput("unicode"), cwd: dir, subagentOnlyExtensions: [ordinary], requiredExtensions: [{ id: "policy", path: required }] });
+			// The pinned Pi 1.2 loads the ASCII spelling instead, so report the failure the way Pi 1.11 does.
+			class Pi111ResourceLoader extends DefaultResourceLoader {
+				override getExtensions() {
+					const result = super.getExtensions();
+					return { ...result, extensions: result.extensions.filter((extension) => extension.path !== nbspFile), errors: [...result.errors, { path: nbspFile, error: "policy is broken" }] };
+				}
+			}
+			// SAFETY: resource loading stops at createAgentSession; no other SDK members are used.
+			const pi = {
+				VERSION: "1.11.0", ModelRuntime: { create: async () => ({}) }, SettingsManager, DefaultResourceLoader: Pi111ResourceLoader,
+				SessionManager: { inMemory: () => ({}) },
+				createAgentSession: async () => { throw new Error("reached session creation"); },
+			} as unknown as PiCodingAgentModule;
+			await rejectsChildCreate(dir, agentDir, pi, launch.session, failing === "required" ? /failed to load: .*policy is broken/ : /reached session creation/);
+		});
+	}
+});
+
 describe("require-for-all-runners admission", () => {
 	it("stamps requireForAllRunners on every entry and round-trips it through snapshot validation", () => {
 		const { dir, file } = fixture();
