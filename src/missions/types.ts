@@ -58,6 +58,9 @@ export interface MissionChildHeartbeat {
 	message?: string;
 }
 
+/** Workflow child statuses that are still live: paused children stay non-terminal and keep reporting activity. */
+export const ACTIVE_WORKFLOW_CHILD_STATUSES: ReadonlySet<string> = new Set(["running", "queued", "active", "paused"]);
+
 export interface MissionWorkflowChild {
 	workflowRunId: string;
 	key: string;
@@ -77,10 +80,12 @@ export interface MissionWorkflowChild {
 	acceptanceStatus?: string;
 }
 
-export type MissionWorkflowChildUpdate = Pick<MissionWorkflowChild, "workflowRunId" | "key" | "status"> & Partial<Omit<MissionWorkflowChild, "workflowRunId" | "key" | "status" | "startedAt" | "updatedAt" | "artifactPaths" | "heartbeat">> & {
+export type MissionWorkflowChildUpdate = Pick<MissionWorkflowChild, "workflowRunId" | "key" | "status"> & Partial<Omit<MissionWorkflowChild, "workflowRunId" | "key" | "status" | "startedAt" | "artifactPaths" | "heartbeat">> & {
 	startedAt?: string;
 	artifactPaths?: string[];
 	heartbeat?: Omit<MissionChildHeartbeat, "updatedAt"> & { updatedAt?: string };
+	/** Apply only activity timestamp advances and a corrected runId against the latest stored child. */
+	activityOnly?: true;
 };
 
 export interface MissionArtifact {

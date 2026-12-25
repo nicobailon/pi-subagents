@@ -229,6 +229,215 @@ describe("mission store", () => {
 		}
 	});
 
+	it("refreshes a running workflow child's updatedAt from its linked async run status", () => {
+		const test = fixture();
+		try {
+			const asyncRoot = path.join(test.root, "async-runs");
+			const workflowDir = path.join(asyncRoot, "workflow-1");
+			const childDir = path.join(asyncRoot, "child-1");
+			fs.mkdirSync(workflowDir, { recursive: true });
+			fs.mkdirSync(childDir, { recursive: true });
+			const mission = createMission(test.location, { title: "Live dispatch ledger", objective: "Track running workflow children", status: "active" });
+			updateMission(test.location, mission.id, {
+				addRuns: [{ runId: "workflow-1", mode: "workflow", status: "running", asyncDir: workflowDir }],
+				upsertWorkflowChildren: [{
+					workflowRunId: "workflow-1",
+					key: "review",
+					status: "running",
+					agent: "reviewer",
+					phase: "review",
+					heartbeat: { status: "running", phase: "review", message: "started" },
+				}],
+			}, new Date("2026-08-11T10:00:00.000Z"));
+			fs.writeFileSync(path.join(workflowDir, "status.json"), JSON.stringify({
+				state: "running",
+				steps: [{ workflowKey: "review", runId: "child-1", status: "running", lastActivityAt: Date.parse("2026-08-11T10:04:00.000Z") }],
+			}));
+			fs.writeFileSync(path.join(childDir, "status.json"), JSON.stringify({
+				state: "running",
+				lastActivityAt: Date.parse("2026-08-11T10:06:00.000Z"),
+				steps: [{ status: "running", lastActivityAt: Date.parse("2026-08-11T10:06:00.000Z") }],
+			}));
+
+			const shown = handleMissionAction("mission.show", { missionId: mission.id }, { cwd: test.projectRoot, agentDir: test.agentDir });
+			const text = shown.content[0]?.type === "text" ? shown.content[0].text : "";
+			assert.match(text, /review \(child-1\): running — reviewer \[review\]; updated 2026-08-11T10:06:00\.000Z; heartbeat running\/review at 2026-08-11T10:06:00\.000Z/);
+			const child = shown.details?.mission?.workflowChildren?.[0];
+			assert.equal(child?.runId, "child-1");
+			assert.equal(child?.updatedAt, "2026-08-11T10:06:00.000Z");
+			assert.equal(child?.heartbeat?.updatedAt, "2026-08-11T10:06:00.000Z");
+			assert.equal(child?.heartbeat?.message, "started");
+			const persisted = readMission(test.location, mission.id).workflowChildren[0];
+			assert.equal(persisted?.updatedAt, "2026-08-11T10:06:00.000Z");
+			assert.equal(persisted?.runId, "child-1");
+
+			// A later read with an older status timestamp must not move the projection backwards.
+			fs.writeFileSync(path.join(childDir, "status.json"), JSON.stringify({
+				state: "running",
+				lastActivityAt: Date.parse("2026-08-11T10:05:00.000Z"),
+			}));
+			handleMissionAction("mission.show", { missionId: mission.id }, { cwd: test.projectRoot, agentDir: test.agentDir });
+			assert.equal(readMission(test.location, mission.id).workflowChildren[0]?.updatedAt, "2026-08-11T10:06:00.000Z");
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
+	it("refreshes a paused workflow child and rejects unsafe child run ids", () => {
+		const test = fixture();
+		try {
+			const asyncRoot = path.join(test.root, "async-runs");
+			const workflowDir = path.join(asyncRoot, "workflow-1");
+			const pausedDir = path.join(asyncRoot, "child-1");
+			const dotsEscapeDir = path.join(test.root, "escape");
+			const slashEscapeDir = path.join(asyncRoot, "sub", "escape");
+			const dotSelfPath = path.join(asyncRoot, "status.json");
+			for (const dir of [workflowDir, pausedDir, dotsEscapeDir, slashEscapeDir]) fs.mkdirSync(dir, { recursive: true });
+			const mission = createMission(test.location, { title: "Paused dispatch ledger", objective: "Track paused workflow children", status: "active" });
+			updateMission(test.location, mission.id, {
+				addRuns: [{ runId: "workflow-1", mode: "workflow", status: "running", asyncDir: workflowDir }],
+				upsertWorkflowChildren: [
+					{ workflowRunId: "workflow-1", key: "paused-child", status: "paused", runId: "child-1" },
+					{ workflowRunId: "workflow-1", key: "dots-child", status: "running", runId: "../escape" },
+					{ workflowRunId: "workflow-1", key: "slash-child", status: "running", runId: "sub/escape" },
+					{ workflowRunId: "workflow-1", key: "dot-child", status: "running", runId: "." },
+				],
+			}, new Date("2026-08-11T10:00:00.000Z"));
+			fs.writeFileSync(path.join(pausedDir, "status.json"), JSON.stringify({ state: "paused", lastActivityAt: Date.parse("2026-08-11T10:05:00.000Z") }));
+			fs.writeFileSync(path.join(dotsEscapeDir, "status.json"), JSON.stringify({ state: "running", lastActivityAt: Date.parse("2026-08-11T10:09:00.000Z") }));
+			fs.writeFileSync(path.join(slashEscapeDir, "status.json"), JSON.stringify({ state: "running", lastActivityAt: Date.parse("2026-08-11T10:09:00.000Z") }));
+			fs.writeFileSync(dotSelfPath, JSON.stringify({ state: "running", lastActivityAt: Date.parse("2026-08-11T10:09:00.000Z") }));
+
+			handleMissionAction("mission.show", { missionId: mission.id }, { cwd: test.projectRoot, agentDir: test.agentDir });
+			const children = readMission(test.location, mission.id).workflowChildren;
+			assert.equal(children.find((child) => child.key === "paused-child")?.updatedAt, "2026-08-11T10:05:00.000Z");
+			assert.equal(children.find((child) => child.key === "dots-child")?.updatedAt, "2026-08-11T10:00:00.000Z");
+			assert.equal(children.find((child) => child.key === "slash-child")?.updatedAt, "2026-08-11T10:00:00.000Z");
+			assert.equal(children.find((child) => child.key === "dot-child")?.updatedAt, "2026-08-11T10:00:00.000Z");
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
+	it("applies workflow activity updates without overwriting newer terminal state or decreasing timestamps", () => {
+		const test = fixture();
+		try {
+			const mission = createMission(test.location, { title: "Activity merge ledger", objective: "Keep terminal child state", status: "active" });
+			updateMission(test.location, mission.id, {
+				upsertWorkflowChildren: [{
+					workflowRunId: "workflow-1",
+					key: "review",
+					status: "running",
+					heartbeat: { status: "running", phase: "review", message: "started" },
+				}],
+			}, new Date("2026-08-11T10:00:00.000Z"));
+			updateMission(test.location, mission.id, {
+				upsertWorkflowChildren: [{
+					workflowRunId: "workflow-1",
+					key: "review",
+					status: "completed",
+					heartbeat: { status: "completed", phase: "review", message: "done" },
+				}],
+			}, new Date("2026-08-11T10:07:00.000Z"));
+			updateMission(test.location, mission.id, {
+				upsertWorkflowChildren: [{
+					workflowRunId: "workflow-1",
+					key: "review",
+					status: "running",
+					activityOnly: true,
+					updatedAt: "2026-08-11T10:06:00.000Z",
+					heartbeat: { updatedAt: "2026-08-11T10:06:00.000Z" },
+				}],
+			}, new Date("2026-08-11T10:08:00.000Z"));
+			const completed = readMission(test.location, mission.id).workflowChildren[0]!;
+			assert.equal(completed.status, "completed");
+			assert.equal(completed.heartbeat?.status, "completed");
+			assert.equal(completed.updatedAt, "2026-08-11T10:07:00.000Z");
+			assert.equal(completed.heartbeat?.updatedAt, "2026-08-11T10:07:00.000Z");
+
+			const active = createMission(test.location, { title: "Active merge ledger", objective: "Keep active timestamps monotonic", status: "active" });
+			updateMission(test.location, active.id, {
+				upsertWorkflowChildren: [{ workflowRunId: "workflow-1", key: "review", status: "running" }],
+			}, new Date("2026-08-11T10:00:00.000Z"));
+			for (const [activityAt, expected] of [["2026-08-11T10:05:00.000Z", "2026-08-11T10:05:00.000Z"], ["2026-08-11T10:04:00.000Z", "2026-08-11T10:05:00.000Z"]] as const) {
+				updateMission(test.location, active.id, {
+					upsertWorkflowChildren: [{
+						workflowRunId: "workflow-1",
+						key: "review",
+						status: "running",
+						activityOnly: true,
+						updatedAt: activityAt,
+						heartbeat: { updatedAt: activityAt },
+					}],
+				}, new Date("2026-08-11T10:08:00.000Z"));
+				assert.equal(readMission(test.location, active.id).workflowChildren[0]?.updatedAt, expected);
+			}
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
+	it("reports malformed workflow status files as mission warnings", () => {
+		const test = fixture();
+		try {
+			const asyncRoot = path.join(test.root, "async-runs");
+			const workflowDir = path.join(asyncRoot, "workflow-1");
+			const childDir = path.join(asyncRoot, "child-1");
+			fs.mkdirSync(workflowDir, { recursive: true });
+			fs.mkdirSync(childDir, { recursive: true });
+			const mission = createMission(test.location, { title: "Broken status ledger", objective: "Surface read errors", status: "active" });
+			updateMission(test.location, mission.id, {
+				addRuns: [{ runId: "workflow-1", mode: "workflow", status: "running", asyncDir: workflowDir }],
+				upsertWorkflowChildren: [{ workflowRunId: "workflow-1", key: "review", status: "running", runId: "child-1" }],
+			}, new Date("2026-08-11T10:00:00.000Z"));
+			const childStatusPath = path.join(childDir, "status.json");
+			fs.writeFileSync(childStatusPath, "{not-json", "utf-8");
+			const shown = handleMissionAction("mission.show", { missionId: mission.id }, { cwd: test.projectRoot, agentDir: test.agentDir });
+			const text = shown.content[0]?.type === "text" ? shown.content[0].text : "";
+			assert.match(text, /Warning: Failed to parse workflow status/);
+			assert.ok(text.includes(childStatusPath));
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
+	it("follows a retried workflow child's current run id", () => {
+		const test = fixture();
+		try {
+			const asyncRoot = path.join(test.root, "async-runs");
+			const workflowDir = path.join(asyncRoot, "workflow-1");
+			const oldChildDir = path.join(asyncRoot, "old-child");
+			const newChildDir = path.join(asyncRoot, "new-child");
+			for (const dir of [workflowDir, oldChildDir, newChildDir]) fs.mkdirSync(dir, { recursive: true });
+			const mission = createMission(test.location, { title: "Retry ledger", objective: "Track the retried child run", status: "active" });
+			updateMission(test.location, mission.id, {
+				addRuns: [{ runId: "workflow-1", mode: "workflow", status: "running", asyncDir: workflowDir }],
+				upsertWorkflowChildren: [{ workflowRunId: "workflow-1", key: "review", status: "running", runId: "old-child" }],
+			}, new Date("2026-08-11T10:00:00.000Z"));
+			fs.writeFileSync(path.join(workflowDir, "status.json"), JSON.stringify({
+				state: "running",
+				steps: [{ workflowKey: "review", runId: "new-child", status: "running", lastActivityAt: Date.parse("2026-08-11T10:05:00.000Z") }],
+			}));
+			fs.writeFileSync(path.join(oldChildDir, "status.json"), JSON.stringify({
+				state: "running",
+				lastActivityAt: Date.parse("2026-08-11T10:02:00.000Z"),
+			}));
+			fs.writeFileSync(path.join(newChildDir, "status.json"), JSON.stringify({
+				state: "running",
+				lastActivityAt: Date.parse("2026-08-11T10:06:00.000Z"),
+			}));
+
+			const shown = handleMissionAction("mission.show", { missionId: mission.id }, { cwd: test.projectRoot, agentDir: test.agentDir });
+			const text = shown.content[0]?.type === "text" ? shown.content[0].text : "";
+			assert.match(text, /review \(new-child\): running/);
+			const persisted = readMission(test.location, mission.id).workflowChildren[0]!;
+			assert.equal(persisted.runId, "new-child");
+			assert.equal(persisted.updatedAt, "2026-08-11T10:06:00.000Z");
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
 	it("gates a mission on open decisions and resolves them explicitly", () => {
 		const test = fixture();
 		try {
