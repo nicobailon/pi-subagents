@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { writePrivateAtomicJson } from "../shared/atomic-json.ts";
 import { getAgentDir } from "../shared/utils.ts";
 import {
+	ACTIVE_WORKFLOW_CHILD_STATUSES,
 	MISSION_STATUSES,
 	type GlobalMissionIndexRecord,
 	type GlobalMissionListResult,
@@ -58,6 +59,10 @@ function timestamp(value: unknown, label: string): string {
 	const result = requiredString(value, label);
 	if (Number.isNaN(Date.parse(result))) throw new Error(`${label} must be an ISO timestamp`);
 	return result;
+}
+
+function laterTimestamp(left: string, right: string): string {
+	return Date.parse(right) > Date.parse(left) ? right : left;
 }
 
 function missionStatus(value: unknown, label: string): MissionStatus {
@@ -469,6 +474,25 @@ export function updateMission(location: MissionStoreLocation, missionId: string,
 	const workflowChildren = [...current.workflowChildren];
 	for (const candidate of update.upsertWorkflowChildren ?? []) {
 		const nowIso = now.toISOString();
+		const existingIndex = workflowChildren.findIndex((child) => child.workflowRunId === candidate.workflowRunId && child.key === candidate.key);
+		if (candidate.activityOnly) {
+			if (existingIndex === -1) continue;
+			const existing = workflowChildren[existingIndex]!;
+			if (!ACTIVE_WORKFLOW_CHILD_STATUSES.has(existing.status)) continue;
+			const candidateUpdatedAt = candidate.updatedAt !== undefined ? timestamp(candidate.updatedAt, "mission.update.upsertWorkflowChildren[].updatedAt") : existing.updatedAt;
+			const candidateHeartbeatAt = candidate.heartbeat?.updatedAt !== undefined
+				? timestamp(candidate.heartbeat.updatedAt, "mission.update.upsertWorkflowChildren[].heartbeat.updatedAt")
+				: candidateUpdatedAt;
+			workflowChildren[existingIndex] = parseWorkflowChild({
+				...existing,
+				...(candidate.runId !== undefined ? { runId: candidate.runId } : {}),
+				updatedAt: laterTimestamp(existing.updatedAt, candidateUpdatedAt),
+				...(existing.heartbeat ? {
+					heartbeat: { ...existing.heartbeat, updatedAt: laterTimestamp(existing.heartbeat.updatedAt, candidateHeartbeatAt) },
+				} : {}),
+			}, "mission.update.upsertWorkflowChildren[]");
+			continue;
+		}
 		const childUpdatedAt = candidate.updatedAt ?? nowIso;
 		const parsed = parseWorkflowChild({
 			...candidate,
@@ -477,7 +501,6 @@ export function updateMission(location: MissionStoreLocation, missionId: string,
 			artifactPaths: candidate.artifactPaths ?? [],
 			...(candidate.heartbeat ? { heartbeat: { ...candidate.heartbeat, updatedAt: candidate.heartbeat.updatedAt ?? childUpdatedAt } } : {}),
 		}, "mission.update.upsertWorkflowChildren[]");
-		const existingIndex = workflowChildren.findIndex((child) => child.workflowRunId === parsed.workflowRunId && child.key === parsed.key);
 		if (existingIndex === -1) workflowChildren.push(parsed);
 		else {
 			const existing = workflowChildren[existingIndex]!;

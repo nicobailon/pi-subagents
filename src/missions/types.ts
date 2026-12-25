@@ -84,6 +84,8 @@ export type MissionWorkflowChildUpdate = Pick<MissionWorkflowChild, "workflowRun
 	startedAt?: string;
 	artifactPaths?: string[];
 	heartbeat?: Omit<MissionChildHeartbeat, "updatedAt"> & { updatedAt?: string };
+	/** Apply only activity timestamp advances and a corrected runId against the latest stored child. */
+	activityOnly?: true;
 };
 
 export interface MissionArtifact {
