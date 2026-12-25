@@ -469,12 +469,13 @@ export function updateMission(location: MissionStoreLocation, missionId: string,
 	const workflowChildren = [...current.workflowChildren];
 	for (const candidate of update.upsertWorkflowChildren ?? []) {
 		const nowIso = now.toISOString();
+		const childUpdatedAt = candidate.updatedAt ?? nowIso;
 		const parsed = parseWorkflowChild({
 			...candidate,
 			startedAt: candidate.startedAt ?? nowIso,
-			updatedAt: nowIso,
+			updatedAt: childUpdatedAt,
 			artifactPaths: candidate.artifactPaths ?? [],
-			...(candidate.heartbeat ? { heartbeat: { ...candidate.heartbeat, updatedAt: nowIso } } : {}),
+			...(candidate.heartbeat ? { heartbeat: { ...candidate.heartbeat, updatedAt: candidate.heartbeat.updatedAt ?? childUpdatedAt } } : {}),
 		}, "mission.update.upsertWorkflowChildren[]");
 		const existingIndex = workflowChildren.findIndex((child) => child.workflowRunId === parsed.workflowRunId && child.key === parsed.key);
 		if (existingIndex === -1) workflowChildren.push(parsed);

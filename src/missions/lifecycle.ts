@@ -6,6 +6,7 @@ import { writePrivateAtomicJson } from "../shared/atomic-json.ts";
 import { PROMPT_REDACTED } from "../shared/utils.ts";
 import type { AcceptanceLedgerStatus, Details, SubagentRunMode } from "../shared/types.ts";
 import { validateMissionLaunch } from "./actions.ts";
+import { ACTIVE_WORKFLOW_CHILD_STATUSES } from "./types.ts";
 import type { MissionArtifact, MissionRecord, MissionRunLink, MissionRunMode, MissionStatus, MissionStoreConfig, MissionStoreLocation } from "./types.ts";
 import { createMission, MissionNotFoundError, missionRecordPath, readMission, resolveMissionStoreLocation, updateMission, validateMissionId } from "./store.ts";
 
@@ -384,7 +385,7 @@ export function syncMissionFromAsyncCompletion(value: unknown): MissionRecord | 
 			: runStatus === "stopped"
 				? "stopped"
 				: "failed";
-	const workflowChildTerminal = !["running", "queued", "active", "paused"].includes(workflowChildStatus);
+	const workflowChildTerminal = !ACTIVE_WORKFLOW_CHILD_STATUSES.has(workflowChildStatus);
 	const acceptanceStatus = missionAcceptanceStatus(event.results);
 	return updateMission(binding.location, binding.missionId, {
 		status: missionStatusForRun(current, runId, runStatus, acceptanceStatus, binding.autoCreated),
