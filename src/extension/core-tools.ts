@@ -71,7 +71,7 @@ function launchResult(result: AgentToolResult<Details>): Record<string, unknown>
 		text: result.content.map((part) => part.type === "text" ? part.text : "").join("\n"),
 	};
 }
-const RARE_TOOLS_HINT = ' Schedules, missions, worktrees, agent files and the rest have their own subagent_* tools; if one is not in your tool list, find it with tool_search by what you want to do ("schedule").';
+const RARE_TOOLS_HINT = ' Schedules, missions, worktrees, agent files and the rest have their own subagent_* tools; find them with searchTools in codemode or tool_search ("schedule").';
 const WORKFLOW_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.";
 const STRUCTURED_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}], or steps in order as options.chain.";
 const NO_CHILD = `subagent: this call names no child, so nothing ran. Pass agent and task for one, ${toolCall("subagent", { agent: FILL_IN, task: FILL_IN })}, or tasks:[{agent, task}] for several in parallel`;
@@ -82,7 +82,7 @@ const NO_CHILD_STRUCTURED_REFUSAL = `${NO_CHILD}, or steps in order as options.c
  * The subagent tools a codemode script calls in place of the model: the declared ones of the nine but
  * `subagent` and `subagent_wait`, which scripts cannot call. None unless codemode and `subagent` are
  * declared. The rarely used tools are not among them: scripts refuse `subagent_refine` and the actions
- * the user has to confirm, so the model keeps tool_search and its direct calls to reach those.
+ * the user has to confirm, so a refused script call makes that tool available directly.
  */
 export function scriptOnlyTools(declared: readonly string[]): string[] {
 	if (!declared.includes("codemode") || !declared.includes("subagent")) return [];
@@ -221,7 +221,7 @@ export function coreFronts(options: CoreToolOptions = {}): Front[] {
 		launchFront(options, scripts),
 		{
 			name: "subagent_agents",
-			description: "List the agents you can launch, or describe one. Schedules, missions, worktrees, lanes, agent files, watchdog, panes, spawn budgets, child commands and dismissing runs have their own tools; tool_search finds them if not listed.",
+			description: "List the agents you can launch, or describe one. Schedules, missions, worktrees, lanes, agent files, watchdog, panes, spawn budgets, child commands and dismissing runs have their own tools; find them with searchTools in codemode or tool_search.",
 			parameters: strict({ agent: str(), search: str(), agentScope: Type.Optional(Type.String({ enum: ["user", "project", "both"] })), cwd: str() }),
 			exposure: "direct",
 			call: ({ agent, ...rest }) => ({ action: agent === undefined ? "list" : "get", agent, ...rest }),

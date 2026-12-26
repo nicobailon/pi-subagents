@@ -16,7 +16,6 @@ export interface Front {
 	description: string;
 	parameters: TSchema;
 	exposure: ToolExposure;
-	namespace?: ToolNamespace;
 	annotations?: ToolAnnotations;
 	/** Refuses a call in an old shape before Pi validates it, so the model reads what replaced it. */
 	prepare?(params: Record<string, unknown>): void;
@@ -113,6 +112,11 @@ async function runList(
 	return { content: [{ type: "text", text: lines.join("\n") }], ...(results.every((result) => result.isError) ? { isError: true } : {}), details: { mode: "management", results: [] } };
 }
 
+const SUBAGENTS_NAMESPACE: ToolNamespace = {
+	name: "subagents",
+	description: "Run status and control, schedules, missions, worktrees, agents, watchdog, panes, budgets. Try refinement or a confirmation-gated rare action in a script first: it adds the direct tool without running the action.",
+};
+
 /** Registers the fronts; returns their names. */
 export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps: FrontDeps): string[] {
 	const names = new Set(fronts.map((front) => front.name));
@@ -151,7 +155,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 			description: front.description,
 			parameters: front.parameters,
 			exposure: front.exposure,
-			...(front.namespace ? { namespace: front.namespace } : {}),
+			namespace: SUBAGENTS_NAMESPACE,
 			...(front.annotations ? { annotations: front.annotations } : {}),
 			...(front.outputSchema ? { outputSchema: front.outputSchema } : {}),
 			...(front.prepareLoadout ? { prepareLoadout: front.prepareLoadout } : {}),
@@ -184,7 +188,13 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 						if (!nested) return await deps.run(toolCallId, one, false, signal, onUpdate, runCtx);
 						const refused = front.scriptRefusal?.(params);
 						const allowed = refused ?? scriptRequest(label, one, deps.authorityPolicy);
-						if (typeof allowed === "string") return errorResult(allowed);
+						if (typeof allowed === "string") {
+							if (front.exposure !== "deferred") return errorResult(allowed);
+							// Declare just this tool for the next model call. The direct retry still goes through policy.
+							const active = pi.getActiveTools();
+							if (!active.includes(front.name)) pi.setActiveTools([...active, front.name]);
+							return errorResult(`${allowed} Call ${front.name} directly outside codemode.`);
+						}
 						if (signal?.aborted) return errorResult(`${label} call was cancelled before it started; nothing ran.`);
 						return await deps.run(toolCallId, allowed, true, signal, onUpdate, ctx);
 					} catch (error) {

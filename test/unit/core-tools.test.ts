@@ -291,7 +291,7 @@ describe("the parent session's subagent tools", () => {
 		await withSearch.prompt("go");
 		const [unknown, action, rare, packed, workflow] = results(withSearch);
 		assert.match(unknown!.text, /bogus/);
-		assert.equal(action!.text, 'subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have their own subagent_* tools; if one is not in your tool list, find it with tool_search by what you want to do ("schedule").');
+		assert.equal(action!.text, 'subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have their own subagent_* tools; find them with searchTools in codemode or tool_search ("schedule").');
 		for (const reply of [rare!, packed!]) assert.equal(reply.text, action!.text, "a rare action gets the same text as any other");
 		assert.equal(workflow!.text, "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.");
 		assert.ok([unknown, action, rare, packed, workflow].every((reply) => reply!.isError));
