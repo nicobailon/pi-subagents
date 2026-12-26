@@ -18,7 +18,7 @@ Every session declares these, plus `contact_supervisor`, except one that starts 
 | Tool | Description |
 |------|-------------|
 | [`subagent`](#subagent) | Start child agents: one with agent and task, several in parallel with tasks. A background run wakes you when it finishes. |
-| [`subagent_agents`](#subagent_agents) | List the agents you can launch, or describe one. Schedules, missions, worktrees, lanes, agent files, watchdog, panes, spawn budgets, child commands and dismissing runs have their own tools; find them with searchTools in codemode or tool_search. |
+| [`subagent_agents`](#subagent_agents) | List the agents you can launch, or describe one. Schedules, missions, worktrees, lanes, agent files, watchdog, panes, spawn budgets, child commands and dismissing runs have their own tools; tool_search finds them if not listed. |
 | [`subagent_status`](#subagent_status) | Show runs and child questions, or one run by id or prefix. |
 | [`subagent_steer`](#subagent_steer) | Redirect a running run; a finished run takes subagent_resume. |
 | [`subagent_resume`](#subagent_resume) | Continue a finished or paused run; use the new id it returns from then on. Without message it relaunches a stopped workflow. |
@@ -134,7 +134,7 @@ subagent_agents({ agent: "scout" })
 
 A list shows at most 30 agents, then a `+N more` line that points at `search`. For agents that run on Pi, a description includes the acceptance level a single launch enforces. An agent the capability ceiling does not allow stays visible in a separate section instead of being hidden.
 
-The description ends with a sentence that names the [rarely used tools](#rarely-used-tools) and says to find them with `searchTools` in codemode or `tool_search` when they are not in the tool list; without it, models in tests used `git worktree` or wrote agent files by hand instead of searching.
+The description ends with a sentence that names the [rarely used tools](#rarely-used-tools) and says to find them with `tool_search` when they are not in the tool list; without it, models in tests used `git worktree` or wrote agent files by hand instead of searching.
 
 ### `subagent_status`
 
@@ -375,7 +375,7 @@ subagent_agent_edit({ op: "disable", agent: "reviewer" })
 
 ### `subagent_refine`
 
-Manages project-local refinement overlays for one agent. Fields: `agent`, `cwd`. `refine` starts one, `show` shows it, `rollback` undoes it. Refused from codemode scripts, because it waits for a foreground reviewer child to finish. `/subagents-refine <agent>` does the same. See [agents.md](agents.md#refinement-overlays).
+Manages project-local refinement overlays for one agent. Every op needs `agent`. `cwd` is optional. `refine` starts one, `show` shows it, `rollback` undoes it. All three are direct-only. `/subagents-refine <agent>` does the same. See [agents.md](agents.md#refinement-overlays).
 
 ### `subagent_watchdog`
 

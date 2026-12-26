@@ -102,8 +102,8 @@ const REFINE: Family = {
 	feature: "agent-management",
 	description: "Direct only: script calls expose this tool for direct retry without running it. Refine an agent's prompt from past runs, show the proposal or roll it back.",
 	actions: { refine: "refine", show: "refine.show", rollback: "refine.rollback" },
-	properties: fields(["agent", "cwd"], { cwd }),
-	scriptRefusal: () => "subagent_refine cannot run from a codemode script: it waits for a foreground reviewer child to finish.",
+	properties: { agent: Type.String({ minLength: 1 }), cwd },
+	scriptRefusal: () => "subagent_refine is direct-only. Nothing ran.",
 };
 
 const WATCHDOG: Family = {
@@ -179,14 +179,22 @@ export function rareFronts(disabled: DisabledFeatureSurface | undefined): Front[
 /** Wait for startup extensions to activate codemode, and restore discovery if it turns off mid-run. */
 export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: DisabledFeatureSurface | undefined): void {
 	const names = registerFronts(pi, rareFronts(disabled), deps);
-	if (names.length === 0) return;
-	const ensureDiscovery = () => {
-		const active = pi.getActiveTools();
-		if (!active?.includes("subagent") || active.includes("codemode") || active.includes("tool_search")) return;
-		const wanted = pi.getAllTools().some((tool) => tool.name === "tool_search") ? ["tool_search"] : names;
-		const missing = wanted.filter((name) => !active.includes(name));
-		if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
+	// Only supply a fallback at startup or when codemode goes away. Don't undo a later tool selection.
+	let hadCodemode: boolean | undefined;
+	const fallback = (active: string[]) => {
+		const previous = hadCodemode;
+		hadCodemode = active.includes("codemode");
+		if (hadCodemode || previous === false || active.includes("tool_search")) return [];
+		const registered = pi.getAllTools();
+		if (registered.some((tool) => tool.name === "tool_search")) return ["tool_search"];
+		return names.filter((name) => !active.includes(name));
 	};
-	pi.on("before_agent_start", ensureDiscovery);
-	pi.on("turn_end", ensureDiscovery);
+	pi.on("before_agent_start", ({ systemPromptOptions: { selectedTools } }) => {
+		selectedTools.push(...fallback(selectedTools));
+	});
+	pi.on("turn_end", () => {
+		const active = pi.getActiveTools();
+		const missing = fallback(active);
+		if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
+	});
 }

@@ -141,10 +141,10 @@ it("leave out exactly the rare tools of each disabled feature", () => {
 	assert.deepEqual(names({ scheduledRuns: { enabled: false } }), all.filter((name) => name !== "subagent_schedule"));
 });
 
-it("refuse subagent_refine from a codemode script, which cannot wait for its reviewer child", async () => {
+it("refuse subagent_refine from a codemode script without starting its reviewer child", async () => {
 	const { tools, requests, fromScript } = rareToolsWithRecorder();
 	fromScript("subagent_refine", "nested-1");
-	await assert.rejects(tools.get("subagent_refine")!("nested-1", { op: "refine", agent: "reviewer" }, undefined, undefined, {}), /^Error: subagent_refine cannot run from a codemode script: it waits for a foreground reviewer child to finish\. Call subagent_refine directly outside codemode\.$/);
+	await assert.rejects(tools.get("subagent_refine")!("nested-1", { op: "refine", agent: "reviewer" }, undefined, undefined, {}), /subagent_refine is direct-only/);
 	assert.deepEqual(requests, []);
 	await tools.get("subagent_refine")!("model-1", { op: "show", agent: "reviewer" }, undefined, undefined, {});
 	assert.deepEqual(requests, [{ action: "refine.show", agent: "reviewer" }], "the model itself may call it");
@@ -152,6 +152,7 @@ it("refuse subagent_refine from a codemode script, which cannot wait for its rev
 
 it("declare the fields a model could send the old subagent tool for their actions", () => {
 	const fronts = new Map(rareFronts(undefined).map((front) => [front.name, front]));
+	assert.equal(Value.Check(fronts.get("subagent_refine")!.parameters, { op: "show" }), false);
 	const accepted: Array<[string, Record<string, unknown>]> = [
 		["subagent_schedule", { op: "create", every: "6h", file: "nightly.js", baseRef: "main", timeoutMs: 600000, cwd: "/repo" }],
 		["subagent_mission", { op: "show", missionId: "m1", cwd: "/repo" }],
@@ -182,6 +183,19 @@ describe("rare tools", () => {
 		assert.equal(created?.isError, false, created?.text);
 		assert.deepEqual(created!.schedules?.map((schedule) => [(schedule.target as Record<string, unknown>).baseRef, schedule.timeoutMs]), [["refs/heads/main", 600000]]);
 		assert.match(listed!.text, /nightly/);
+	});
+
+	it("supports management without launch and respects a later removal of tool_search", { timeout: 60_000 }, async () => {
+		const { requests } = await runSession({
+			extensions: [createToolSearchExtension(), (pi) => {
+				pi.on("session_start", () => pi.setActiveTools(pi.getActiveTools().filter((name) => name !== "subagent")));
+				pi.on("tool_result", () => pi.setActiveTools(pi.getActiveTools().filter((name) => name !== "tool_search")));
+			}],
+			steps: [["subagent_status", {}]],
+		});
+		assert.ok(!declared(requests[0]!).includes("subagent"));
+		assert.ok(declared(requests[0]!).includes("tool_search"));
+		assert.ok(!declared(requests[1]!).includes("tool_search"));
 	});
 
 	it("are declared from the start and work when Pi has no tool_search, so nothing has to load them", { timeout: 60_000 }, async () => {
@@ -258,7 +272,7 @@ return [group.tools.join(","), await tools.subagent_agents({}), await tools.suba
 		});
 		assert.match(results[0]!.text, /Call subagent_refine directly/);
 		assert.deepEqual(declared(requests[1]!), [...declared(requests[0]!), "subagent_refine"]);
-		assert.deepEqual(requests[1]![0], requests[0]![0]);
+		assert.deepEqual(requests[1]!.slice(0, requests[0]!.length), requests[0], "the previous request stays a prefix");
 		assert.match(results[1]!.text, /No refinement overlay exists/);
 	});
 

@@ -221,7 +221,7 @@ export function coreFronts(options: CoreToolOptions = {}): Front[] {
 		launchFront(options, scripts),
 		{
 			name: "subagent_agents",
-			description: "List the agents you can launch, or describe one. Schedules, missions, worktrees, lanes, agent files, watchdog, panes, spawn budgets, child commands and dismissing runs have their own tools; find them with searchTools in codemode or tool_search.",
+			description: "List the agents you can launch, or describe one. Schedules, missions, worktrees, lanes, agent files, watchdog, panes, spawn budgets, child commands and dismissing runs have their own tools; tool_search finds them if not listed.",
 			parameters: strict({ agent: str(), search: str(), agentScope: Type.Optional(Type.String({ enum: ["user", "project", "both"] })), cwd: str() }),
 			exposure: "direct",
 			call: ({ agent, ...rest }) => ({ action: agent === undefined ? "list" : "get", agent, ...rest }),

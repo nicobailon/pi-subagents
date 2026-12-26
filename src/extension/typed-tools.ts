@@ -5,6 +5,7 @@ import type { Component } from "@earendil-works/pi-tui";
 import { authorityConfirmTitle, managementActionAuthority, type AuthorityPolicyConfig } from "../policy/authority.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import type { Details } from "../shared/types.ts";
+import { registerPinnedTool } from "./declaration-pinning.ts";
 import { finalizeToolResult } from "./tool-result.ts";
 
 /**
@@ -114,7 +115,7 @@ async function runList(
 
 const SUBAGENTS_NAMESPACE: ToolNamespace = {
 	name: "subagents",
-	description: "Run status and control, schedules, missions, worktrees, agents, watchdog, panes, budgets. Try refinement or a confirmation-gated rare action in a script first: it adds the direct tool without running the action.",
+	description: 'Run status, schedules, missions, worktrees, agents, watchdog, panes, budgets. Direct only: refinement and rare actions needing confirmation. A script call like tools.subagent_refine({op:"show",agent:"scout"}) adds the direct tool without running it.',
 };
 
 /** Registers the fronts; returns their names. */
@@ -212,7 +213,8 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 			...(renderResult ? { renderResult: (...args: Parameters<NonNullable<ToolDefinition<TSchema, Details>["renderResult"]>>) => renderResult(front.name, ...args) } : {}),
 			...(renderCall ? { renderCall: (args: unknown, theme: Parameters<NonNullable<FrontDeps["renderCall"]>>[2]) => renderCall(front.name, args as Record<string, unknown>, theme) } : {}),
 		};
-		pi.registerTool(tool);
+		if (front.exposure === "deferred") registerPinnedTool(pi, tool);
+		else pi.registerTool(tool);
 	}
 	return [...names];
 }

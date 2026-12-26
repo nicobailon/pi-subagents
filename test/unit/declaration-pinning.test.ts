@@ -79,8 +79,10 @@ it("keeps a resumed session on the contact_supervisor it declared, gives a sessi
 		system.toolsAdded!.push({ name: "bg_wait", description: "Older bg_wait description.", parameters: { type: "object", properties: {} } });
 		system.toolsAdded!.find((candidate) => candidate.name === "contact_supervisor")!.description = "Older contact_supervisor description.";
 
+		system.toolsAdded!.find((candidate) => candidate.name === "subagent_refine")!.description = "Older refine description.";
 		const [resumed] = await run(SessionManager.inMemory(cwd, undefined, older), [fauxAssistantMessage("ok")]);
 		assert.equal(tool(resumed!, "contact_supervisor")?.description, "Older contact_supervisor description.", "a pinned tool keeps its recorded text");
+		assert.equal(tool(resumed!, "subagent_refine")?.description, "Older refine description.");
 		for (const name of nine) assert.deepEqual(tool(resumed!, name), tool(first!, name), `${name} is declared as a new session declares it`);
 		assert.equal(tool(resumed!, "bg_wait"), undefined, "a removed tool is dropped");
 		assert.deepEqual(resumed![0], system, "the first system message is the one the session recorded");
