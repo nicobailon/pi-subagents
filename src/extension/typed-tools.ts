@@ -126,9 +126,10 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 		// Older Pi embeds the entire catalog in the codemode declaration in `only` mode.
 		// Keep an existing ungrouped catalog intact instead of invalidating the prompt cache.
 		const keepCatalog = () => {
-			const catalog = pinnedDeclarations(pi)?.get("codemode")?.description;
-			const ungrouped = catalog?.includes("Nested tools:") && !catalog.includes("## subagents");
-			namespace = ungrouped && pi.getSettings().codemode?.mode === "only" ? undefined : SUBAGENTS_NAMESPACE;
+			const recorded = pinnedDeclarations(pi);
+			const catalog = recorded?.get("codemode")?.description ?? "";
+			const inline = catalog.includes("Nested tools:") && !recorded?.get("subagent")?.description.includes("Codemode:");
+			namespace = inline && !catalog.includes("## subagents") ? undefined : SUBAGENTS_NAMESPACE;
 		};
 		pi.on("session_start", keepCatalog);
 		pi.on("session_tree", keepCatalog);
