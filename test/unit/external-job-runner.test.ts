@@ -116,6 +116,28 @@ describe("external-job runner bridge", () => {
 		assert.equal(result.output, "recovered result");
 	});
 
+	it("settles a reattached pause without collecting a result or accepting a different job id", async () => {
+		const asyncDir = tempDir("pi-external-job-paused-");
+		const input = { provider: "advisor", cwd: asyncDir, prompt: "review", asyncDir, stepIndex: 0, runId: "run", agent: "advisor" };
+		const externalJob = { provider: input.provider, providerJobId: "original", promptDigest: externalJobPromptDigest(input.prompt), options: {}, state: "paused" };
+		fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({ steps: [{ externalJob }] }));
+		let jobId = externalJob.providerJobId;
+		registerExternalJobProvider({
+			name: input.provider,
+			start: () => assert.fail("must not restart"),
+			status: () => assert.fail("must not poll after pause"),
+			reattach: () => ({ providerJobId: jobId, state: "paused" }),
+			result: () => assert.fail("a pause has no final output"),
+		});
+		const paused = await serviceUntil(asyncDir, runExternalJob(input));
+		assert.equal(paused.externalJob.state, "paused");
+		assert.equal(paused.externalJob.resultArtifactPath, undefined);
+		jobId = "other";
+		const rejected = await serviceUntil(asyncDir, runExternalJob(input));
+		assert.equal(rejected.externalJob.providerJobId, "original");
+		assert.equal(rejected.externalJob.failureCode, "job-id-mismatch");
+	});
+
 	it("fails closed with the blocking provider job on capacity conflicts", async () => {
 		const dir = tempDir("pi-external-job-capacity-");
 		registerExternalJobProvider({

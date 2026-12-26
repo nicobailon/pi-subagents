@@ -10,6 +10,7 @@ import type { ParentProviderRegistry } from "../shared/child-session.ts";
 import { agentRunDescription, discoverAgents, formatUnknownAgentError, unknownAgentDiagnosticContext, type AgentConfig, type SubagentWorktreeSetupSettings, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
 import { createAtomicJsonWriter, writePrivateAtomicJson } from "../../shared/atomic-json.ts";
 import { childCacheRetentionEnv } from "../../shared/child-cache-retention.ts";
+import { externalJobRunnerStatus } from "../shared/external-job-runner.ts";
 import { buildEffectiveSystemPrompt } from "../shared/effective-system-prompt.ts";
 import { currentCompletionOwnerId } from "../../shared/completion-owner.ts";
 import { planChildLaunch, projectChainOutputSchemas, resolveStepBehavior, suppressProgressForReadOnlyTask, type ResolvedStepBehavior } from "../shared/child-launch-plan.ts";
@@ -1729,7 +1730,7 @@ export function executeAsyncChain(
 		}
 		return "agent" in step ? [childIntercomTarget(step.agent, childTargetIndex++)] : [undefined];
 	}) : undefined;
-	const initialStatusSteps = eventChain.flatMap((step) => isParallelStep(step)
+	const initialStatusSteps: NonNullable<AsyncStatus["steps"]> = eventChain.flatMap((step) => isParallelStep(step)
 		? step.parallel.map((task) => ({ agent: task.agent, ...(statusStepDescription(task.task) ? { description: statusStepDescription(task.task) } : {}), ...(task.label ? { label: task.label } : {}), ...(task.as ? { outputName: task.as } : {}), status: "pending" as const }))
 		: isDynamicParallelStep(step)
 			? [{ agent: `expand:${step.parallel.agent}`, label: step.label ?? step.parallel.label ?? `Dynamic fanout (${step.collect.as})`, outputName: step.collect.as, status: "pending" as const }]
@@ -1738,6 +1739,12 @@ export function executeAsyncChain(
 	let initialFlatIndex = 0;
 	for (let stepIndex = 0; stepIndex < eventChain.length; stepIndex++) {
 		const step = eventChain[stepIndex]!;
+		// Even before the runner starts, a pending external job must not enter the native control inbox.
+		const builtStep = steps[stepIndex]!;
+		const tasks = isParallelGroup(builtStep) ? builtStep.parallel : [isDynamicRunnerGroup(builtStep) ? builtStep.parallel : builtStep];
+		for (const [offset, task] of tasks.entries()) {
+			if (task.runner?.type === "external-job") initialStatusSteps[initialFlatIndex + offset]!.runner = externalJobRunnerStatus(task.runner);
+		}
 		if (isParallelStep(step)) initialParallelGroups.push({ start: initialFlatIndex, count: step.parallel.length, stepIndex });
 		else if (isDynamicParallelStep(step)) initialParallelGroups.push({ start: initialFlatIndex, count: 1, stepIndex });
 		initialFlatIndex += isParallelStep(step) ? step.parallel.length : 1;
@@ -2493,7 +2500,7 @@ export function executeAsyncSingle(
 				chainStepCount: 1,
 				...(lane ? { lane } : {}),
 				...(launcher ? { launcher } : {}),
-				steps: [{ agent, status: "pending", ...(params.label ? { label: params.label } : {}), ...(lane ? { lane } : {}), ...(model ? { model } : {}), ...(contextLimit !== undefined ? { contextLimit } : {}) }],
+				steps: [{ agent, status: "pending", ...(agentConfig.runner?.type === "external-job" ? { runner: externalJobRunnerStatus(agentConfig.runner) } : {}), ...(params.label ? { label: params.label } : {}), ...(lane ? { lane } : {}), ...(model ? { model } : {}), ...(contextLimit !== undefined ? { contextLimit } : {}) }],
 			},
 			path.join(asyncDir, "status.json"),
 			launchParentSessionId,

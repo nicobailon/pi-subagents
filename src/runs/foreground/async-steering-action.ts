@@ -11,6 +11,9 @@ import { resolveAsyncResumeTarget } from "../background/async-resume.ts";
 import { reconcileAsyncRun } from "../background/stale-run-reconciler.ts";
 import { actionResultFromSteeringStatus, claimSteeringRecovery, createSteeringStatus, recordSteeringRequest, remainingSteeringRecoveryLimits, steeringReceipt, updateSteeringTarget, waitForSteeringAction } from "../background/steering.ts";
 import { ownsRun } from "../shared/run-ownership.ts";
+import { normalizeExternalCliRunnerStatus } from "../shared/external-cli-contract.ts";
+import { errorResult } from "../../extension/typed-tools.ts";
+import { controlExternalJob } from "./external-job-controls.ts";
 
 function steerTargetsAccepted(result: Pick<SteerActionResult, "targets"> | undefined): boolean {
 	const targets = result?.targets ?? [];
@@ -26,6 +29,7 @@ export function canQueueRetainedAsyncFollowUp(status: AsyncStatus, index?: numbe
 	return status.state === "complete"
 		&& Boolean(status.parentWorkflowRunId)
 		&& steps.length === 1
+		&& !steps[0]?.runner
 		&& (steps[0]?.status === "complete" || steps[0]?.status === "completed")
 		&& Boolean(steps[0]?.sessionFile ?? status.sessionFile)
 		&& (index === undefined || index === 0);
@@ -128,7 +132,7 @@ export async function steerAsyncRun(input: {
 		return { content: [{ type: "text", text: steeringReceipt(request.message, `Follow-up queued for the next resume of retained async run ${status.runId} (request ${request.id}).`) }], details: { mode: "management", results: [], steering: queued } };
 	}
 	if (input.index !== undefined) {
-		if (input.index < 0 || input.index >= steps.length) {
+		if (!Number.isInteger(input.index) || input.index < 0 || input.index >= steps.length) {
 			return {
 				content: [{ type: "text", text: `Async run '${status.runId}' has ${steps.length} children. Index ${input.index} is out of range.` }],
 				isError: true,
@@ -164,6 +168,19 @@ export async function steerAsyncRun(input: {
 			isError: true,
 			details: { mode: "management", results: [] },
 		};
+	}
+	// A provider acknowledgment covers one exact job, never a broadcast or the native steering inbox.
+	if (targetIndexes.some((index) => steps[index]?.runner?.type === "external-job" || steps[index]?.externalJob)) {
+		if (targetIndexes.length !== 1) return errorResult("Cannot broadcast steering to external jobs. Provide index to choose one running child.");
+		return controlExternalJob({
+			action: "steer", status, asyncDir, runId: input.runId, index: targetIndexes[0]!, sessionId: input.state.currentSessionId,
+			message: input.message, mode: input.mode, signal: input.signal, ackTimeoutMs: input.ackTimeoutMs,
+		});
+	}
+	const cliIndex = targetIndexes.find((index) => steps[index]?.runner?.type === "external-cli");
+	if (cliIndex !== undefined) {
+		const cli = normalizeExternalCliRunnerStatus(steps[cliIndex]?.runner);
+		return errorResult(cli ? `External adapter '${cli.adapter.id}' does not support runs.steer: ${cli.unsupportedReasons.steer}` : "External runners do not accept live steer messages.");
 	}
 	const requestId = randomUUID();
 	let requestPath: string;

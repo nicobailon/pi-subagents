@@ -18,7 +18,7 @@ import { resolveSubagentResultStatus } from "../../intercom/result-intercom.ts";
 import { readProcessTerminal, sanitizeProcessTerminal, unobservedRunnerExitPath } from "./process-terminal.ts";
 import { readWorkflowTerminalProof } from "./workflow-terminal-proof.ts";
 import { formatWaitSubscriptions } from "./wait-subscriptions.ts";
-import { resolveAsyncRunLocation } from "./async-resume.ts";
+import { confirmedExternalJobPause, resolveAsyncRunLocation } from "./async-resume.ts";
 import { resolveSubagentRunId } from "./run-id-resolver.ts";
 import { flatToLogicalStepIndex, normalizeParallelGroups } from "./parallel-groups.ts";
 import { reconcileAsyncRun, reconcileNestedAsyncDescendants } from "./stale-run-reconciler.ts";
@@ -38,6 +38,7 @@ import { formatWorkflowKeyRevival, projectWorkflowKeyRevival } from "../../workf
 import { capSummaryOutputs } from "../shared/single-output.ts";
 import { formatParallelHandoffLines } from "../shared/kept-branch-text.ts";
 import { ownsRun } from "../shared/run-ownership.ts";
+import { liveExternalJobTarget } from "../foreground/external-job-controls.ts";
 import { foregroundChildStateLabel } from "../foreground/foreground-history.ts";
 import { toolCall } from "../../shared/tool-call.ts";
 
@@ -649,6 +650,7 @@ export function inspectSubagentStatus(params: RunStatusParams, deps: RunStatusDe
 					&& (control.activeChildren?.size ?? 0) > 0)
 				: [];
 			let hasExternalJobFollowUpHint = false;
+			let hasRunningExternalJob = false;
 			for (const [index, step] of (status.steps ?? []).entries()) {
 				const stepActivityText = step.status === "running" ? formatActivityLabel(step.lastActivityAt, step.activityState) : undefined;
 				const workflowChild = step.workflowKey ? workflowChildrenByKey.get(step.workflowKey) : undefined;
@@ -705,7 +707,8 @@ export function inspectSubagentStatus(params: RunStatusParams, deps: RunStatusDe
 					if (step.externalJob?.state) lines.push(`  Provider state: ${step.externalJob.state}`);
 					if (step.externalJob?.conversationUrl) lines.push(`  Conversation: ${step.externalJob.conversationUrl}`);
 					if (step.externalJob?.resultArtifactPath) lines.push(`  Result artifact: ${step.externalJob.resultArtifactPath}`);
-					if ((step.status === "complete" || step.status === "completed") && step.externalJob?.state === "completed" && step.externalJob.providerJobId && externalJobFollowUpSupported(step.runner.provider)) {
+					const completed = (step.status === "complete" || step.status === "completed") && step.externalJob?.state === "completed";
+					if ((completed || confirmedExternalJobPause(status, step)) && !foreign(status.sessionId) && step.externalJob?.provider === step.runner.provider && step.externalJob.providerJobId && externalJobFollowUpSupported(step.runner.provider)) {
 						hasExternalJobFollowUpHint = true;
 						lines.push(`  Follow-up: ${toolCall("subagent_resume", { id: status.runId, message: "...", index })}`);
 					}
@@ -716,7 +719,16 @@ export function inspectSubagentStatus(params: RunStatusParams, deps: RunStatusDe
 				if (step.status === "running" && step.runner?.type !== "external-cli" && step.runner?.type !== "external-job" && status.mode !== "workflow") {
 					lines.push(`  Intercom target: ${resolveSubagentIntercomTarget(status.runId, step.agent, index)} (if registered)`);
 					lines.push(`  Steer: ${toolCall("subagent_steer", { id: status.runId, message: "...", index })}`);
-				} else if (step.status === "running" && (step.runner?.type === "external-cli" || step.runner?.type === "external-job")) {
+				} else if (step.status === "running" && step.runner?.type === "external-job") {
+					hasRunningExternalJob = true;
+					const provider = liveExternalJobTarget(status, index, currentSessionId)?.provider;
+					lines.push(typeof provider?.steer === "function"
+						? `  Steer: ${toolCall("subagent_steer", { id: status.runId, message: "...", index })}`
+						: "  Steer: unavailable for this external job.");
+					if (status.mode === "single" && status.steps?.length === 1 && typeof provider?.interrupt === "function" && typeof provider.followUp === "function") {
+						lines.push(`  Pause: ${toolCall("subagent_stop", { ids: [status.runId], interrupt: true })}`);
+					}
+				} else if (step.status === "running" && step.runner?.type === "external-cli") {
 					lines.push("  Steer: unavailable; external runners do not accept live messages.");
 				}
 			}
@@ -741,7 +753,7 @@ export function inspectSubagentStatus(params: RunStatusParams, deps: RunStatusDe
 			if (status.workflowReceiptPath) lines.push(`Workflow receipt: ${status.workflowReceiptPath}`);
 			if (status.sessionFile) lines.push(`Session: ${status.sessionFile}`);
 			const allExternal = (status.steps?.length ?? 0) > 0 && status.steps!.every((step) => step.runner?.type === "external-cli" || step.runner?.type === "external-job");
-			if (status.state === "running" && !allExternal && status.mode !== "workflow") lines.push(`Steer running child: ${toolCall("subagent_steer", { id: status.runId, message: "..." })}`);
+			if (status.state === "running" && !allExternal && status.mode !== "workflow" && !hasRunningExternalJob) lines.push(`Steer running child: ${toolCall("subagent_steer", { id: status.runId, message: "..." })}`);
 			if (status.state !== "running") {
 				lines.push(allExternal
 					? hasExternalJobFollowUpHint ? "Resume: use the external-job follow-up hint above." : "Resume: unavailable; external runners do not persist Pi sessions."

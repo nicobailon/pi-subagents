@@ -96,6 +96,7 @@ import {
 import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, buildRevivedAsyncTask, readAsyncRecoveryDescriptor, resolveAsyncResumeTarget, resolveAsyncRunLocation, resolveResumeCwd } from "../background/async-resume.ts";
 import { closeSteerInbox, consumeSteerRequests, deliverInterruptRequest, readRevivalBriefs, requestAsyncSteer, watchAsyncControlInbox, type SteerDeliveryMode, type SteerRequest } from "../background/control-channel.ts";
 import { createSteeringStatus, recordSteeringRequest, steeringStatus, updateSteeringTarget, waitForSteeringAction } from "../background/steering.ts";
+import { controlExternalJob } from "./external-job-controls.ts";
 import { canQueueRetainedAsyncFollowUp, steerAsyncRun } from "./async-steering-action.ts";
 import {
 	resolveWorkflowForegroundSteeringTarget,
@@ -1300,12 +1301,14 @@ function emitControlNotification(input: {
 	}
 }
 
-function interruptAsyncRun(
+async function interruptAsyncRun(
 	state: SubagentState,
 	runId: string,
+	childId: string | undefined,
+	signal: AbortSignal | undefined,
 	kill?: (pid: number, signal?: NodeJS.Signals | 0) => boolean,
 	location?: { asyncDir: string | null; resolvedId?: string },
-): AgentToolResult<Details> | null {
+): Promise<AgentToolResult<Details> | null> {
 	const target = location?.asyncDir ? { asyncId: location.resolvedId ?? runId, asyncDir: location.asyncDir } : state.asyncJobs.get(runId);
 	if (!target) return null;
 	const status = reconcileAsyncRun(target.asyncDir, omitUndefinedProperties({ kill })).status;
@@ -1317,7 +1320,11 @@ function interruptAsyncRun(
 		};
 	}
 	const activeSteps = status.steps?.filter((step) => step.status === "running") ?? [];
-	if (activeSteps.length > 0 && activeSteps.every((step) => step.runner?.type === "external-cli" || step.runner?.type === "external-job")) {
+	if (status.steps?.length === 1 && status.steps[0]?.runner?.type === "external-job" && status.steps[0].externalJob) {
+		return controlExternalJob({ action: "interrupt", status, asyncDir: target.asyncDir, runId, index: 0, sessionId: state.currentSessionId, childId, signal });
+	}
+	if (status.steps?.some((step) => (step.status === "running" || step.status === "pending") && (step.runner?.type === "external-job" || step.externalJob))
+		|| (activeSteps.length > 0 && activeSteps.every((step) => step.runner?.type === "external-cli"))) {
 		return {
 			content: [{ type: "text", text: `Interrupt is unsupported for external async run ${target.asyncId}; use stop instead.` }],
 			isError: true,
@@ -1741,7 +1748,7 @@ function readNestedRunStatus(asyncDir: string, run: NestedRunSummary): AsyncStat
 }
 
 function externalJobStillRunningMessage(runId: string): string {
-	return `External-job run '${runId}' is still running. Wait for completion, then use ${toolCall("subagent_resume", { id: runId, message: "..." })}.`;
+	return `External-job run '${runId}' is still running. Wait for completion or a confirmed pause, then use ${toolCall("subagent_resume", { id: runId, message: "..." })}.`;
 }
 
 function externalJobWithoutMetadataMessage(runId: string): string {
@@ -1779,6 +1786,7 @@ function directNestedAsyncInterrupt(target: ResolvedSubagentRunId & { kind: "nes
 	const status = reconcileAsyncRun(asyncDir, { resultsDir: path.join(DIRS.results, "nested", target.match.rootRunId) }).status;
 	const pid = typeof status?.pid === "number" && status.pid > 0 ? status.pid : run.pid;
 	if (!status || status.state !== "running" || typeof pid !== "number" || pid <= 0) return undefined;
+	if (status.steps?.some((step) => step.runner?.type === "external-job" || step.externalJob)) return managementError("Nested external jobs cannot be interrupted through the Pi inbox.");
 	try {
 		deliverInterruptRequest({ asyncDir, source: "nested-interrupt" });
 		return { content: [{ type: "text", text: `Interrupt requested for nested async run ${run.id}.` }], details: { mode: "management", results: [] } };
@@ -1806,6 +1814,7 @@ async function directNestedAsyncSteer(input: { target: ResolvedSubagentRunId & {
 	const effectiveTargetIndex = input.index ?? (status.mode === "single" && runningIndexes.length === 0 && steps[0]?.status === "pending" ? 0 : undefined);
 	const targetIndexes = effectiveTargetIndex !== undefined ? [effectiveTargetIndex] : runningIndexes;
 	if (targetIndexes.length === 0) return { content: [{ type: "text", text: `Nested async run ${run.id} has no running child to steer.` }], isError: true, details: { mode: "management", results: [] } };
+	if (targetIndexes.some((index) => steps[index]?.runner?.type === "external-job" || steps[index]?.externalJob)) return managementError("Nested external jobs cannot be steered through the Pi inbox.");
 	const requestId = randomUUID();
 	try {
 		requestAsyncSteer(asyncDir, {
@@ -1907,20 +1916,6 @@ function externalJobFollowUpStarted(input: { sourceRunId: string; runId: string;
 	return { content: [{ type: "text", text: formatAsyncStartedMessage(lines.join("\n"), input.interactive) }], details: { mode: "single", results: [], asyncId: input.runId, asyncDir: input.asyncDir } };
 }
 
-function externalRunnerControlError(asyncDir: string, action: "steer" | "resume"): AgentToolResult<Details> | undefined {
-	const status = readStatus(asyncDir);
-	if (!status?.steps?.length || !status.steps.every((step) => step.runner?.type === "external-cli" || step.runner?.type === "external-job")) return undefined;
-	const externalCli = normalizeExternalCliRunnerStatus(status.steps.find((step) => step.runner?.type === "external-cli")?.runner);
-	const message = externalCli
-		? action === "steer"
-			? `External adapter '${externalCli.adapter.id}' does not support runs.steer: ${externalCli.unsupportedReasons.steer}`
-			: `External adapter '${externalCli.adapter.id}' cannot resume: ${externalCli.nonResumableReason}`
-		: action === "steer"
-			? "External runners do not accept live steer messages."
-			: "External runners do not persist Pi sessions and cannot be resumed.";
-	return { content: [{ type: "text", text: message }], isError: true, details: { mode: "management", results: [] } };
-}
-
 /** A resume's deadline: the call's timeoutMs or maxRuntimeMs, else the agent's default; none under a workflow's absolute deadline. */
 function resolveResumeTimeout(params: SubagentParamsLike, agentDefaultTimeoutMs: number | undefined, input: { deps: ExecutorDeps; ctx: ExtensionContext; absoluteDeadlineAt?: number }): { timeoutMs?: number; error?: string } {
 	if (input.absoluteDeadlineAt !== undefined) return {};
@@ -1954,7 +1949,7 @@ async function resumeExternalJobFollowUp(input: {
 	if (externalJob.provider !== runner.provider) return { content: [{ type: "text", text: `External-job run '${input.target.runId}' has mismatched provider metadata. Refusing to follow up.` }], isError: true, details: { mode: "management", results: [] } };
 	if (!externalJobOptionsEqual(externalJob.options, runner.options)) return { content: [{ type: "text", text: `External-job run '${input.target.runId}' has mismatched provider options. Refusing to follow up.` }], isError: true, details: { mode: "management", results: [] } };
 	if (!externalJob.providerJobId) return { content: [{ type: "text", text: `External-job run '${input.target.runId}' has no parent provider job id. Cannot follow up without reopening or redispatching, so this fails closed.` }], isError: true, details: { mode: "management", results: [] } };
-	if (externalJob.state !== "completed") return { content: [{ type: "text", text: `External-job run '${input.target.runId}' provider state is ${externalJob.state}. Wait for completion, then use subagent_resume.` }], isError: true, details: { mode: "management", results: [] } };
+	if (externalJob.state !== "completed" && externalJob.state !== "paused") return managementError(`External-job run '${input.target.runId}' provider state is ${externalJob.state}. Wait for completion or a confirmed pause, then use subagent_resume.`);
 	const support = providerFollowUpSupport(runner.provider);
 	if (!support.ok) return { content: [{ type: "text", text: support.message }], isError: true, details: { mode: "management", results: [] } };
 
@@ -5380,8 +5375,6 @@ export async function steerWorkflowChildByKey(input: {
 				return { key: input.key, state: "missed", error: `Workflow child '${input.key}' is ${childStatus.state}.` };
 			}
 			if (childStatus) {
-				const unsupported = externalRunnerControlError(asyncDir, "steer");
-				if (unsupported) return workflowSteerReceipt(input.key, unsupported);
 				const result = await steerAsyncRun({
 					state: input.state,
 					runId: childRunId,
@@ -7752,10 +7745,6 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						if (directoryStatus?.mode === "workflow") {
 							return steerWorkflowRun({ state: deps.state, runId, asyncDir: location.asyncDir!, message, mode: resolveSteerDeliveryMode(paramsWithResolvedCwd.mode), index: paramsWithResolvedCwd.index, signal });
 						}
-						if (location.asyncDir) {
-							const unsupported = externalRunnerControlError(location.asyncDir, "steer");
-							if (unsupported) return unsupported;
-						}
 						return steerAsyncRun(compactOptional<Parameters<typeof steerAsyncRun>[0]>({
 							state: deps.state,
 							findPendingAsks: deps.findPendingAsks,
@@ -7797,10 +7786,6 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				const resolvedStatus = resolved.location.asyncDir ? readStatus(resolved.location.asyncDir) : null;
 				if (resolvedStatus?.mode === "workflow") {
 					return steerWorkflowRun({ state: deps.state, runId: resolved.id, asyncDir: resolved.location.asyncDir!, message, mode: resolveSteerDeliveryMode(paramsWithResolvedCwd.mode), index: paramsWithResolvedCwd.index, signal });
-				}
-				if (resolved.location.asyncDir) {
-					const unsupported = externalRunnerControlError(resolved.location.asyncDir, "steer");
-					if (unsupported) return unsupported;
 				}
 				return steerAsyncRun(compactOptional<Parameters<typeof steerAsyncRun>[0]>({
 					state: deps.state,
@@ -7959,6 +7944,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				};
 			}
 			if (action === "interrupt") {
+				deps.state.currentSessionId = resolveCurrentSessionId(ctx.sessionManager);
 				const targetRunId = paramsWithResolvedCwd.runId ?? paramsWithResolvedCwd.id;
 				if (!targetRunId) return { content: [{ type: "text", text: "subagent_stop with interrupt requires a run id." }], isError: true, details: { mode: "management", results: [] } };
 				let resolved: ResolvedSubagentRunId | undefined;
@@ -7986,9 +7972,11 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						details: { mode: "management", results: [] },
 					};
 				}
-				const asyncInterruptResult = interruptAsyncRun(
+				const asyncInterruptResult = await interruptAsyncRun(
 					deps.state,
 					resolved?.kind === "async" ? resolved.id : targetRunId,
+					paramsWithResolvedCwd.childId,
+					signal,
 					deps.kill,
 					resolved?.kind === "async" ? resolved.location : undefined,
 				);

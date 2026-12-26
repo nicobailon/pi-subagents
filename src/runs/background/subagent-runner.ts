@@ -158,7 +158,7 @@ import { resolveExternalCliRunnerStatus } from "../shared/external-cli-contract.
 import { formatHerdrMachineHint, prepareHerdrMachineExternalCliRun } from "../shared/herdr-machine.ts";
 import { editsLocalDisk } from "../shared/rex-machine.ts";
 import { HerdrExternalNeedsAttentionError, createHerdrExternalAdapter, prepareInternalHerdrExternalAdapter, type HerdrExternalAdapterId, type HerdrExternalResult } from "../shared/herdr-external-adapters.ts";
-import { runExternalJob } from "../shared/external-job-runner.ts";
+import { externalJobRunnerStatus, runExternalJob } from "../shared/external-job-runner.ts";
 import { createOrcaProgressTab, type OrcaProgressTab } from "../shared/orca-progress-tabs.ts";
 import type { ResolvedSubagentCapabilityCeiling } from "../shared/capability-ceiling.ts";
 import {
@@ -1024,12 +1024,7 @@ export async function runSingleStepInner(
 	}
 
 	if (step.runner?.type === "external-job") {
-		const runner: ExternalJobRunnerStatus = {
-			type: "external-job",
-			provider: step.runner.provider,
-			options: step.runner.options ?? {},
-			capabilities: { stop: false, steer: false, resume: false, structuredOutput: false, toolEvents: false },
-		};
+		const runner = externalJobRunnerStatus(step.runner);
 		const outputSnapshot = captureSingleOutputSnapshot(step.outputPath);
 		const external = await runExternalJob(omitUndefinedProperties({
 			provider: runner.provider,
@@ -1048,6 +1043,10 @@ export async function runSingleStepInner(
 			onExternalJob: ctx.onExternalJob,
 			followUp: step.externalJobFollowUp,
 		}));
+		// A pause has no final result. In particular, do not write a pause notice to the requested output file.
+		if (external.externalJob.state === "paused") {
+			return omitUndefinedProperties({ agent: step.agent, sessionName: childSessionName, context: step.context, runner, externalJob: external.externalJob, output: external.output, exitCode: 0, interrupted: true });
+		}
 		const settled = settleExternalOutput(external, outputSnapshot, { runner, externalJob: external.externalJob });
 		return omitUndefinedProperties({
 			agent: step.agent,
@@ -1595,14 +1594,7 @@ function externalRunnerStatus(runner: SubagentStep["runner"], machine: SubagentS
 	if (runner?.type === "external-cli") {
 		return resolveExternalCliRunnerStatus(machine?.provider === "herdr" && "target" in machine ? { ...runner, machine } : runner);
 	}
-	if (runner?.type === "external-job") {
-		return {
-			type: "external-job",
-			provider: runner.provider,
-			options: runner.options ?? {},
-			capabilities: { stop: false, steer: false, resume: false, structuredOutput: false, toolEvents: false },
-		};
-	}
+	if (runner?.type === "external-job") return externalJobRunnerStatus(runner);
 	return undefined;
 }
 
@@ -3489,6 +3481,8 @@ export async function runSubagent(
 	const interruptRunner = () => {
 		consumeInterruptRequest(asyncDir);
 		if (interrupted || statusPayload.state !== "running") return;
+		// A local interrupt (including one from an ancestor) cannot confirm a provider pause.
+		if (statusPayload.steps.some((step) => step.status === "running" && step.runner?.type === "external-job")) return;
 		interrupted = true;
 		setupInterruptController.abort();
 		const now = Date.now();
@@ -4793,6 +4787,7 @@ export async function runSubagent(
 
 			const stepEndTime = Date.now();
 			const childInterrupted = singleResult.interrupted === true;
+			if (childInterrupted && singleResult.externalJob?.state === "paused" && !stopped && !childStopped && !timedOut) interrupted = true;
 			recordStepResult(flatIndex, singleResult, stepStartTime, stepEndTime);
 			if (stepTokens) {
 				requiredStatusStep(statusPayload, flatIndex).tokens = stepTokens;

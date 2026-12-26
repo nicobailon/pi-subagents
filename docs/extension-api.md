@@ -519,9 +519,18 @@ const dispose = registerExternalJobProvider({
 
 The provider returns handles with `providerJobId`, `state`, optional `handleUrl`/`conversationUrl`, optional `failureCode`/`failureMessage`, and optional `blockingJobId` for capacity conflicts. `result` can also return `output` and/or `artifactPath`.
 
-`followUp(input)` is optional. When it is present, a completed external-job run can be continued with `subagent_resume({ id: "<run>", message: "..." })`. Pi sends the completed parent provider job id plus a stable `requestId` and `requestDigest`. The provider must continue that parent conversation or fail closed. It must not open a fresh thread when the parent conversation is missing.
+`followUp(input)` is optional. When it is present, a completed or confirmed paused external-job run can be continued with `subagent_resume({ id: "<run>", message: "..." })`. Pi sends the parent provider job id plus a stable `requestId` and `requestDigest`. The provider must continue that parent conversation or fail closed. It must not open a fresh thread when the parent conversation is missing.
 
-The async runner process does not import provider internals. It writes operation requests into its async run directory. The Pi process of the session that launched the run services those requests against the registered provider and writes operation responses. A child session services the external-job runs it launches. Register the provider in that child too, for example through the child agent's `extensions`. If the provider is not registered, the bridge fails closed with an actionable error. If a run is recovered after provider job metadata exists, the runner calls `reattach` and `result`; it does not call `start` or `follow-up` again.
+The async runner process does not import provider internals. It writes operation requests into its async run directory. The Pi process of the session that launched the run services those requests against the registered provider and writes operation responses. A child session services the external-job runs it launches. Register the provider in that child too, for example through the child agent's `extensions`. If the provider is not registered, the bridge fails closed with an actionable error. If a run is recovered after provider job metadata exists, the runner calls `reattach` and collects `result` when the job finishes; it does not call `start` or `follow-up` again. `status`, `reattach` and `result` must return the requested `providerJobId`.
+
+### Optional live controls
+
+The owning Pi session calls these methods directly on its registered provider for an existing **running** job. Both receive `{ providerJobId, requestId, runId, stepIndex }`. Check that the job belongs to that run and step and is still live before acting. Throw to refuse, including when a requested delivery mode is unsupported. Return only the fields shown, echoing both ids:
+
+- `steer(input)` also receives `message` and `mode` (`steer`, `auto`, or `follow_up`). Return `{ providerJobId, requestId, deliveryStatus: "queued" | "delivered" }`. Report `delivered` only for confirmed delivery, not just admission to a queue. A live `follow_up` is guidance for the running job, not a call to `followUp`.
+- `interrupt(input)` requires `followUp` and a single-job run. Return `{ providerJobId, requestId, state: "paused" }` only after pausing that job. The runner settles as paused only when `status` (or `reattach` on recovery) independently returns `state: "paused"` for the same job. There is no `result` call or final output on pause. Resume continues the conversation through `followUp` in a new run.
+
+These calls do not use the Pi steering inbox or its recovery path. The receipt comes from the provider, not a persisted Pi steering record. Malformed or mismatched replies fail the call. The host normally waits up to three seconds; a timeout or caller abort does not cancel an in-flight provider operation. Check the provider before retrying.
 
 ## Inspect integration
 

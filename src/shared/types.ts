@@ -1,6 +1,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
+import type { ExternalJobState } from "../api/external-job-provider.ts";
 import type { SubagentDelegationProviderDiagnostics } from "../api/delegation.ts";
 import type { AgentConfig } from "../agents/agents.ts";
 import type { FSWatcher } from "node:fs";
@@ -1926,7 +1927,7 @@ export interface ExternalJobStatus {
 	handleUrl?: string;
 	conversationUrl?: string;
 	resultArtifactPath?: string;
-	state: "queued" | "running" | "completed" | "failed" | "stopped" | "blocked";
+	state: ExternalJobState;
 	failureCode?: string;
 	failureMessage?: string;
 	blockingJobId?: string;

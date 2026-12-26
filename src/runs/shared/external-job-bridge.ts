@@ -245,6 +245,12 @@ async function executeBridgeRequest(request: ExternalJobBridgeRequest, claimDir?
 		const result = request.operation === "result"
 			? validateExternalJobResult(provider.name, raw, "External-job bridge result")
 			: validateExternalJobHandle(provider.name, raw, "External-job bridge handle");
+		if (!isDispatchOperation(request.operation) && result.providerJobId !== request.providerJobId) {
+			throw new ExternalJobProviderError(`External-job ${request.operation} returned a different provider job id.`, { code: "job-id-mismatch" });
+		}
+		if (result.state === "paused" && request.operation !== "status" && request.operation !== "reattach") {
+			throw new ExternalJobProviderError("Only status or reattach can confirm an external-job pause.", { code: "unexpected-pause" });
+		}
 		if (isDispatchOperation(request.operation) && claimDir) writeAtomicJson(dispatchClaimHandlePath(claimDir), result);
 		return { id: request.id, ok: true, operation: request.operation, provider: request.provider, result, completedAt: Date.now() };
 	} catch (error) {

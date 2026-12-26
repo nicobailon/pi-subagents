@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ExternalJobProviderError, type ExternalJobHandle, type ExternalJobResult, type ExternalJobState } from "../../api/external-job-provider.ts";
-import type { ExternalJobStatus } from "../../shared/types.ts";
+import type { AgentRunnerConfig, ExternalJobRunnerStatus, ExternalJobStatus } from "../../shared/types.ts";
 import { requestExternalJobOperation } from "./external-job-bridge.ts";
 
 const STATUS_POLL_INTERVAL_MS = 1_000;
@@ -14,6 +14,16 @@ export interface ExternalJobRunResult {
 	timedOut?: boolean;
 	stopped?: boolean;
 	externalJob: ExternalJobStatus;
+}
+
+export function externalJobRunnerStatus(runner: Extract<AgentRunnerConfig, { type: "external-job" }>): ExternalJobRunnerStatus {
+	return {
+		type: "external-job",
+		provider: runner.provider,
+		options: runner.options ?? {},
+		// Native runner capabilities only. The host checks its current provider for each control.
+		capabilities: { stop: false, steer: false, resume: false, structuredOutput: false, toolEvents: false },
+	};
 }
 
 export function externalJobPromptDigest(prompt: string): string {
@@ -50,7 +60,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function terminal(state: ExternalJobState): boolean {
-	return state === "completed" || state === "failed" || state === "stopped" || state === "blocked";
+	return state === "paused" || state === "completed" || state === "failed" || state === "stopped" || state === "blocked";
 }
 
 function formatError(error: ExternalJobProviderError, provider: string): string {
@@ -77,7 +87,7 @@ function parseExternalJobStatus(value: unknown, statusPath: string): ExternalJob
 	const state = value.state;
 	if (typeof provider !== "string" || provider.length === 0) throw malformedStatus(statusPath);
 	if (typeof promptDigest !== "string" || promptDigest.length === 0) throw malformedStatus(statusPath);
-	if (state !== "queued" && state !== "running" && state !== "completed" && state !== "failed" && state !== "stopped" && state !== "blocked") throw malformedStatus(statusPath);
+	if (state !== "queued" && state !== "running" && state !== "paused" && state !== "completed" && state !== "failed" && state !== "stopped" && state !== "blocked") throw malformedStatus(statusPath);
 	if (value.options !== undefined && !isRecord(value.options)) throw malformedStatus(statusPath);
 	const providerJobId = value.providerJobId;
 	const handleUrl = value.handleUrl;
@@ -362,6 +372,9 @@ export async function runExternalJob(input: {
 			await sleep(STATUS_POLL_INTERVAL_MS);
 			handle = await requestExternalJobOperation<ExternalJobHandle>(input.asyncDir, { operation: "status", provider, providerJobId: handle.providerJobId });
 			publish(statusFromHandle({ provider, promptDigest, options, followUp: input.followUp, previous: current, handle }));
+		}
+		if (handle.state === "paused") {
+			return { output: "External job paused. Waiting for explicit follow-up.", exitCode: 0, externalJob: current! };
 		}
 		const result = await requestExternalJobOperation<ExternalJobResult>(input.asyncDir, { operation: "result", provider, providerJobId: handle.providerJobId });
 		let artifactPath = result.artifactPath;

@@ -538,6 +538,10 @@ function validateResumeCwd(runId: string, cwd: string | undefined): string | und
 	return resolved;
 }
 
+export function confirmedExternalJobPause(status: AsyncStatus, step: NonNullable<AsyncStatus["steps"]>[number]): boolean {
+	return status.state === "paused" && Number.isFinite(status.endedAt) && step.status === "paused" && step.externalJob?.state === "paused";
+}
+
 export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncResumeDeps = {}, options: AsyncResumeOptions = {}): AsyncResumeTarget {
 	const asyncDirRoot = deps.asyncDirRoot ?? DIRS.async;
 	const resultsDir = deps.resultsDir ?? DIRS.results;
@@ -658,6 +662,11 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 	const selectedStatusStep = statusSteps[index];
 	if (selectedStatusStep?.status === "stopped" || selectedStatusStep?.stopped === true) {
 		throw new Error(`Async run '${runId}' child ${index} was stopped and cannot be resumed. Start a new run instead.`);
+	}
+	if (!recoveryDescriptor && status && selectedStatusStep?.runner?.type === "external-job"
+		&& (selectedStatusStep.status === "paused" || selectedStatusStep.externalJob?.state === "paused" || (mode === "single" && state === "paused"))
+		&& !confirmedExternalJobPause(status, selectedStatusStep)) {
+		throw new Error(`External-job run '${runId}' has no confirmed provider pause for child ${index}. Wait for the run to settle before resuming.`);
 	}
 	const agent = recoveryDescriptor ? recoveryDescriptor.agent : selectedStatusStep?.agent ?? resultSteps[index]?.agent ?? result?.agent;
 	if (!agent) throw new Error(`Could not determine child agent for async run '${runId}'.`);

@@ -8,7 +8,7 @@ const MAX_FAILURE_CODE_LENGTH = 128;
 const MAX_FAILURE_MESSAGE_LENGTH = 4_096;
 const MAX_URL_LENGTH = 4_096;
 
-export type ExternalJobState = "queued" | "running" | "completed" | "failed" | "stopped" | "blocked";
+export type ExternalJobState = "queued" | "running" | "paused" | "completed" | "failed" | "stopped" | "blocked";
 export type ExternalJobOperation = "start" | "follow-up" | "status" | "result" | "reattach";
 
 export type ExternalJobOptions = Record<string, unknown>;
@@ -32,6 +32,30 @@ export interface ExternalJobFollowUpInput extends ExternalJobStartInput {
 	requestDigest: string;
 }
 
+export interface ExternalJobControlInput {
+	providerJobId: string;
+	requestId: string;
+	runId: string;
+	stepIndex: number;
+}
+
+export interface ExternalJobSteerInput extends ExternalJobControlInput {
+	message: string;
+	mode: "steer" | "follow_up" | "auto";
+}
+
+export interface ExternalJobSteerAck {
+	providerJobId: string;
+	requestId: string;
+	deliveryStatus: "queued" | "delivered";
+}
+
+export interface ExternalJobInterruptAck {
+	providerJobId: string;
+	requestId: string;
+	state: "paused";
+}
+
 export interface ExternalJobHandle {
 	providerJobId: string;
 	state: ExternalJobState;
@@ -51,6 +75,8 @@ export interface ExternalJobProvider {
 	name: string;
 	start(input: ExternalJobStartInput): Promise<ExternalJobHandle> | ExternalJobHandle;
 	followUp?(input: ExternalJobFollowUpInput): Promise<ExternalJobHandle> | ExternalJobHandle;
+	steer?(input: ExternalJobSteerInput): Promise<ExternalJobSteerAck> | ExternalJobSteerAck;
+	interrupt?(input: ExternalJobControlInput): Promise<ExternalJobInterruptAck> | ExternalJobInterruptAck;
 	status(providerJobId: string): Promise<ExternalJobHandle> | ExternalJobHandle;
 	result(providerJobId: string): Promise<ExternalJobResult> | ExternalJobResult;
 	reattach(providerJobId: string): Promise<ExternalJobHandle> | ExternalJobHandle;
@@ -110,8 +136,8 @@ function validateOptionalString(value: unknown, field: string, maxLength: number
 }
 
 function validateState(value: unknown, field: string): ExternalJobState {
-	if (value === "queued" || value === "running" || value === "completed" || value === "failed" || value === "stopped" || value === "blocked") return value;
-	throw new Error(`${field} must be queued, running, completed, failed, stopped, or blocked.`);
+	if (value === "queued" || value === "running" || value === "paused" || value === "completed" || value === "failed" || value === "stopped" || value === "blocked") return value;
+	throw new Error(`${field} must be queued, running, paused, completed, failed, stopped, or blocked.`);
 }
 
 function validateHandle(provider: string, value: unknown, field: string, extraFields: readonly string[] = []): ExternalJobHandle {

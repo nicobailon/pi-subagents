@@ -3,7 +3,9 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
+import { registerExternalJobProvider, type ExternalJobProvider } from "../../src/api/external-job-provider.ts";
+import { steerAsyncRun } from "../../src/runs/foreground/async-steering-action.ts";
 import { acquireActiveAsyncCapacity, ActiveAsyncCapacityError, getActiveAsyncCapacitySnapshot } from "../../src/runs/background/active-async-capacity.ts";
 import { ACTIVE_RUN_INDEX_DIR, updateActiveRunIndex } from "../../src/runs/background/active-run-index.ts";
 import { resolveAsyncResumeTarget } from "../../src/runs/background/async-resume.ts";
@@ -184,6 +186,127 @@ function ctx() {
 function text(result: { content: Array<{ type: string; text?: string }> }): string {
 	return result.content[0]?.type === "text" ? result.content[0].text ?? "" : "";
 }
+
+describe("external-job controls", () => {
+	function fixture(t: TestContext, controls: Pick<ExternalJobProvider, "steer" | "interrupt" | "followUp">) {
+		const state = createState();
+		state.currentSessionId = "session";
+		const runId = `job-controls-${Date.now().toString(36)}`;
+		const asyncDir = createRunningAsync(state, runId, { track: false });
+		const statusPath = path.join(asyncDir, "status.json");
+		const status = JSON.parse(fs.readFileSync(statusPath, "utf-8"));
+		const step = status.steps[0];
+		step.runner = { type: "external-job", provider: "advisor", options: {} };
+		step.externalJob = { provider: "advisor", providerJobId: "parent", state: "running", options: {}, promptDigest: "digest" };
+		const save = () => writeJson(statusPath, status);
+		save();
+		const unexpected = () => assert.fail("Controls must not dispatch, poll or collect a job");
+		const dispose = registerExternalJobProvider({ name: "advisor", start: unexpected, status: unexpected, result: unexpected, reattach: unexpected, ...controls });
+		t.after(() => { dispose(); cleanup(runId, asyncDir); });
+		const executor = executorWithKill(state, (_pid, signal) => { assert.equal(signal, 0); return true; });
+		const invoke = (action: "steer" | "interrupt", options = {}) => executor.execute(action, { action, id: runId, ...(action === "steer" ? { message: "check tests" } : {}), ...options }, new AbortController().signal, undefined, ctx());
+		const view = () => text(inspectSubagentStatus({ id: runId }, { state, kill: () => true }));
+		return { state, runId, asyncDir, status, step, save, invoke, view };
+	}
+
+	it("requires a unique target, forwards its index and mode, and preserves a queued receipt", async (t) => {
+		const received: unknown[] = [];
+		const { runId, asyncDir, status, save, invoke } = fixture(t, {
+			steer(input) {
+				received.push(input);
+				return { requestId: input.requestId, providerJobId: input.providerJobId, deliveryStatus: "queued" };
+			},
+		});
+		status.mode = "parallel";
+		status.steps.unshift({ agent: "pi", status: "running" });
+		save();
+		assert.equal((await invoke("steer")).isError, true);
+		assert.equal((await invoke("interrupt")).isError, true);
+		const result = await invoke("steer", { index: 1, mode: "follow_up" });
+		const receipt = result.details.steering;
+		assert.ok(receipt?.requestId);
+		assert.deepEqual(received, [{ providerJobId: "parent", requestId: receipt.requestId, runId, stepIndex: 1, message: "check tests", mode: "follow_up" }]);
+		assert.equal(receipt.state, "pending");
+		assert.equal(receipt.deliveryStatus, "queued");
+		assert.deepEqual(receipt.targets, [{ index: 1, state: "queued" }]);
+		assert.equal(fs.existsSync(path.join(asyncDir, "control")), false);
+	});
+
+	it("offers controls from the registered provider and waits for a settled provider pause before resume", async (t) => {
+		let interrupts = 0;
+		const { runId, asyncDir, status, step, save, invoke, view } = fixture(t, {
+			steer: ({ providerJobId, requestId }) => ({ providerJobId, requestId, deliveryStatus: "delivered" }),
+			interrupt(input) {
+				interrupts++;
+				assert.equal(input.runId, runId);
+				assert.equal(input.stepIndex, 0);
+				return { providerJobId: input.providerJobId, requestId: input.requestId, state: "paused" };
+			},
+			followUp: () => assert.fail("Only resume can continue the job"),
+		});
+		assert.match(view(), /Steer: subagent_steer/);
+		assert.match(view(), /Pause: subagent_stop/);
+		assert.equal((await invoke("steer", { dir: asyncDir })).details.steering?.state, "delivered");
+		assert.equal((await invoke("interrupt", { childId: "other" })).isError, true);
+		assert.equal((await invoke("interrupt")).isError, undefined);
+		assert.equal(interrupts, 1);
+		assert.match(view(), /Provider state: running/);
+		assert.equal(fs.existsSync(interruptRequestPath(asyncDir)), false);
+		const resolve = () => resolveAsyncResumeTarget({ id: runId }, {}, { requireSessionFile: false });
+		status.state = step.status = "paused";
+		save();
+		assert.throws(resolve, /no confirmed provider pause/);
+		status.endedAt = Date.now();
+		save();
+		assert.throws(resolve, /no confirmed provider pause/);
+		step.externalJob.state = "paused";
+		save();
+		assert.equal(resolve().externalJob?.providerJobId, "parent");
+		assert.match(view(), /Follow-up: subagent_resume/);
+	});
+
+	it("refuses unsupported controls, foreign sessions, and unbound or mismatched job metadata before dispatch", async (t) => {
+		let calls = 0;
+		const unexpected = () => { calls++; throw new Error("unexpected control"); };
+		const { asyncDir, status, step, save, invoke, view } = fixture(t, { interrupt: unexpected });
+		assert.doesNotMatch(view(), /subagent_steer|subagent_stop/);
+		assert.match(text(await invoke("steer")), /does not support steering/);
+		assert.match(text(await invoke("interrupt")), /must support interrupt and follow-up/);
+		const dispose = registerExternalJobProvider({ name: "advisor", start: unexpected, status: unexpected, reattach: unexpected, result: unexpected, followUp: unexpected, interrupt: unexpected, steer: unexpected });
+		t.after(dispose);
+		for (const changes of [{ providerJobId: undefined }, { provider: "other" }, { options: { other: true } }, { state: "queued" }, { state: "paused" }, { state: "failed" }]) {
+			const original = step.externalJob;
+			step.externalJob = { ...original, ...changes };
+			save();
+			assert.equal((await invoke("steer")).isError, true);
+			assert.equal((await invoke("interrupt")).isError, true);
+			step.externalJob = original;
+		}
+		status.sessionId = "another-session";
+		save();
+		assert.equal((await invoke("steer")).isError, true);
+		assert.equal((await invoke("interrupt")).isError, true);
+		assert.equal(calls, 0);
+		assert.equal(fs.existsSync(path.join(asyncDir, "control")), false);
+	});
+
+	it("refuses stale, malformed or missing acknowledgments without native recovery", async (t) => {
+		const { asyncDir, runId, state, invoke } = fixture(t, {
+			steer: ({ providerJobId, mode, requestId }) => mode === "auto" ? new Promise<never>(() => {})
+				: { providerJobId, requestId: mode === "steer" ? "old" : requestId, deliveryStatus: "delivered", ...(mode === "follow_up" ? { accepted: false } : {}) },
+			interrupt: ({ requestId }) => ({ providerJobId: "other", requestId, state: "paused" }),
+			followUp: () => assert.fail(),
+		});
+		for (const result of [await invoke("steer"), await invoke("steer", { mode: "follow_up" }), await invoke("interrupt")]) {
+			assert.equal(result.isError, true);
+			assert.match(text(result), /Invalid provider .* acknowledgment/);
+		}
+		const timeout = await steerAsyncRun({ state, runId, message: "test", mode: "auto", location: { asyncDir }, kill: () => true, ackTimeoutMs: 5 });
+		assert.equal(timeout.isError, true);
+		assert.match(text(timeout), /outcome unknown/);
+		assert.equal(fs.existsSync(path.join(asyncDir, "control")), false);
+	});
+});
 
 describe("async interrupt action", () => {
 	it("does not interrupt another running job when an explicit id cannot be resolved", async () => {
