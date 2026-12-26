@@ -5,7 +5,7 @@ import type { Component } from "@earendil-works/pi-tui";
 import { authorityConfirmTitle, managementActionAuthority, type AuthorityPolicyConfig } from "../policy/authority.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import type { Details } from "../shared/types.ts";
-import { registerPinnedTool } from "./declaration-pinning.ts";
+import { pinnedDeclarations, registerPinnedTool } from "./declaration-pinning.ts";
 import { finalizeToolResult } from "./tool-result.ts";
 
 /**
@@ -115,12 +115,24 @@ async function runList(
 
 const SUBAGENTS_NAMESPACE: ToolNamespace = {
 	name: "subagents",
-	description: 'Run status, schedules, missions, worktrees, agents, watchdog, panes, budgets. Direct only: refinement and rare actions needing confirmation. A script call like tools.subagent_refine({op:"show",agent:"scout"}) adds the direct tool without running it.',
+	description: "Child agents and runs. A script call to a direct-only tool makes it available for direct retry without running it.",
 };
 
 /** Registers the fronts; returns their names. */
 export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps: FrontDeps): string[] {
 	const names = new Set(fronts.map((front) => front.name));
+	let namespace: ToolNamespace | undefined = SUBAGENTS_NAMESPACE;
+	if (names.has("subagent")) {
+		// Older Pi embeds the entire catalog in the codemode declaration in `only` mode.
+		// Keep an existing ungrouped catalog intact instead of invalidating the prompt cache.
+		const keepCatalog = () => {
+			const catalog = pinnedDeclarations(pi)?.get("codemode")?.description;
+			const ungrouped = catalog?.includes("Nested tools:") && !catalog.includes("## subagents");
+			namespace = ungrouped && pi.getSettings().codemode?.mode === "only" ? undefined : SUBAGENTS_NAMESPACE;
+		};
+		pi.on("session_start", keepCatalog);
+		pi.on("session_tree", keepCatalog);
+	}
 	// Codemode runs a script's tool calls as nested calls of its own; they arrive with a parent call id.
 	const nestedCallIds = new Set<string>();
 	pi.on("tool_call", (event) => {
@@ -156,7 +168,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 			description: front.description,
 			parameters: front.parameters,
 			exposure: front.exposure,
-			namespace: SUBAGENTS_NAMESPACE,
+			get namespace() { return namespace; },
 			...(front.annotations ? { annotations: front.annotations } : {}),
 			...(front.outputSchema ? { outputSchema: front.outputSchema } : {}),
 			...(front.prepareLoadout ? { prepareLoadout: front.prepareLoadout } : {}),

@@ -102,7 +102,7 @@ const AGENT_EDIT: Family = {
 const REFINE: Family = {
 	name: "subagent_refine",
 	feature: "agent-management",
-	description: "Direct only: script calls expose this tool for direct retry without running it. Refine an agent's prompt from past runs, show the proposal or roll it back.",
+	description: "Direct only: a script call like tools.subagent_refine({op:\"show\",agent:\"scout\"}) adds this tool without running it. Refine an agent's prompt from past runs, show the proposal or roll it back.",
 	actions: { refine: "refine", show: "refine.show", rollback: "refine.rollback" },
 	properties: { agent: Type.String({ minLength: 1 }), cwd },
 	scriptRefusal: () => "subagent_refine is direct-only. Nothing ran.",

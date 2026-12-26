@@ -306,7 +306,7 @@ subagent_workflow({ file: "./workflows/review.js", validate: true })
 
 With codemode active, use `searchTools("schedule")` to find a tool and call it from a script. If the script cannot run it (`subagent_refine` or an action that requires confirmation), the call fails without running the action. Pi adds just that tool to the next request. Retry it directly. The same confirmation policy applies.
 
-Without codemode, pi-subagents turns on Pi's `tool_search`. A search like "schedule" loads up to eight matches for direct calls. If another extension or your settings already enabled `tool_search`, it stays available alongside codemode. With neither discovery tool installed, pi-subagents declares all the rarely used tools up front.
+Without codemode, pi-subagents turns on Pi's `tool_search` when the management tools are active. It leaves restricted selections alone. A search like "schedule" loads up to eight matches for direct calls. If another extension or your settings already enabled `tool_search`, it stays available alongside codemode. If codemode is off and `tool_search` is not installed, the same fallback declares the rarely used tools up front.
 
 They belong to the namespace `subagents`. Only the parent session gets them, and a tool is registered only while its feature is on. Each tool picks its action with `op`; the other fields are flat. `cwd`, where a tool takes it, is the project folder the action works in, and relative paths resolve against it; it defaults to the session's folder.
 

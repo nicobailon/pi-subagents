@@ -223,6 +223,16 @@ describe("rare tools", () => {
 		assert.equal(getCurrentTools(resumed.requests[0]!).find((tool) => tool.name === "subagent_refine")!.description, refine.description);
 	});
 
+	it("does not advertise disabled features in the shared namespace", async () => {
+		const { results } = await runSession({
+			tools: ["+codemode"], extensions: [createCodemodeExtension({ models: false })],
+			config: { disabledFeatures: ["agent-management", "missions"], scheduledRuns: { enabled: false } },
+			steps: [["codemode", { code: 'return await describeNamespace("subagents")' }]],
+		});
+		assert.match(results[0]!.text, /subagent_status/);
+		assert.doesNotMatch(results[0]!.text, /refine|schedule|mission/i);
+	});
+
 	it("supports management without launch and respects a later removal of tool_search", { timeout: 60_000 }, async () => {
 		const { requests } = await runSession({
 			extensions: [createToolSearchExtension(), (pi) => {
