@@ -4,6 +4,7 @@ import type { ExtensionAPI, ExtensionContext, ToolAnnotations, ToolDefinition, T
 import type { Component } from "@earendil-works/pi-tui";
 import { authorityConfirmTitle, managementActionAuthority, type AuthorityPolicyConfig } from "../policy/authority.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
+import { isSubagentToolName } from "../shared/tool-call.ts";
 import type { Details } from "../shared/types.ts";
 import { pinnedDeclarations, registerPinnedTool } from "./declaration-pinning.ts";
 import { finalizeToolResult } from "./tool-result.ts";
@@ -113,6 +114,17 @@ async function runList(
 	return { content: [{ type: "text", text: lines.join("\n") }], ...(results.every((result) => result.isError) ? { isError: true } : {}), details: { mode: "management", results: [] } };
 }
 
+/** Don't expand a role that removed management tools. Launch is independent of management. */
+export function managementRegistry(pi: ExtensionAPI, active: string[]): Set<string> | undefined {
+	const tools = pi.getAllTools();
+	if (!tools) return undefined;
+	const registered = new Set(tools.map((tool) => tool.name));
+	for (const name of registered) {
+		if (name !== "subagent" && isSubagentToolName(name) && !active.includes(name)) return undefined;
+	}
+	return registered;
+}
+
 const SUBAGENTS_NAMESPACE: ToolNamespace = {
 	name: "subagents",
 	description: "Child agents and runs. A script call to a direct-only tool makes it available for direct retry without running it.",
@@ -206,7 +218,10 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 							if (front.exposure !== "deferred") return errorResult(allowed);
 							// Declare just this tool for the next model call. The direct retry still goes through policy.
 							const active = pi.getActiveTools();
-							if (!active.includes(front.name)) pi.setActiveTools([...active, front.name]);
+							if (!active.includes(front.name)) {
+								if (!managementRegistry(pi, active)?.has(front.name)) return errorResult(allowed);
+								pi.setActiveTools([...active, front.name]);
+							}
 							return errorResult(`${allowed} Call ${front.name} directly outside codemode.`);
 						}
 						if (signal?.aborted) return errorResult(`${label} call was cancelled before it started; nothing ran.`);

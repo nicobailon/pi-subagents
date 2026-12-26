@@ -203,12 +203,13 @@ describe("rare tools", () => {
 	it("keeps search and a previously loaded tool on resume with codemode", async () => {
 		const extensions = [createCodemodeExtension({ models: false }), createToolSearchExtension()];
 		const first = await runSession({ tools: ["+codemode", "+tool_search"], extensions, steps: [["tool_search", { query: "refine", limit: 1 }]] });
+		assert.ok(declared(first.requests[0]!).includes("tool_search"));
 		assert.ok(declared(first.requests[1]!).includes("subagent_refine"));
 		const resumed = await runSession({
 			tools: ["+codemode"], extensions, steps: [],
 			sessionManager: SessionManager.inMemory(cwd, undefined, structuredClone(first.sessionManager.getEntries())),
 		});
-		assert.deepEqual(declared(resumed.requests[0]!), declared(first.requests[1]!));
+		assert.deepEqual(getCurrentTools(resumed.requests[0]!), getCurrentTools(first.requests[1]!));
 	});
 
 	it("does not double the codemode note on a pinned older description", async () => {
@@ -231,6 +232,28 @@ describe("rare tools", () => {
 		});
 		assert.match(results[0]!.text, /subagent_status/);
 		assert.doesNotMatch(results[0]!.text, /refine|schedule|mission/i);
+	});
+
+	it("respects a later startup hook that disables tool search but keeps management", async () => {
+		const { requests } = await runSession({
+			tools: ["+tool_search"],
+			extensions: [createToolSearchExtension(), (pi) => pi.on("session_start", () => {
+				pi.setActiveTools(pi.getActiveTools().filter((name) => name !== "tool_search"));
+			})], steps: [],
+		});
+		assert.ok(!declared(requests[0]!).includes("tool_search"));
+	});
+
+	it("does not offer a direct retry to a restricted role", async () => {
+		const { requests, results } = await runSession({
+			tools: ["+codemode"], extensions: [createCodemodeExtension({ models: false }), (pi) => {
+				pi.on("session_start", () => pi.setActiveTools(["codemode", "subagent_status"]));
+			}],
+			steps: [["codemode", { code: 'return await tools.subagent_refine({op:"show", agent:"scout"})' }]],
+		});
+		assert.match(results[0]!.text, /direct-only/);
+		assert.doesNotMatch(results[0]!.text, /Call subagent_refine directly/);
+		assert.deepEqual(declared(requests[1]!), declared(requests[0]!));
 	});
 
 	it("supports management without launch and respects a later removal of tool_search", { timeout: 60_000 }, async () => {
@@ -319,7 +342,7 @@ return [group.tools.join(","), await tools.subagent_agents({}), await tools.suba
 
 	it("appends just the refused tool for a direct retry, even without tool_search", { timeout: 60_000 }, async () => {
 		const params = { op: "show", agent: "reviewer" };
-		const { requests, results } = await runSession({
+		const { requests, results, sessionManager } = await runSession({
 			tools: ["+codemode"], extensions: [createCodemodeExtension({ models: false })],
 			steps: [["codemode", { code: `return await tools.subagent_refine(${JSON.stringify(params)})` }], ["subagent_refine", params]],
 		});
@@ -327,15 +350,14 @@ return [group.tools.join(","), await tools.subagent_agents({}), await tools.suba
 		assert.deepEqual(declared(requests[1]!), [...declared(requests[0]!), "subagent_refine"]);
 		assert.deepEqual(requests[1]!.slice(0, requests[0]!.length), requests[0], "the previous request stays a prefix");
 		assert.match(results[1]!.text, /No refinement overlay exists/);
-	});
-
-	it("keeps tool_search when explicitly enabled alongside codemode", { timeout: 60_000 }, async () => {
-		const { requests } = await runSession({
-			tools: ["+codemode", "+tool_search"], extensions: [createToolSearchExtension(), createCodemodeExtension({ models: false })],
-			steps: [["tool_search", { query: "refine an agent" }]],
+		const restricted = await runSession({
+			sessionManager: SessionManager.inMemory(cwd, undefined, structuredClone(sessionManager.getEntries())),
+			tools: ["+codemode"], steps: [],
+			extensions: [createCodemodeExtension({ models: false }), (pi) => pi.on("session_start", () => {
+				pi.setActiveTools(pi.getActiveTools().filter((name) => name !== "subagent_refine"));
+			})],
 		});
-		assert.ok(declared(requests[0]!).includes("tool_search"));
-		assert.ok(declared(requests[1]!).includes("subagent_refine"));
+		assert.ok(!declared(restricted.requests[0]!).includes("subagent_refine"));
 	});
 
 	const toggle: ExtensionFactory = (pi) => pi.registerTool({

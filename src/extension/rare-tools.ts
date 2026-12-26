@@ -1,10 +1,9 @@
 import { Type, type TSchema } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { DisabledFeatureSurface, SubagentSurfaceFeature } from "../shared/disabled-features.ts";
-import { isSubagentToolName } from "../shared/tool-call.ts";
 import { pinnedDeclarations } from "./declaration-pinning.ts";
 import { SubagentFlatParams } from "./schemas.ts";
-import { registerFronts, scriptPath, str, strict, type Front, type FrontDeps } from "./typed-tools.ts";
+import { managementRegistry, registerFronts, scriptPath, str, strict, type Front, type FrontDeps } from "./typed-tools.ts";
 
 const FLAT: Record<string, TSchema> = SubagentFlatParams.properties;
 
@@ -178,30 +177,36 @@ export function rareFronts(disabled: DisabledFeatureSurface | undefined): Front[
 	return FAMILIES.filter((family) => !family.feature || !disabled?.features.has(family.feature)).map(front);
 }
 
-/** Wait for startup extensions to activate codemode, and restore discovery if it turns off mid-run. */
+/** Set defaults at session startup, before later extensions choose their own tools. */
 export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: DisabledFeatureSurface | undefined): void {
 	const names = registerFronts(pi, rareFronts(disabled), deps);
-	// Only supply a fallback at startup or when codemode goes away. Don't undo a later tool selection.
-	let hadCodemode: boolean | undefined;
-	const ensureDiscovery = () => {
-		const active = pi.getActiveTools();
-		const previous = hadCodemode;
-		hadCodemode = active.includes("codemode");
-		if (previous !== undefined && (!previous || hadCodemode)) return;
-		// Some Pi hosts resume with the default tools, not the recorded loadout.
-		const prior = hadCodemode ? pinnedDeclarations(pi) : undefined;
-		if (hadCodemode && !prior?.size) return;
-		const registered = new Set(pi.getAllTools().map((tool) => tool.name));
-		// A role can narrow management as well as turn off codemode. Never expand such a selection.
-		for (const name of registered) {
-			if (name !== "subagent" && isSubagentToolName(name) && !active.includes(name)) return;
-		}
-		const wanted = prior
-			? [...prior.keys()].filter((name) => name === "tool_search" || names.includes(name))
-			: registered.has("tool_search") ? ["tool_search"] : names;
-		const missing = wanted.filter((name) => !active.includes(name) && registered.has(name));
-		if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
+	let hadCodemode = false;
+	let provisional: string[] = [];
+	const addDiscovery = (active: string[], resume = false): string[] => {
+		const registered = managementRegistry(pi, active);
+		if (!registered) return [];
+		const previous = resume ? pinnedDeclarations(pi) : undefined;
+		const wanted = previous ? [...previous.keys()].filter((name) => name === "tool_search" || names.includes(name)) : [];
+		if (!active.includes("codemode")) wanted.push(...(registered.has("tool_search") ? ["tool_search"] : names));
+		const added = [...new Set(wanted)].filter((name) => !active.includes(name) && registered.has(name));
+		if (added.length) pi.setActiveTools([...active, ...added]);
+		return added.filter((name) => !previous?.has(name));
 	};
-	pi.on("before_agent_start", ensureDiscovery);
-	pi.on("turn_end", ensureDiscovery);
+	pi.on("session_start", () => {
+		const active = pi.getActiveTools();
+		if (!active) return;
+		hadCodemode = active.includes("codemode");
+		provisional = addDiscovery(active, true);
+	});
+	const update = () => {
+		const active = pi.getActiveTools();
+		const codemode = active.includes("codemode");
+		// A later startup hook may have enabled codemode. Withdraw only our own fallback.
+		if (codemode && provisional.length) pi.setActiveTools(active.filter((name) => !provisional.includes(name)));
+		if (hadCodemode && !codemode) addDiscovery(active);
+		provisional = [];
+		hadCodemode = codemode;
+	};
+	pi.on("before_agent_start", update);
+	pi.on("turn_end", update);
 }
