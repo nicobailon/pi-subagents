@@ -6,7 +6,7 @@ import { authorityConfirmTitle, managementActionAuthority, type AuthorityPolicyC
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import { isSubagentToolName } from "../shared/tool-call.ts";
 import type { Details } from "../shared/types.ts";
-import { pinnedDeclarations, registerPinnedTool } from "./declaration-pinning.ts";
+import { registerPinnedTool } from "./declaration-pinning.ts";
 import { finalizeToolResult } from "./tool-result.ts";
 
 /**
@@ -133,19 +133,6 @@ const SUBAGENTS_NAMESPACE: ToolNamespace = {
 /** Registers the fronts; returns their names. */
 export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps: FrontDeps): string[] {
 	const names = new Set(fronts.map((front) => front.name));
-	let namespace: ToolNamespace | undefined = SUBAGENTS_NAMESPACE;
-	if (names.has("subagent")) {
-		// Older Pi embeds the entire catalog in the codemode declaration in `only` mode.
-		// Keep an existing ungrouped catalog intact instead of invalidating the prompt cache.
-		const keepCatalog = () => {
-			const recorded = pinnedDeclarations(pi);
-			const catalog = recorded?.get("codemode")?.description ?? "";
-			const inline = catalog.includes("Nested tools:") && !recorded?.get("subagent")?.description.includes("Codemode:");
-			namespace = inline && !catalog.includes("## subagents") ? undefined : SUBAGENTS_NAMESPACE;
-		};
-		pi.on("session_start", keepCatalog);
-		pi.on("session_tree", keepCatalog);
-	}
 	// Codemode runs a script's tool calls as nested calls of its own; they arrive with a parent call id.
 	const nestedCallIds = new Set<string>();
 	pi.on("tool_call", (event) => {
@@ -181,7 +168,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 			description: front.description,
 			parameters: front.parameters,
 			exposure: front.exposure,
-			get namespace() { return namespace; },
+			namespace: SUBAGENTS_NAMESPACE,
 			...(front.annotations ? { annotations: front.annotations } : {}),
 			...(front.outputSchema ? { outputSchema: front.outputSchema } : {}),
 			...(front.prepareLoadout ? { prepareLoadout: front.prepareLoadout } : {}),
