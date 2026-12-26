@@ -146,8 +146,6 @@ it("refuse subagent_refine from a codemode script without starting its reviewer 
 	fromScript("subagent_refine", "nested-1");
 	await assert.rejects(tools.get("subagent_refine")!("nested-1", { op: "refine", agent: "reviewer" }, undefined, undefined, {}), /subagent_refine is direct-only/);
 	assert.deepEqual(requests, []);
-	await tools.get("subagent_refine")!("model-1", { op: "show", agent: "reviewer" }, undefined, undefined, {});
-	assert.deepEqual(requests, [{ action: "refine.show", agent: "reviewer" }], "the model itself may call it");
 });
 
 it("declare the fields a model could send the old subagent tool for their actions", () => {

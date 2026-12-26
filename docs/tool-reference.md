@@ -111,7 +111,7 @@ A codemode script gets `{ runIds: string[], background: boolean, text: string }`
 
 `subagent` refuses calls in 0.90's shape before anything runs:
 
-- With `action`: `subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have their own subagent_* tools; find them with searchTools in codemode or tool_search ("schedule").` The text is the same whether or not Pi has tool search.
+- With `action`: the error names the replacement tools and explains how to find rarely used ones with `searchTools` in codemode or `tool_search`.
 - With `workflow` or `args`: `subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.` When workflow scripts are turned off, `subagent_workflow` is not there, so the text ends `…pass tasks:[{agent, task}], or steps in order as options.chain.` instead.
 - Any other unknown field gets Pi's own validation error.
 
