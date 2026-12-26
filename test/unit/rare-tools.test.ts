@@ -185,6 +185,23 @@ describe("rare tools", () => {
 		assert.match(listed!.text, /nightly/);
 	});
 
+	it("does not undo a live tool restriction at startup", async () => {
+		const { requests } = await runSession({
+			extensions: [createToolSearchExtension(), (pi) => pi.on("before_agent_start", () => pi.setActiveTools(["subagent_status"]))],
+			steps: [],
+		});
+		assert.deepEqual(declared(requests[0]!), ["subagent_status"]);
+	});
+
+	it("does not add discovery when switching from codemode to a restricted tool set", async () => {
+		const { requests } = await runSession({
+			tools: ["+codemode"],
+			extensions: [createCodemodeExtension({ models: false }), (pi) => pi.on("tool_result", () => pi.setActiveTools(["subagent_status"]))],
+			steps: [["codemode", { code: "return 1" }]],
+		});
+		assert.deepEqual(declared(requests[1]!), ["subagent_status"]);
+	});
+
 	it("supports management without launch and respects a later removal of tool_search", { timeout: 60_000 }, async () => {
 		const { requests } = await runSession({
 			extensions: [createToolSearchExtension(), (pi) => {
@@ -228,16 +245,21 @@ describe("rare tools", () => {
 	});
 
 	it("refuse a codemode script's schedule create when the authority policy asks the user to confirm", { timeout: 60_000 }, async () => {
+		const params = { op: "create", name: "refused-nightly", file: "nightly.js", every: "day", at: "09:00", timezone: "UTC" };
 		const { requests, results } = await runSession({
 			config: { authorityPolicy: { scheduleCreate: "confirm" } },
 			extensions: [createCodemodeExtension({ models: false }), (pi) => pi.on("session_start", () => pi.setActiveTools([...pi.getActiveTools(), "codemode"]))],
-			steps: [["codemode", { code: `let refusal = "ran";
-try { await tools.subagent_schedule({ op: "create", name: "refused-nightly", file: "nightly.js", every: "day", at: "09:00", timezone: "UTC" }); } catch (error) { refusal = String(error.message); }
-return refusal + "\\n" + await tools.subagent_schedule({ op: "list" });` }]],
+			steps: [
+				["codemode", { code: `return await tools.subagent_schedule(${JSON.stringify(params)})` }],
+				["subagent_schedule", params],
+				["subagent_schedule", { op: "list" }],
+			],
 		});
-		assert.match(results[0]!.text, /subagent_schedule create cannot run from a codemode script: authorityPolicy\.scheduleCreate is "confirm"/);
+		assert.match(results[0]!.text, /authorityPolicy\.scheduleCreate is "confirm"/);
 		assert.deepEqual(declared(requests[1]!), [...declared(requests[0]!), "subagent_schedule"]);
-		assert.doesNotMatch(results[0]!.text, /refused-nightly/, "no schedule was stored");
+		assert.match(results[1]!.text, /requires user confirmation.*no interactive UI/);
+		assert.equal(results[2]!.isError, false);
+		assert.doesNotMatch(results[2]!.text, /refused-nightly/, "no schedule was stored");
 	});
 });
 

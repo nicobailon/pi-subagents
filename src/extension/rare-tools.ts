@@ -1,6 +1,7 @@
 import { Type, type TSchema } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { DisabledFeatureSurface, SubagentSurfaceFeature } from "../shared/disabled-features.ts";
+import { isSubagentToolName } from "../shared/tool-call.ts";
 import { SubagentFlatParams } from "./schemas.ts";
 import { registerFronts, scriptPath, str, strict, type Front, type FrontDeps } from "./typed-tools.ts";
 
@@ -181,20 +182,18 @@ export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: D
 	const names = registerFronts(pi, rareFronts(disabled), deps);
 	// Only supply a fallback at startup or when codemode goes away. Don't undo a later tool selection.
 	let hadCodemode: boolean | undefined;
-	const fallback = (active: string[]) => {
+	const ensureDiscovery = () => {
+		const active = pi.getActiveTools();
 		const previous = hadCodemode;
 		hadCodemode = active.includes("codemode");
-		if (hadCodemode || previous === false || active.includes("tool_search")) return [];
+		if (hadCodemode || previous === false || active.includes("tool_search")) return;
+		// A role can narrow management as well as turn off codemode. Never expand such a selection.
 		const registered = pi.getAllTools();
-		if (registered.some((tool) => tool.name === "tool_search")) return ["tool_search"];
-		return names.filter((name) => !active.includes(name));
-	};
-	pi.on("before_agent_start", ({ systemPromptOptions: { selectedTools } }) => {
-		selectedTools.push(...fallback(selectedTools));
-	});
-	pi.on("turn_end", () => {
-		const active = pi.getActiveTools();
-		const missing = fallback(active);
+		if (registered.some(({ name }) => name !== "subagent" && isSubagentToolName(name) && !active.includes(name))) return;
+		const wanted = registered.some(({ name }) => name === "tool_search") ? ["tool_search"] : names;
+		const missing = wanted.filter((name) => !active.includes(name));
 		if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
-	});
+	};
+	pi.on("before_agent_start", ensureDiscovery);
+	pi.on("turn_end", ensureDiscovery);
 }
