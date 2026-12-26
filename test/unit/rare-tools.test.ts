@@ -200,6 +200,29 @@ describe("rare tools", () => {
 		assert.deepEqual(declared(requests[1]!), ["subagent_status"]);
 	});
 
+	it("keeps search and a previously loaded tool on resume with codemode", async () => {
+		const extensions = [createCodemodeExtension({ models: false }), createToolSearchExtension()];
+		const first = await runSession({ tools: ["+codemode", "+tool_search"], extensions, steps: [["tool_search", { query: "refine", limit: 1 }]] });
+		assert.ok(declared(first.requests[1]!).includes("subagent_refine"));
+		const resumed = await runSession({
+			tools: ["+codemode"], extensions, steps: [],
+			sessionManager: SessionManager.inMemory(cwd, undefined, structuredClone(first.sessionManager.getEntries())),
+		});
+		assert.deepEqual(declared(resumed.requests[0]!), declared(first.requests[1]!));
+	});
+
+	it("does not double the codemode note on a pinned older description", async () => {
+		const options = { tools: ["+codemode", "+subagent_refine"], extensions: [createCodemodeExtension({ models: false })], steps: [] };
+		const first = await runSession(options);
+		const entries = structuredClone(first.sessionManager.getEntries());
+		const entry = entries.find((item) => item.type === "message" && item.message.role === "system" && item.message.toolsAdded?.some((tool) => tool.name === "subagent_refine"));
+		assert.ok(entry?.type === "message" && entry.message.role === "system");
+		const refine = entry.message.toolsAdded!.find((tool) => tool.name === "subagent_refine")!;
+		refine.description = refine.description.replace(/^[^\n]+/, "Previous description.");
+		const resumed = await runSession({ ...options, sessionManager: SessionManager.inMemory(cwd, undefined, entries) });
+		assert.equal(getCurrentTools(resumed.requests[0]!).find((tool) => tool.name === "subagent_refine")!.description, refine.description);
+	});
+
 	it("supports management without launch and respects a later removal of tool_search", { timeout: 60_000 }, async () => {
 		const { requests } = await runSession({
 			extensions: [createToolSearchExtension(), (pi) => {

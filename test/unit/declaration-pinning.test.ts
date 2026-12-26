@@ -125,7 +125,7 @@ it("pins a tool description without the note a host appends to it, so the note i
 		assert.ok(system?.type === "message" && system.message.role === "system");
 		system.message.toolsAdded!.find((tool) => tool.name === name)!.description = `Older ${name} description.` + note + note;
 		const [cleaned] = await run(SessionManager.inMemory(cwd, undefined, polluted), [fauxAssistantMessage("ok")]);
-		assert.equal(declaredTool(cleaned!).description, `Older ${name} description.` + note);
+		assert.equal(declaredTool(cleaned!).description, `Older ${name} description.`);
 	} finally {
 		dispose();
 	}

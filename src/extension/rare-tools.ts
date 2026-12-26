@@ -2,6 +2,7 @@ import { Type, type TSchema } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { DisabledFeatureSurface, SubagentSurfaceFeature } from "../shared/disabled-features.ts";
 import { isSubagentToolName } from "../shared/tool-call.ts";
+import { pinnedDeclarations } from "./declaration-pinning.ts";
 import { SubagentFlatParams } from "./schemas.ts";
 import { registerFronts, scriptPath, str, strict, type Front, type FrontDeps } from "./typed-tools.ts";
 
@@ -186,12 +187,19 @@ export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: D
 		const active = pi.getActiveTools();
 		const previous = hadCodemode;
 		hadCodemode = active.includes("codemode");
-		if (hadCodemode || previous === false || active.includes("tool_search")) return;
+		if (previous !== undefined && (!previous || hadCodemode)) return;
+		// Some Pi hosts resume with the default tools, not the recorded loadout.
+		const prior = hadCodemode ? pinnedDeclarations(pi) : undefined;
+		if (hadCodemode && !prior?.size) return;
+		const registered = new Set(pi.getAllTools().map((tool) => tool.name));
 		// A role can narrow management as well as turn off codemode. Never expand such a selection.
-		const registered = pi.getAllTools();
-		if (registered.some(({ name }) => name !== "subagent" && isSubagentToolName(name) && !active.includes(name))) return;
-		const wanted = registered.some(({ name }) => name === "tool_search") ? ["tool_search"] : names;
-		const missing = wanted.filter((name) => !active.includes(name));
+		for (const name of registered) {
+			if (name !== "subagent" && isSubagentToolName(name) && !active.includes(name)) return;
+		}
+		const wanted = prior
+			? [...prior.keys()].filter((name) => name === "tool_search" || names.includes(name))
+			: registered.has("tool_search") ? ["tool_search"] : names;
+		const missing = wanted.filter((name) => !active.includes(name) && registered.has(name));
 		if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
 	};
 	pi.on("before_agent_start", ensureDiscovery);
