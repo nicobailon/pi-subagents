@@ -25,7 +25,8 @@ import { parseMemoryFrontmatter } from "./agent-memory.ts";
 import { validateAcceptanceInput } from "../runs/shared/acceptance.ts";
 import { validatePermissionRules, type PermissionRules } from "../runs/shared/permissions.ts";
 import { parseThinkingLevel, type ThinkingLevel } from "../shared/thinking-ceiling.ts";
-import { THINKING_LEVELS } from "../shared/model-info.ts";
+import { INHERIT_THINKING, THINKING_SETTINGS } from "../shared/model-info.ts";
+import { agentDefinitionDigest } from "../shared/launch-contract.ts";
 import { normalizeCapabilityCeilingAllowedAgents } from "../runs/shared/capability-ceiling.ts";
 import { toolCall } from "../shared/tool-call.ts";
 
@@ -1167,9 +1168,9 @@ function parseBuiltinOverrideEntry(
 	}
 
 	if ("thinking" in input) {
-		const level = THINKING_LEVELS.find((candidate) => candidate === input.thinking);
-		if (level !== undefined || input.thinking === false) override.thinking = level ?? false;
-		else throw new Error(`Builtin override '${name}' in '${filePath}' has invalid 'thinking'; expected one of ${THINKING_LEVELS.join(", ")}, or false.`);
+		const setting = THINKING_SETTINGS.find((candidate) => candidate === input.thinking);
+		if (setting !== undefined || input.thinking === false) override.thinking = setting ?? false;
+		else throw new Error(`Builtin override '${name}' in '${filePath}' has invalid 'thinking'; expected one of ${THINKING_SETTINGS.join(", ")}, or false.`);
 	}
 
 	if ("systemPromptMode" in input) {
@@ -1527,6 +1528,22 @@ function applySubagentDefaultThinking(agents: AgentConfig[], defaultThinking: st
 		if (frontmatterFields) agentFrontmatterFields.set(next, frontmatterFields);
 		return next;
 	});
+}
+
+/**
+ * Gives agents set to `thinking: "inherit"` the launching session's current level. Discovery is cached, so this
+ * runs on every lookup and a level change reaches the next launch. The level belongs to that launch, not to the
+ * agent's definition, so the definition digest is taken first.
+ */
+export function resolveInheritedThinking<T extends { agents: AgentConfig[] }>(discovered: T, currentLevel: () => ThinkingLevel): T {
+	if (!discovered.agents.some((agent) => agent.thinking === INHERIT_THINKING)) return discovered;
+	const thinking = currentLevel();
+	return {
+		...discovered,
+		agents: discovered.agents.map((agent) => agent.thinking === INHERIT_THINKING
+			? { ...agent, definitionDigest: agentDefinitionDigest(agent), thinking }
+			: agent),
+	};
 }
 
 function resolveSubagentMaxThinking(

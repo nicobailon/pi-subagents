@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { discoverAgents } from "../agents/agents.ts";
+import { discoverAgents, resolveInheritedThinking } from "../agents/agents.ts";
 import { getArtifactsDir } from "../shared/artifacts.ts";
 import { createSubagentExecutor } from "../runs/foreground/subagent-executor.ts";
 import { restoreForegroundRunHistory } from "../runs/foreground/foreground-history.ts";
@@ -207,7 +207,7 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		tempArtifactsDir: getArtifactsDir(null),
 		getSubagentSessionRoot,
 		expandTilde,
-		discoverAgents,
+		discoverAgents: (...args) => resolveInheritedThinking(discoverAgents(...args), () => pi.getThinkingLevel()),
 		allowMutatingManagementActions: false,
 		childRuntime: childConfig,
 		activateSupervisorTransport: supervisorChannel.activateTransport,

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Children can follow the parent session's thinking level. Set `subagents.defaultThinking`, an agent's `agentOverrides.<name>.thinking` or its `thinking` frontmatter to `"inherit"`, and each child starts at the level the parent has when it launches it. Before, a child with no level of its own started at Pi's saved default, so switching the parent to `xhigh` or `medium` did not change the children it launched next. Running and resumed children keep their level, and `maxThinking` still applies. The `/subagents` thinking picker offers `inherit`; its first choice, which clears the setting, is now called `Default`. Extensions that use preflight can pass `parentThinking`. See [models](docs/models.md#thinking-level-defaults). Thanks to [@samueldotfr](https://github.com/samueldotfr) for the request (#3602).
+
 ### Fixed
 
 - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).

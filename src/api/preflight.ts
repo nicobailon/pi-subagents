@@ -11,7 +11,7 @@ import { applyThinkingSuffix, resolvePiLaunchToolPlan, type PiLaunchToolPlan } f
 import { buildEffectiveSystemPrompt } from "../runs/shared/effective-system-prompt.ts";
 import { normalizeSingleOutputOverride, resolveSingleOutputPath } from "../runs/shared/single-output.ts";
 import { getArtifactPaths, getArtifactsDir } from "../shared/artifacts.ts";
-import { findModelInfo, resolveEffectiveThinking } from "../shared/model-info.ts";
+import { findModelInfo, INHERIT_THINKING, resolveEffectiveThinking } from "../shared/model-info.ts";
 import { assertThinkingWithinCeiling, intersectThinkingCeilings, type ThinkingLevel } from "../shared/thinking-ceiling.ts";
 import { SUBAGENT_LIFECYCLE_ARTIFACT_VERSION, type ArtifactDirPreference, type ArtifactPaths, type IntercomBridgeConfig, type IntercomBridgeMode, type JsonSchemaObject, type OutputMode } from "../shared/types.ts";
 import { capabilityCeilingAgentRestrictionMessage, intersectSubagentCapabilityCeilings, type ResolvedSubagentCapabilityCeiling, type SubagentCapabilityAudit } from "../runs/shared/capability-ceiling.ts";
@@ -72,6 +72,8 @@ export interface SubagentLaunchContractInput {
 	thinkingCeiling?: ThinkingLevel;
 	inheritedThinkingCeiling?: ThinkingLevel;
 	parentModel?: ParentModel;
+	/** The parent session's current level (`pi.getThinkingLevel()`), which an agent set to `thinking: "inherit"` launches at. */
+	parentThinking?: ThinkingLevel;
 	/** Scoped-model snapshot (`provider/id` strings); drives the `scoped` allow token. Omitting it degrades `scoped` to `inherit`, so callers comparing preflight with execution must pass the session snapshot. */
 	scopedModelIds?: readonly string[];
 	availableModels?: ReadonlyArray<AvailableModelInfo | { provider: string; id: string; fullId?: string; reasoning?: boolean }>;
@@ -385,6 +387,7 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 	if (resolvedSkills.missing.length > 0) diagnostics.push({ code: "missing_skill", severity: "error", message: `Missing skills: ${resolvedSkills.missing.join(", ")}` });
 
 	const externalRunner = agent.runner?.type === "external-cli" || agent.runner?.type === "external-job";
+	const claudeCode = agent.runner?.type === "external-cli" && isClaudeCodeAdapterId(agent.runner.adapter);
 	// Machine placement has no preflight input; execution enforces it. Preview the runner-type admission here.
 	try {
 		assertRequiredChildExtensionsAdmitted([resolveRequiredChildExtensions(input.parentSessionId)], { agent: agent.name, runnerType: agent.runner?.type });
@@ -409,7 +412,11 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 			source: modelOrigin === "explicit" ? "explicit" : "inherited",
 			knownProviders: input.knownProviders,
 		});
-	const effectiveThinkingConfig = input.thinking !== undefined ? input.thinking : agent.thinking;
+	const configuredThinking = input.thinking !== undefined ? input.thinking : agent.thinking;
+	const effectiveThinkingConfig = configuredThinking === INHERIT_THINKING ? input.parentThinking : configuredThinking;
+	if (configuredThinking === INHERIT_THINKING && input.parentThinking === undefined && (!externalRunner || claudeCode)) {
+		diagnostics.push({ code: "host_required", severity: "host-required", message: `No parentThinking was supplied; the thinking level agent '${agent.name}' inherits is neither resolved nor checked against a ceiling.` });
+	}
 	const thinkingCeiling = externalRunner ? undefined : intersectThinkingCeilings(
 		discovered.maxThinking,
 		input.thinkingCeiling,
@@ -433,7 +440,7 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 	// The Claude Code adapters accept a model and a level that never become a Pi child
 	// model, so validate has to run the same two checks the launch runs, or validate
 	// would report ok for a launch that then fails.
-	if (agent.runner?.type === "external-cli" && isClaudeCodeAdapterId(agent.runner.adapter)) {
+	if (claudeCode) {
 		try {
 			const override = resolveClaudeCodeOverride({
 				model: typeof input.model === "string" ? input.model : undefined,

@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { registerSubagentCapabilityCeiling, resolveSubagentCapabilityCeiling } from "../../src/api/capability-ceiling.ts";
 import { registerRequiredChildExtensions } from "../../src/api/required-child-extensions.ts";
-import { resolveSubagentLaunchContract, SUBAGENT_LAUNCH_CONTRACT_VERSION } from "../../src/api/preflight.ts";
+import { resolveSubagentLaunchContract, SUBAGENT_LAUNCH_CONTRACT_VERSION, type SubagentLaunchContract } from "../../src/api/preflight.ts";
 import { clearSkillCache } from "../../src/agents/skills.ts";
 import { computeMcpServerHash } from "../../src/runs/shared/mcp-direct-tool-allowlist.ts";
 import { TEMP_ARTIFACTS_DIR } from "../../src/shared/types.ts";
@@ -385,6 +385,39 @@ Worker.
 		if (!rejected.ok) {
 			assert.equal(rejected.code, "thinking_ceiling");
 			assert.match(rejected.message, /max.*xhigh.*worker/);
+		}
+	});
+
+	const asksForParentThinking = (contract: SubagentLaunchContract) => contract.diagnostics
+		.some((diagnostic) => diagnostic.code === "host_required" && /No parentThinking was supplied/.test(diagnostic.message));
+
+	it("binds an inheriting agent to parentThinking, and says so when the host leaves it out", async () => {
+		const cwd = path.join(tempDir, "inherit-repo");
+		writeAgent(path.join(cwd, ".pi", "agents", "worker.md"), `---\nname: worker\ndescription: Project worker\nmodel: test/worker\nthinking: inherit\n---\nWorker.\n`);
+		const contractAt = async (parentThinking?: "high" | "low") => {
+			const result = await resolveSubagentLaunchContract({ agent: "worker", cwd, task: "Inspect", parentThinking, availableModels: [{ provider: "test", id: "worker", fullId: "test/worker" }] });
+			assert.ok(result.ok);
+			return result.contract;
+		};
+		const [high, low, unbound] = [await contractAt("high"), await contractAt("low"), await contractAt()];
+		assert.deepEqual([high.thinking, low.thinking, unbound.thinking], ["high", "low", undefined]);
+		assert.notEqual(high.launchContractDigest, low.launchContractDigest);
+		assert.equal(high.agent.definitionDigest, low.agent.definitionDigest);
+		assert.deepEqual([high, low, unbound].map(asksForParentThinking), [false, false, true]);
+	});
+
+	it("checks the level a Claude Code agent inherits, and asks for none from a runner without levels", async () => {
+		const cwd = path.join(tempDir, "cc-inherit-repo");
+		writeJson(path.join(cwd, ".pi", "settings.json"), { subagents: { defaultThinking: "inherit", maxThinking: "medium" } });
+		writeAgent(path.join(cwd, ".pi", "agents", "cc.md"), `---\nname: cc\ndescription: Claude Code agent\nrunner:\n  type: external-cli\n  adapter: claude-code\n  command: claude\n---\nReview.\n`);
+		assert.equal((await resolveSubagentLaunchContract({ agent: "cc", cwd, parentThinking: "medium" })).ok, true);
+		const refused = await resolveSubagentLaunchContract({ agent: "cc", cwd, parentThinking: "high" });
+		assert.ok(!refused.ok);
+		assert.equal(refused.code, "thinking_ceiling");
+		for (const [agent, asks] of [["cc", true], ["codex-exec", false]] as const) {
+			const unbound = await resolveSubagentLaunchContract({ agent, cwd });
+			assert.ok(unbound.ok);
+			assert.equal(asksForParentThinking(unbound.contract), asks, agent);
 		}
 	});
 

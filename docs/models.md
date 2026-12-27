@@ -126,6 +126,25 @@ Set `subagents.defaultThinking` to give builtin, package, user, and project agen
 }
 ```
 
+An agent with no level from any of these starts at Pi's saved default, which does not change when you switch the parent session's level. To make children follow the parent, set the level to `"inherit"`, as `model: "inherit"` does for the model:
+
+```json
+{
+  "subagents": {
+    "defaultThinking": "inherit",
+    "agentOverrides": {
+      "worker": { "thinking": "inherit" }
+    }
+  }
+}
+```
+
+- Each child starts at the level the parent session has when that child launches, including later children of a running workflow. A nested child takes the level of the child that launched it.
+- Switching the parent's level changes later launches only. Running children keep their level, and so does a child you resume.
+- `defaultThinking` only fills agents without their own `thinking`. The builtin `worker`, `reviewer`, `oracle`, `scout`, `researcher` and `evidence-auditor` set one, so each needs `"inherit"` in `agentOverrides` to follow the parent. Agent frontmatter accepts `thinking: inherit` too.
+- A parent on a model without thinking is at `off`, and so are the Pi children that inherit from it. For Claude Code, `off` means no `--effort` flag, so it uses its own default.
+- `maxThinking`, below, still applies: a launch is refused while the parent's level is above it.
+
 If your provider rejects model IDs with thinking suffixes, set `subagents.disableThinking: true` in user or project settings. That clears bundled builtin thinking defaults in one place. An explicit higher-precedence `agentOverrides.<name>.thinking` value can opt a role back in or replace custom-agent frontmatter thinking.
 
 ### Thinking ceiling

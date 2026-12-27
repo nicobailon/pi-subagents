@@ -29,7 +29,7 @@ import {
 	buildProactiveSkillSubagentRecommendationLines,
 } from "./proactive-skills.ts";
 import { parseFrontmatter, parseUnquotedList } from "./frontmatter.ts";
-import { resolveEffectiveThinking, THINKING_LEVELS, toModelInfo } from "../shared/model-info.ts";
+import { INHERIT_THINKING, resolveEffectiveThinking, THINKING_SETTINGS, toModelInfo } from "../shared/model-info.ts";
 import { isUnavailableSubagentModel, knownModelProviders, resolveSubagentModelOverride, type ParentModel } from "../runs/shared/model-resolution.ts";
 import { validateToolBudgetConfig } from "../runs/shared/tool-budget.ts";
 import { resolveEffectiveAcceptance, validateAcceptanceInput } from "../runs/shared/acceptance.ts";
@@ -512,10 +512,10 @@ function applyAgentConfig(target: AgentConfig, cfg: Record<string, unknown>): st
 	}
 	if (hasKey(cfg, "thinking")) {
 		const thinking = typeof cfg.thinking === "string" ? cfg.thinking.trim() : cfg.thinking;
-		const level = THINKING_LEVELS.find((candidate) => candidate === thinking);
+		const setting = THINKING_SETTINGS.find((candidate) => candidate === thinking);
 		if (thinking === false || thinking === "") delete target.thinking;
-		else if (level) target.thinking = level;
-		else return `config.thinking must be one of ${THINKING_LEVELS.join(", ")}, or false when provided.`;
+		else if (setting) target.thinking = setting;
+		else return `config.thinking must be one of ${THINKING_SETTINGS.join(", ")}, or false when provided.`;
 	}
 	if (hasKey(cfg, "systemPromptMode")) {
 		if (cfg.systemPromptMode === "append" || cfg.systemPromptMode === "replace") target.systemPromptMode = cfg.systemPromptMode;
@@ -909,7 +909,7 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 		const shownModel = resolvedModel === undefined ? "(unresolved)"
 			: (agent.runner?.type ?? "pi") === "pi" && isUnavailableSubagentModel(agent.model, availableModels, agent.modelProvider ?? preferredProvider, knownProviders) ? `${resolvedModel} ${UNAVAILABLE_MODEL_MARKER}` : resolvedModel;
 		const effectiveThinking = resolveEffectiveThinking(resolvedModel, agent.thinking)
-			?? (agent.thinking === false ? "off" : undefined);
+			?? (agent.thinking === false ? "off" : agent.thinking === INHERIT_THINKING ? INHERIT_THINKING : undefined);
 		const source = `${formatModelSource(agent, currentModel)}${agent.disabled ? "; disabled" : ""}${isAgentAllowedByCapabilityCeiling(agent.name, capabilityCeiling) ? "" : "; restricted"}`;
 		if (requestedAgent) {
 			lines.push(`Agent: ${requestedAgent}`);
