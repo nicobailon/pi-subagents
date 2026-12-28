@@ -922,18 +922,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			writeFiles: [{ path: "input.md", content: "changed by retained child\n" }],
 		});
 
-		const task = [
-			"You are reviving a previous subagent conversation.",
-			"",
-			"Original run: source-run",
-			"Original agent: worker",
-			"Original session file: /tmp/source-session.jsonl",
-			"",
-			"Use the stored session context as background. Answer the orchestrator's follow-up below. Do not assume the original child session is still running.",
-			"",
-			"Follow-up:",
-			"Implementation challenge pass 1 for the accepted candidate. Reconsider it and implement any better current-scope change.",
-		].join("\n");
+		const task = "Implementation challenge pass 1 for the accepted candidate. Reconsider it and implement any better current-scope change.";
 		const id = `async-missing-handoff-guard-${Date.now().toString(36)}`;
 		try {
 			await executeAsyncSingle(id, {

@@ -743,18 +743,3 @@ export function applySteeringRecoveryAgentConfig(agentConfig: AgentConfig, descr
 		launcher: descriptor.launcher === undefined ? agentConfig.launcher : descriptor.launcher ?? undefined,
 	};
 }
-
-export function buildRevivedAsyncTask(target: AsyncResumeTarget, message: string): string {
-	return [
-		"You are reviving a previous subagent conversation.",
-		"",
-		`Original run: ${target.runId}`,
-		`Original agent: ${target.agent}`,
-		target.sessionFile ? `Original session file: ${target.sessionFile}` : undefined,
-		"",
-		"Use the stored session context as background. Answer the orchestrator's follow-up below. Do not assume the original child session is still running.",
-		"",
-		"Follow-up:",
-		message,
-	].filter((line): line is string => line !== undefined).join("\n");
-}
