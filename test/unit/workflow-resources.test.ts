@@ -5,6 +5,7 @@ import {
 	authorizeWorkflowResourceHost,
 	consumeWorkflowResourcePermit,
 } from "../../src/shared/workflow-child-permit.ts";
+import type { SingleResult } from "../../src/shared/types.ts";
 import { resolveWorkflowResource } from "../../src/workflows/workflow-resources.ts";
 import { runWorkflowScript, WorkflowScriptError } from "../../src/workflows/scripted-workflow.ts";
 
@@ -187,6 +188,49 @@ describe("named workflow resources", () => {
 		assert.equal(errorFor({ output: "reviews/a.md" }), "workflow 'parallel' args.tasks[0] contains unsupported fields: output. Each tasks item accepts agent and task, plus optional cwd, model and label. For one shared output, set output on the subagent call itself: the workflow result is written there and each child gets its own file beside it. For exact or different per-child paths, use subagent_workflow with runs.all items. Do not drop output if you need durable child files. No child was launched.");
 		assert.equal(errorFor({ worktree: true }), "workflow 'parallel' args.tasks[0] contains unsupported fields: worktree. Each tasks item accepts agent and task, plus optional cwd, model and label. Set worktree on the subagent call itself to give every child the same value; for different values per child, use subagent_workflow with runs.all items. No child was launched.");
 		assert.equal(errorFor({ count: 2 }), "workflow 'parallel' args.tasks[0] contains unsupported fields: count. Each tasks item accepts agent and task, plus optional cwd, model and label. No child was launched.");
+	});
+
+	it("retries only the empty length stop once, preserving sibling results and both attempts", async () => {
+		const model = "provider/model:max";
+		const tasks = [{ agent: "a", task: "first" }, { agent: "b", task: "second", model, cwd: "/work", label: "Review" }];
+		const error = 'Subagent produced no output after terminal assistant stopReason "length".';
+		const detail = { error, model, usage: { turns: 1 }, acceptance: { inferredReason: ["declared read-only acceptance role"] } };
+		const calls: string[] = [];
+		function run(options: Record<string, unknown>, changes = {}, failAgain = false) {
+			calls.length = 0;
+			const resolved = resolveWorkflowResource("parallel", { tasks, ...options });
+			assert.ok(resolved.ok);
+			return runWorkflowScript({
+				script: resolved.resource.script,
+				async launch(key, input) {
+					calls.push(key);
+					if (key === "task-2-retry") assert.deepEqual(input, { ...tasks[1], model: "provider/model:xhigh" });
+					if (key === "task-2" || failAgain && key === "task-2-retry") return {
+						key, ok: false, error, output: error, artifactPaths: [], resolvedContext: "fresh" as const,
+						results: [detail as SingleResult], ...changes,
+					};
+					return { key, ok: true, output: key, artifactPaths: [] };
+				},
+				async status() { throw new Error("unexpected status"); },
+			});
+		}
+		const enabled = { retryEmptyLength: true };
+		const result = await run(enabled);
+		assert.deepEqual(calls, ["task-1", "task-2", "task-2-retry"]);
+		assert.equal(result.children.length, 3);
+		assert.deepEqual(result.value, { ok: true, children: [
+			{ key: "task-1", agent: "a", ok: true, output: "task-1" },
+			{ key: "task-2", agent: "b", ok: true, output: "task-2-retry" },
+		] });
+		await assert.rejects(run(enabled, {}, true), /tasks failed/);
+		assert.equal(calls.length, 3);
+		await assert.rejects(run({}), /tasks failed/);
+		assert.equal(calls.length, 2);
+		for (const changes of [{ output: "partial" }, { resolvedContext: "fork" }, { results: [{ ...detail, acceptance: {} }] }, { results: [{ ...detail, usage: { turns: 2 } }] }]) {
+			await assert.rejects(run(enabled, changes), /tasks failed/);
+			assert.equal(calls.length, 2);
+		}
+		assert.equal(resolveWorkflowResource("parallel", { tasks, retryEmptyLength: "false" }).ok, false);
 	});
 
 	it("passes optional per-child cwd, model and label from parallel args.tasks to each launch as data", async () => {

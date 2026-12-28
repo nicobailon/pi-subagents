@@ -75,6 +75,7 @@ These go in `subagent`'s `options`. A key turned off by [`disabledFeatures`](con
 | `fast` | boolean | unset | `true` requests the faster OpenAI service tier (see [`fastServiceTier`](configuration.md#fastservicetier)); may cost more. `false` removes a `priority` or `ultrafast` tier that another extension adds, such as a global Fast extension; other tiers are kept (see [Fast mode](models.md#fast-mode)). |
 | `gate` | string \| object | - | One host-run verification command, shorthand for verified acceptance. The object form `{ command, output?: "json", schema?, timeoutMs? }` is a [typed gate](#typed-gates). Excludes `acceptance` except `false`. |
 | `globalConcurrencyLimit` | integer ≥ 1 | config | Only with `tasks`, while workflow scripts are on: how many of the children run at once. |
+| `retryEmptyLength` | boolean | false | Only with `tasks` and workflow scripts enabled. Allow [one lower-effort retry](workflows.md#retrying-an-empty-length-stop) after a read-only child exhausts its output budget without an answer. |
 | `includeProgress` | boolean | `false` | Include full progress in the result. |
 | `lane` | object | - | Lane metadata for the run; see [workflows](workflows.md). |
 | `machine` | string | - | Run the child on a Herdr saved machine, a Rex host, a Herdr Core machine, or `"local"` (the terminal this Pi runs in); see [agents.md](agents.md#running-a-pi-child-on-this-machine-rex-herdr-or-herdr-core). |

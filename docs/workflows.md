@@ -150,6 +150,18 @@ The host resolves the name and validates bounded plain-JSON `args` before starti
 
 `subagent({ tasks })` runs independent children together without writing a script, as the `parallel` resource: `tasks` is a list of `{ agent, task, cwd?, model?, label? }` items, the children run in one `runs.all` batch, and the result lists each child's output in order. `cwd`, `model`, and `label` are optional per child and apply to that child only, as they do on a `runs.all` item, so one call can fan out across several repositories or mix models. A failed child fails the workflow. Use a workflow script when steps depend on each other.
 
+### Retrying an empty length stop
+
+A model can spend its entire generation on thinking. If repeating the work is safe and worth another paid call, use
+`subagent({ tasks, options: { retryEmptyLength: true } })`. This works without granting a raw workflow script permission.
+Each eligible task gets at most one new launch, after the first batch settles. Set the model on the task itself: `:max`
+retries at `:xhigh`, `:xhigh` at `:high`. Pick a model that supports both levels.
+
+The first attempt must use fresh context, have a declared read-only acceptance role, and report a single turn with the
+empty `length` diagnostic instead of an answer. Partial answers and other failures are not retried. The retry uses the
+same brief and a separate `-retry` key, subject to normal permissions and remaining budgets. Both attempts stay in the
+workflow trace. The return value keeps the original task order and keys. An unsuccessful retry fails the workflow.
+
 ### Approving workflow children in permission extensions
 
 Before a workflow starts a child, pi-subagents makes a nested `subagent_launch` tool call, so permission extensions see it in their `tool_call` handler like any other tool call. This covers every `subagent_workflow` source, `subagent`'s `tasks`, and `options.chain`. The call's input is `{ workflowRunId, key, agent?, task?, cwd?, model?, async?, worktree?, resume?, commands?, output? }`. `cwd` is the absolute directory the child starts in. It is left out for a resumed child, which keeps its earlier directory, and for a child placed on another machine. `commands` lists, in run order, the shell commands the child's `gate`, `acceptance.verify` or agent `acceptance` will run on this machine after the child finishes, each `{ command, cwd?, env? }`. A command's `cwd` is absolute and is left out when the child's is; for a `worktree: true` child it names the source directory, because the worktree does not exist yet. `env` lists only the variables the command sets on top of the parent's environment. `output` is the absolute path of the file the child's `output` writes. The other optional fields appear when the child request sets them. A blocked or failed call stops that child, so its commands never run and its output file is never written; it fails with `Workflow child '<key>' was not started: …` and the block reason. The tool is not declared to the model, and it refuses a call that pi-subagents did not make itself, so a codemode script that finds it with `searchTools()` cannot start a child through it.

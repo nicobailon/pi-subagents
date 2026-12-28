@@ -169,12 +169,13 @@ function launchFront(options: CoreToolOptions, scripts: boolean): Front {
 		call: ({ tasks, agent, task, options: rawOptions, output, ...rest }) => {
 			// A tool_call hook can still change the validated input.
 			if (tasks !== undefined) rejectMixedBatch(agent, task);
-			const { chain, ...launchOptions } = checkOptions("subagent", rawOptions, [...LAUNCH_OPTION_KEYS, ...TASKS_OPTION_KEYS, ...(scripts ? [] : ["chain"])]) ?? {};
+			const { chain, retryEmptyLength, ...launchOptions } = checkOptions("subagent", rawOptions, [...LAUNCH_OPTION_KEYS, ...TASKS_OPTION_KEYS, ...(scripts ? ["retryEmptyLength"] : ["chain"])]) ?? {};
+			if (retryEmptyLength !== undefined && tasks === undefined) throw new Error("subagent: retryEmptyLength requires tasks.");
 			if (tasks === undefined && chain === undefined && (agent === undefined || agent === null) && (task === undefined || task === null)) throw new Error(scripts ? NO_CHILD_REFUSAL : NO_CHILD_STRUCTURED_REFUSAL);
 			// Pi's validation leaves "false" a string here, since output also takes a path.
 			const flat = { ...rest, output: output === "false" ? false : output, chain, options: launchOptions };
 			if (tasks === undefined) return { agent, task, ...flat };
-			return scripts ? { workflow: "parallel", args: { tasks }, ...flat } : { tasks, ...flat };
+			return scripts ? { workflow: "parallel", args: { tasks, ...(retryEmptyLength !== undefined ? { retryEmptyLength } : {}) }, ...flat } : { tasks, ...flat };
 		},
 	};
 }

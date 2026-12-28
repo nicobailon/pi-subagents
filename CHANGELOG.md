@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `subagent` with `tasks` can opt into `options.retryEmptyLength` to retry a fresh read-only child once at lower thinking effort when it exhausts its first turn without an answer. Successful siblings do not run again.
+
 ### Fixed
 
 - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).

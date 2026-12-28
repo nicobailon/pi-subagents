@@ -110,11 +110,15 @@ function childFields(record: Record<string, unknown>, path: string, allowed: rea
 	return fields;
 }
 
-function runsAllCall(children: readonly StepChild[]): string {
-	return `await runs.all([${children.map((child) => {
+function launchItems(children: readonly StepChild[]): string {
+	return `[${children.map((child) => {
 		const fields = Object.entries(child.fields).map(([field, value]) => `, ${field}: ${JSON.stringify(value)}`).join("");
 		return `{ key: ${JSON.stringify(child.key)}, agent: ${JSON.stringify(child.agent)}, task: ${child.taskExpression}${fields} }`;
-	}).join(", ")}])`;
+	}).join(", ")}]`;
+}
+
+function runsAllCall(children: readonly StepChild[]): string {
+	return `await runs.all(${launchItems(children)})`;
 }
 
 const SETTLE_HELPER = [
@@ -131,7 +135,34 @@ const SETTLE_HELPER = [
 	"}",
 ].join("\n");
 
-function buildTasksScript(steps: unknown, originalTask: string | undefined, scripts: boolean): string {
+// Use a second ordinary batch so admission, budgets and receipts cover every attempt. Never match partial text.
+const RETRY_EMPTY_LENGTH = `
+const retries = [];
+const slots = [];
+for (const [i, job] of jobs.entries()) {
+  const child = run1[i];
+  const detail = child.results?.[0];
+  if (child.ok !== false || child.stopped || child.detached || child.resolvedContext !== "fresh" ||
+      child.error !== 'Subagent produced no output after terminal assistant stopReason "length".' ||
+      child.output !== child.error || child.results?.length !== 1 || detail?.error !== child.error ||
+      detail.usage?.turns !== 1 || !detail.acceptance?.inferredReason?.includes("declared read-only acceptance role") ||
+      !job.model || detail.model !== job.model) continue;
+  const model = job.model.replace(/:(max|xhigh)$/, level => level === ":max" ? ":xhigh" : ":high");
+  if (model === job.model) continue;
+  const key = job.key + "-retry";
+  emit({ retry: key, original: job.key, reason: child.error, model });
+  slots.push(i);
+  retries.push({ ...job, key, model });
+}
+if (retries.length) {
+  const attempts = await runs.all(retries);
+  for (const [n, attempt] of attempts.entries()) {
+    const i = slots[n];
+    run1[i] = { ...attempt, key: jobs[i].key };
+  }
+}`;
+
+function buildTasksScript(steps: unknown, originalTask: string | undefined, scripts: boolean, retryEmptyLength: boolean): string {
 	if (!Array.isArray(steps) || steps.length === 0) throw new Error("tasks must be a non-empty array of { agent, task } items.");
 	const children = steps.map((item, index): StepChild => {
 		const path = `tasks[${index}]`;
@@ -148,7 +179,7 @@ function buildTasksScript(steps: unknown, originalTask: string | undefined, scri
 	});
 	return [
 		...prelude(originalTask),
-		`const run1 = ${runsAllCall(children)};`,
+		...(retryEmptyLength ? [`const jobs = ${launchItems(children)};`, "const run1 = await runs.all(jobs);", RETRY_EMPTY_LENGTH] : [`const run1 = ${runsAllCall(children)};`]),
 		`const children = settle(run1, ${JSON.stringify(children.map((child) => child.agent))});`,
 		"if (!children.every(function (child) { return child.ok; })) throw failure(\"tasks failed\", children);",
 		"return { ok: true, children };",
@@ -208,6 +239,6 @@ function buildChainScript(steps: unknown, originalTask: string | undefined): str
 }
 
 /** Validate exact data shapes and expand them into a package-owned workflow script. `scripts` is true only for the named `parallel` workflow; top-level tasks and chain exist only when workflow scripts are disabled. */
-export function buildStructuredWorkflowScript(kind: StructuredWorkflowKind, steps: unknown, originalTask: string | undefined, scripts: boolean): string {
-	return kind === "tasks" ? buildTasksScript(steps, originalTask, scripts) : buildChainScript(steps, originalTask);
+export function buildStructuredWorkflowScript(kind: StructuredWorkflowKind, steps: unknown, originalTask: string | undefined, scripts: boolean, retryEmptyLength = false): string {
+	return kind === "tasks" ? buildTasksScript(steps, originalTask, scripts, retryEmptyLength) : buildChainScript(steps, originalTask);
 }

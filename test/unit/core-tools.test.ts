@@ -35,6 +35,7 @@ describe("each core tool", () => {
 			["subagent", { tasks: [{ agent: "a", task: "x", model: "p/m" }], worktree: true, output: false }, [{ workflow: "parallel", args: { tasks: [{ agent: "a", task: "x", model: "p/m" }] }, worktree: true, output: false }]],
 			["subagent", { agent: "scout", task: "t", output: "false" }, [{ agent: "scout", task: "t", output: false }]],
 			["subagent", { tasks: [{ agent: "a", task: "x" }], options: { globalConcurrencyLimit: 2, reuseFrom: "wf0" } }, [{ workflow: "parallel", args: { tasks: [{ agent: "a", task: "x" }] }, globalConcurrencyLimit: 2, reuseFrom: "wf0" }]],
+			["subagent", { tasks: [{ agent: "a", task: "x" }], options: { retryEmptyLength: true } }, [{ workflow: "parallel", args: { tasks: [{ agent: "a", task: "x" }], retryEmptyLength: true } }]],
 			["subagent_agents", {}, [{ action: "list" }]],
 			["subagent_agents", { search: "review" }, [{ action: "list", search: "review" }]],
 			["subagent_agents", { agent: "scout" }, [{ action: "get", agent: "scout" }]],
