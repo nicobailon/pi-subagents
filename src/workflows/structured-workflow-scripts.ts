@@ -142,15 +142,17 @@ const slots = [];
 for (const [i, job] of jobs.entries()) {
   const child = run1[i];
   const detail = child.results?.[0];
-  if (child.ok !== false || child.stopped || child.detached || child.resolvedContext !== "fresh" ||
-      child.error !== 'Subagent produced no output after terminal assistant stopReason "length".' ||
-      child.output !== child.error || child.results?.length !== 1 || detail?.error !== child.error ||
+  // The receipt can append artifact paths. Background imports can also repeat the diagnostic as output.
+  if (child.ok !== false || child.stopped || child.detached || child.interrupted || child.terminalOutcome ||
+      child.resolvedContext !== "fresh" || child.results?.length !== 1 ||
+      detail?.error !== 'Subagent produced no output after terminal assistant stopReason "length".' ||
+      (child.output !== "" && child.output !== detail.error) ||
       detail.usage?.turns !== 1 || !detail.acceptance?.inferredReason?.includes("declared read-only acceptance role") ||
       !job.model || detail.model !== job.model) continue;
   const model = job.model.replace(/:(max|xhigh)$/, level => level === ":max" ? ":xhigh" : ":high");
   if (model === job.model) continue;
   const key = job.key + "-retry";
-  emit({ retry: key, original: job.key, reason: child.error, model });
+  emit({ retry: key, original: job.key, reason: detail.error, model });
   slots.push(i);
   retries.push({ ...job, key, model });
 }

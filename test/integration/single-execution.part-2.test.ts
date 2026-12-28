@@ -3293,6 +3293,19 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(mockPi.sessions.at(-1)?.aborted, false, "the child is not aborted during its compaction");
 	});
 
+	it("retries a foreground parallel child with an empty length stop through the executor", async () => {
+		const executor = makeExecutor([makeAgent("echo", { tools: ["read"], acceptanceRole: "read-only" })]);
+		mockPi.onCall({ jsonl: [mockAssistantMessage("", "length"), { type: "agent_settled" }] });
+		mockPi.onCall({ output: "recovered" });
+		const tasks = [{ agent: "echo", task: "Review", model: "mock/test-model:xhigh" }];
+		const result = await executor.executePublic("empty-length", {
+			workflow: "parallel", args: { tasks, retryEmptyLength: true }, context: "fresh", async: false,
+		}, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+		assert.equal(result.isError, undefined, result.content[0]?.text);
+		assert.equal(mockPi.callCount(), 2);
+		assert.match(result.content[0]?.text ?? "", /recovered/);
+	});
+
 	it("fails a settled child whose final assistant response hit the length limit", async () => {
 		mockPi.onCall({ jsonl: [mockAssistantMessage("partial truncated response", "length"), { type: "agent_settled" }], keepAliveAfterFinalMessageMs: 5000 });
 		const startedAt = Date.now();
