@@ -20,6 +20,7 @@ import {
 	resolveWorktreeProvider,
 	sanitizeWorktreePathComponent,
 	shouldDeferWorktreeCwd,
+	validateWorktreePatchRepresentsCurrentWorktree,
 	WorktreeSetupError,
 	type WorktreeSetup,
 } from "../../src/runs/shared/worktree.ts";
@@ -1006,6 +1007,42 @@ process.stdout.write("corrupt external diff output\\n");
 			assert.equal(discarded.state, "complete");
 			setup = undefined;
 		} finally {
+			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
+			cleanupRepo(repoDir);
+		}
+	});
+
+	it("checks and captures the child worktree when Git points at the parent checkout", async () => {
+		const repoDir = createRepo("pi-worktree-parent-env-");
+		const previous = process.env;
+		let setup: WorktreeSetup | undefined;
+		try {
+			setup = await createWorktrees(repoDir, "parent-env", 1);
+			const child = setup.worktrees[0]!.path;
+			const result = path.join(child, "result.txt");
+			fs.writeFileSync(result, "child work\n");
+			process.env = { ...previous, GIT_DIR: path.join(repoDir, ".git"), GIT_WORK_TREE: repoDir };
+
+			const cleanup = cleanupWorktrees(setup);
+			assert.equal(cleanup.tasks[0]?.worktreeRemoved, false);
+			assert.equal(cleanup.tasks[0]?.preserved, true);
+			assert.match(cleanup.tasks[0]?.reason ?? "", /not represented by a captured handoff patch/);
+			assert.equal(fs.readFileSync(result, "utf-8"), "child work\n");
+
+			fs.writeFileSync(path.join(repoDir, "parent.txt"), "parent work\n");
+			const [diff] = diffWorktrees(setup, ["worker"], path.join(repoDir, "artifacts"));
+			assert.ok(diff);
+			assert.equal(diff.error, undefined);
+			assert.match(fs.readFileSync(diff.patchPath, "utf-8"), /\+child work/);
+			assert.equal(git(repoDir, ["diff", "--cached", "--name-only"]), "");
+			assert.equal(validateWorktreePatchRepresentsCurrentWorktree(child, setup.baseCommit, diff.patchPath), undefined);
+
+			fs.writeFileSync(path.join(child, "late.txt"), "late edit\n");
+			assert.match(validateWorktreePatchRepresentsCurrentWorktree(child, setup.baseCommit, diff.patchPath) ?? "", /does not match/);
+			process.env = previous;
+			assert.equal(git(child, ["diff", "--cached", "--name-only"]), "result.txt");
+		} finally {
+			process.env = previous;
 			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
 			cleanupRepo(repoDir);
 		}
