@@ -5,6 +5,7 @@
 ### Fixed
 
 - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).
+- A background single, parallel or chain run in which nothing happened for 24 hours, such as one waiting for a weekly usage limit to reset, was reported as failed while it was still running, and then as completed when it finished. The runner now updates the run's status at least once an hour.
 
 ## [0.91.0] - 2026-12-20
 

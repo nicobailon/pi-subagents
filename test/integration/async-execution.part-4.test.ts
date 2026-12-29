@@ -1371,6 +1371,33 @@ setTimeout(() => process.exit(90), 15000).unref();
 		}
 	});
 
+	it("keeps updating the status of a run in which nothing happens, with and without control", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		for (const enabled of [true, false]) {
+			const id = `async-heartbeat-${enabled}-${Date.now().toString(36)}`;
+			const release = path.join(tempDir, `${id}.release`);
+			mockPi.onCall({ steps: [
+				{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-long", toolName: "bash", args: { command: "make" } }] },
+				{ waitForPath: release, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-long", toolName: "bash" }, events.toolResult("bash", "done"), events.assistantMessage("Done")] },
+			] });
+			await executeAsyncSingle(id, {
+				agent: "worker", task: "Wait", agentConfig: makeAgent("worker"),
+				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+				shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+				controlConfig: { enabled, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 999_999, failedToolAttemptsBeforeAttention: 3, notifyOn: [], notifyChannels: [], statusHeartbeatMs: 500 },
+			});
+			try {
+				const quiet = await waitForAsyncState(id, (status) => status.steps?.[0]?.currentTool === "bash");
+				const later = await waitForAsyncState(id, (status) => status.lastUpdate! >= quiet.lastUpdate! + 2_500);
+				assert.equal(later.state, "running");
+				assert.equal(later.steps?.[0]?.currentTool, "bash");
+			} finally {
+				fs.writeFileSync(release, "");
+				await waitForAsyncResultFile(id);
+			}
+		}
+	});
+
 	it("keeps an appended step's config deadline, so it gets no check-ins", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ delay: 2_000, output: "first done" });
 		mockPi.onCall({ delay: 2_500, output: "appended done" });
