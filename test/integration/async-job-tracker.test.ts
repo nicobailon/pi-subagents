@@ -2185,6 +2185,64 @@ describe("async job tracker", { skip: !available ? "pi packages not available" :
 		}
 	});
 
+	it("does not deliver a queued needs_attention notice once the run is terminal", async () => {
+		const asyncRoot = createTempDir("pi-async-job-tracker-");
+		try {
+			const record = (runId: string) => JSON.stringify({
+				type: "subagent.control",
+				channels: ["event", "intercom"],
+				intercom: { to: "parent", message: "worker needs attention" },
+				event: {
+					type: "needs_attention",
+					to: "needs_attention",
+					reason: "idle",
+					ts: 123,
+					runId,
+					agent: "worker",
+					message: "worker needs attention",
+				},
+			}) + "\n";
+			const run = async (runId: string, state: "running" | "complete") => {
+				const runDir = path.join(asyncRoot, runId);
+				fs.mkdirSync(runDir, { recursive: true });
+				fs.writeFileSync(path.join(runDir, "status.json"), JSON.stringify({
+					runId,
+					mode: "single",
+					state,
+					startedAt: Date.now() - 1000,
+					lastUpdate: Date.now(),
+					...(state === "complete" ? { endedAt: Date.now() } : {}),
+					steps: [{ agent: "worker", status: state }],
+				}), "utf-8");
+				const eventsPath = path.join(runDir, "events.jsonl");
+				fs.writeFileSync(eventsPath, record(runId), "utf-8");
+				const jobs = createState();
+				jobs.asyncJobs.set(runId, {
+					asyncId: runId,
+					asyncDir: runDir,
+					status: "running",
+					agents: ["worker"],
+					startedAt: Date.now() - 1000,
+					updatedAt: Date.now(),
+					controlEventCursor: 0,
+				});
+				const recorder = createEventRecorder();
+				const tracker = createTracker(recorder.pi, jobs as never, asyncRoot, { pollIntervalMs: 10 });
+				tracker.ensurePoller();
+				await waitForCondition(
+					() => (jobs.asyncJobs.get(runId)?.controlEventCursor ?? 0) >= fs.statSync(eventsPath).size,
+					"control event cursor",
+				);
+				return recorder.events.filter((event) => event.channel === "subagent:control-event" || event.channel === "subagent:control-intercom");
+			};
+
+			assert.equal((await run("run-stale-notice", "complete")).length, 0);
+			assert.equal((await run("run-live-notice", "running")).length, 2);
+		} finally {
+			removeTempDir(asyncRoot);
+		}
+	});
+
 	it("does not tail-skip control events for newly tracked large logs", async () => {
 		const asyncRoot = createTempDir("pi-async-job-tracker-");
 		try {

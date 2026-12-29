@@ -261,6 +261,16 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 			});
 		}
 	};
+	// The cached job status lags the status file, so a notice queued while the child ran is checked against the file.
+	const targetIsTerminal = (job: AsyncJobState): boolean => {
+		if (isTerminalJobStatus(job.status)) return true;
+		try {
+			const status = readStatus(job.asyncDir);
+			return status !== null && isTerminalJobStatus(status.state);
+		} catch {
+			return false;
+		}
+	};
 	const readSupervisorRequestState = (event: ControlEvent, asyncDir: string): "pending" | "resolved" | "unknown" => {
 		try {
 			return options.supervisorRequestState?.(event) ?? "unknown";
@@ -384,6 +394,8 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 					scheduleSupervisorNotice(job.asyncId, record, payload);
 					return;
 				}
+				// A generic idle or check-in notice for a finished run would wake the parent with steer/resume advice for nothing.
+				if ((record.event.type === "needs_attention" || record.event.type === "active_long_running") && targetIsTerminal(job)) return;
 				deliverControlRecord(record, payload);
 			};
 			let readCursor = cursor;
