@@ -12,6 +12,8 @@ import { EXTERNAL_RUN_REGISTRY_KEY, EXTERNAL_RUN_REGISTRY_VERSION, registerExter
 import { collectFleetSnapshot, openSubagentFleet, SubagentFleetComponent } from "../../src/tui/fleet.ts";
 import { discardRunningForegroundRun, FOREGROUND_OWNER_EXITED_STOP_ERROR, persistForegroundRun, restoreForegroundRunHistory } from "../../src/runs/foreground/foreground-history.ts";
 import { resetBootIdForTesting } from "../../src/runs/background/boot-id.ts";
+import { consumeSteerRequests } from "../../src/runs/background/control-channel.ts";
+import { formatSteerMessage } from "../../src/runs/shared/subagent-prompt-runtime.ts";
 import { currentPidNamespaceScope } from "../../src/runs/background/pid-namespace.ts";
 import { inspectSubagentStatus } from "../../src/runs/background/run-status.ts";
 import { spawnSync } from "node:child_process";
@@ -2074,6 +2076,33 @@ describe("native subagent fleet", () => {
 		} finally {
 			recentComponent.dispose();
 		}
+	});
+
+	it("attributes guidance typed in Fleet to the user in every delivery mode", async (t) => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-sender-"));
+		t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+		// The pending second child accepts scheduled messages without a live runner to acknowledge them.
+		const asyncDir = writeAsyncRun(root, { id: "sender", agents: ["worker", "reviewer"] });
+		const ui = {
+			async custom(factory: (tui: unknown, theme: unknown, keybindings: unknown, done: () => void) => SubagentFleetComponent) {
+				const component = factory({ terminal: { rows: 28, columns: 100 }, requestRender() {} }, theme, undefined, () => {});
+				try {
+					for (const [tabs, mode] of ["steer", "follow_up", "auto"].entries()) {
+						for (const key of "s" + "\t".repeat(tabs) + "check tests\r") component.handleInput(key);
+						await new Promise((resolve) => setImmediate(resolve));
+						const [request] = consumeSteerRequests(asyncDir);
+						assert.ok(request);
+						assert.equal(request.mode ?? "steer", mode);
+						const kind = mode === "follow_up" ? "Queued follow-up" : "Mid-run steering";
+						assert.equal(formatSteerMessage(request).split("\n")[0], `${kind} from the user:`);
+						assert.equal(formatSteerMessage({ ...request, source: "steer-action" }).split("\n")[0], `${kind} from the parent orchestrator:`);
+					}
+				} finally {
+					component.dispose();
+				}
+			},
+		};
+		await openSubagentFleet({ ui } as never, stateForTest(), { asyncDirRoot: root, resultsDir: path.join(root, "results"), initialKey: "async:sender:1" });
 	});
 
 	it("steers the selected async child with an inline message", async () => {
