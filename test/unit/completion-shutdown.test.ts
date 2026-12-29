@@ -25,7 +25,7 @@ function processOn(file: ReturnType<typeof session>, appended = false, manager =
 		events: { on: () => () => {} }, isHeld: () => false, on: () => () => {},
 		sendMessage(message: any, options: any) {
 			sent.push({ message, options });
-			if (appended) file.entries.push({ type: "custom_message", customType: message.customType, content: message.content });
+			if (appended || options.triggerTurn === false) file.entries.push({ type: "custom_message", customType: message.customType, content: message.content });
 			return appended;
 		},
 		appendEntry(customType: string, data: unknown) { file.entries.push({ type: "custom", customType, data }); },
@@ -158,6 +158,30 @@ it("leaves a recorded notice to the live Pi process that still queues it", async
 		assert.deepEqual(opened.sent.map(({ message }) => message.content), ["queued by an exited window"]);
 	} finally {
 		opened.quit();
+	}
+});
+
+it("drops a result that Pi still delivers after a stop only where the branch already has it", async () => {
+	const file = session();
+	const stopped = processOn(file);
+	stopped.bind();
+	await stopped.deliver();
+	const queued = { ...stopped.sent[0]!.message, role: "custom" };
+	stopped.notifier.appendQueuedWakes();
+	assert.equal(stopped.sent[1]!.options.triggerTurn, false);
+	// Pi keeps its queue over a reload.
+	stopped.notifier.sessionShutdown("reload");
+	stopped.notifier.dispose();
+	const reloaded = processOn(file, false, stopped.manager);
+	reloaded.bind();
+	try {
+		const repeated = reloaded.notifier.messageEnded(queued)?.message as { content: string } | undefined;
+		assert.match(repeated!.content, /^This background result was already added/);
+		// /tree to a point before the appended notice.
+		file.abandoned.push(file.entries.pop()!);
+		assert.equal(reloaded.notifier.messageEnded(queued), undefined, "the branch lacks the result, so it must arrive");
+	} finally {
+		reloaded.quit();
 	}
 });
 

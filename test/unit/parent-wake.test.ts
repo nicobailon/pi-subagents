@@ -10,7 +10,7 @@ import registerSubagentExtension from "../../src/extension/index.ts";
 import { currentCompletionOwnerId } from "../../src/shared/completion-owner.ts";
 import { createParentWake } from "../../src/shared/parent-wake.ts";
 import { createNativeSupervisorChannel } from "../../src/intercom/native-supervisor-channel.ts";
-import registerSubagentNotify from "../../src/runs/background/notify.ts";
+import registerSubagentNotify, { unreplayedPendingNotices } from "../../src/runs/background/notify.ts";
 import { SUBAGENT_ASYNC_COMPLETE_EVENT, SUBAGENT_ASYNC_STARTED_EVENT, type SubagentState } from "../../src/shared/types.ts";
 
 function createHarness(sessionManager: { getSessionId(): string } = SessionManager.inMemory()) {
@@ -263,7 +263,8 @@ for (const emptyResponse of [false, true]) it(`starts an idle parent's completio
 });
 
 // Pi's compact() aborts a live run first, so a manual /compact mid-tool also ends the run with an aborted signal.
-for (const stopWith of ["abort", "compact"] as const) it(`${stopWith === "abort" ? "does not restart" : "resumes"} a parent whose run was stopped mid-tool by ${stopWith}`, { timeout: 30_000 }, async () => {
+// Esc in the TUI empties Pi's queue before it aborts; a plain abort leaves in the queue what Pi has not started.
+for (const stopWith of ["abort", "escape", "compact"] as const) it(`${stopWith === "compact" ? "resumes" : "does not restart"} a parent whose run was stopped mid-tool by ${stopWith}`, { timeout: 30_000 }, async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-parent-wake-abort-"));
 	const agentDir = path.join(root, "agent");
 	fs.mkdirSync(agentDir);
@@ -313,7 +314,12 @@ for (const stopWith of ["abort", "compact"] as const) it(`${stopWith === "abort"
 		const modelRuntime = await ModelRuntime.create({ authPath: path.join(agentDir, "auth.json"), modelsPath: path.join(agentDir, "models.json"), allowModelNetwork: false });
 		({ session } = await createAgentSession({ cwd: root, agentDir, settingsManager, resourceLoader, modelRuntime, model: faux.getModel("local"), sessionManager, noTools: "builtin" }));
 		await session.bindExtensions({ uiContext: uiContext as never });
-		stop = () => { void (stopWith === "abort" ? session!.abort() : session!.compact()); };
+		const queued = stopWith === "compact" ? [] : ["queued-1", "queued-2"];
+		stop = () => {
+			for (const id of queued) emit(SUBAGENT_ASYNC_COMPLETE_EVENT, completion(id));
+			if (stopWith === "escape") session!.clearQueue();
+			void (stopWith === "compact" ? session!.compact() : session!.abort());
+		};
 		emit(SUBAGENT_ASYNC_STARTED_EVENT, { id: "still-running", sessionId, asyncDir: path.join(root, "still-running"), agent: "worker", task: "Keep going." });
 		await session.prompt("Start.");
 		if (stopWith === "compact") {
@@ -323,6 +329,8 @@ for (const stopWith of ["abort", "compact"] as const) it(`${stopWith === "abort"
 		}
 		assert.equal(session.isIdle, true);
 		assert.ok(notices.some((text) => text.startsWith("1 background subagent run is still active")), notices.join("\n"));
+		const copies = () => queued.map((id) => session!.messages.filter((message) => message.role === "custom" && String(message.content).includes(`${id} needs the parent.`)).length);
+		assert.deepEqual(copies(), [1, 1], "results queued before the stop are recorded once");
 
 		emit(SUBAGENT_ASYNC_COMPLETE_EVENT, completion("held-child"));
 		await settle();
@@ -330,7 +338,11 @@ for (const stopWith of ["abort", "compact"] as const) it(`${stopWith === "abort"
 		const notice = (id: string) => String(session!.messages.find((message) => message.role === "custom" && String(message.content).includes(`${id} needs the parent.`))?.content);
 		assert.match(notice("held-child"), /Parent action: The user stopped the parent turn\./, "the held result is recorded for the next prompt without asking to resume");
 
+		if (stopWith === "escape") for (const id of queued) assert.match(notice(id), /Parent action: The user stopped the parent turn\./);
+
 		await session.prompt("Continue.");
+		assert.deepEqual(copies(), [1, 1], "a notice that Pi kept in its queue does not repeat the result");
+		assert.deepEqual(unreplayedPendingNotices(sessionManager), [], "the next start has nothing to resend");
 		emit(SUBAGENT_ASYNC_COMPLETE_EVENT, completion("later-child"));
 		await settle();
 		assert.deepEqual(prompts, ["Start.", "Continue.", "custom:subagent-notify"], "a completed run does not hold wakes");
