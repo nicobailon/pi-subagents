@@ -557,7 +557,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		getSubagentSessionRoot,
 		expandTilde,
 		discoverAgents: discoverAgentsForRuntime,
-		discoverAgentsAll: (cwd, provider) => discoverAgentsAll(cwd, provider, { globalNpmRoot: globalRoot }),
+		discoverAgentsAll: (cwd, provider, options) => discoverAgentsAll(cwd, provider, { ...options, globalNpmRoot: globalRoot }),
 		onAgentsChanged: clearAgentDiscoveryCache,
 		activateSupervisorTransport: () => supervisorChannel.activateTransport(),
 		findPendingAsks: (target) => supervisorChannel.findPendingAsks(target),

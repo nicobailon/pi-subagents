@@ -44,10 +44,10 @@ import { toolCall } from "../shared/tool-call.ts";
 
 type ManagementAction = "list" | "get" | "models" | "create" | "update" | "delete" | "eject" | "disable" | "enable" | "reset";
 type ManagementScope = "user" | "project";
-type ManagementContext = Pick<ExtensionContext, "cwd" | "modelRegistry"> & { model?: ExtensionContext["model"]; scopedModels?: ExtensionContext["scopedModels"]; config?: ExtensionConfig; piSessionId?: string; runtimeAgentOwner?: RuntimeAgentOwner; onAgentsChanged?: () => void; discoverAgentsAll?: typeof discoverAgentsAll };
+type ManagementContext = Pick<ExtensionContext, "cwd" | "modelRegistry"> & { model?: ExtensionContext["model"]; scopedModels?: ExtensionContext["scopedModels"]; isProjectTrusted?: ExtensionContext["isProjectTrusted"]; config?: ExtensionConfig; piSessionId?: string; runtimeAgentOwner?: RuntimeAgentOwner; onAgentsChanged?: () => void; discoverAgentsAll?: typeof discoverAgentsAll };
 
-function discoverCatalog(ctx: ManagementContext, cwd: string = ctx.cwd, provider?: string): AgentDiscoveryAllResult {
-	return (ctx.discoverAgentsAll ?? discoverAgentsAll)(cwd, provider);
+function discoverCatalog(ctx: ManagementContext, cwd: string = ctx.cwd, provider?: string, options?: { projectTrusted: false }): AgentDiscoveryAllResult {
+	return (ctx.discoverAgentsAll ?? discoverAgentsAll)(cwd, provider, options);
 }
 
 interface ManagementParams {
@@ -950,15 +950,21 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 
 	const availableFullIds = availableModels.map((m) => m.fullId).sort();
 	const scopedModelIds = scopedModelIdsFromContext(ctx);
+	// A session that declined project trust launches with the user modelScope only, so the view must too.
+	const modelScope = ctx.isProjectTrusted?.() === false
+		? discoverCatalog(ctx, ctx.cwd, ctx.model?.provider, { projectTrusted: false }).modelScope
+		: discovered.modelScope;
 	const enforcedScopes = (config: ModelScopeConfig | undefined, agentName: string) => resolveModelScopesForAgent(config, agentName, currentModel, scopedModelIds)
 		.filter((entry) => entry.enforce === true);
 	// Without its agent rules the config resolves to the global scope alone.
-	const globalScopes = enforcedScopes(discovered.modelScope && { ...discovered.modelScope, agents: undefined }, "");
-	const hasOwnScope = (agentName: string) => enforcedScopes(discovered.modelScope, agentName).length > globalScopes.length;
+	const globalScopes = enforcedScopes(modelScope && { ...modelScope, agents: undefined }, "");
+	const hasOwnScope = (agentName: string) => enforcedScopes(modelScope, agentName).length > globalScopes.length;
+	// Only Pi-runner agents pick explicit overrides from the registry.
+	const usesRegistry = (agent: AgentConfig) => (agent.runner?.type ?? "pi") === "pi";
 	if (requestedAgent) {
 		const agent = selectedAgents[0]!;
-		const scopes = enforcedScopes(discovered.modelScope, agent.name);
-		if (scopes.length > 0 && (agent.runner?.type ?? "pi") === "pi") {
+		const scopes = enforcedScopes(modelScope, agent.name);
+		if (scopes.length > 0 && usesRegistry(agent)) {
 			lines.push(`Model scope: ${scopes.map((entry) => entry.origin).join(" and ")}${hasOwnScope(agent.name) ? " (this agent has its own restriction)" : ""}`);
 			lines.push("Explicit model overrides this agent may use from the registry:");
 			pushModelList(lines, explicitlyAllowedModels(availableFullIds, scopes));
@@ -977,7 +983,7 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 			lines.push("Model scope (modelScope) is enforced. Explicit model overrides may use only these registry models:");
 			pushModelList(lines, explicitlyAllowedModels(availableFullIds, globalScopes));
 		}
-		const restrictedNames = selectedAgents.filter((agent) => hasOwnScope(agent.name)).map((agent) => agent.name);
+		const restrictedNames = selectedAgents.filter((agent) => usesRegistry(agent) && hasOwnScope(agent.name)).map((agent) => agent.name);
 		if (restrictedNames.length > 0) {
 			lines.push("");
 			lines.push(`Agents with their own modelScope restriction: ${restrictedNames.join(", ")}. Show one agent's models to see what it may use.`);

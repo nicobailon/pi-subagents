@@ -1490,7 +1490,8 @@ Drive the failing test first.
 	});
 
 	it("shows which registry models an enforced modelScope lets an explicit override use", () => {
-		const modelScope = { enforce: true, strict: true, allow: ["scoped"], agents: { reviewer: { allow: ["openai/*"] } } };
+		// claude-code is a builtin external-cli agent, which never picks a registry model.
+		const modelScope = { enforce: true, strict: true, allow: ["scoped"], agents: { reviewer: { allow: ["openai/*"] }, "claude-code": { allow: ["opus"] } } };
 		fs.writeFileSync(path.join(tempDir, ".pi", "settings.json"), JSON.stringify({ subagents: { modelScope } }));
 		const registry = [
 			{ provider: "openai", id: "gpt-5-mini" },
@@ -1527,6 +1528,24 @@ Drive the failing test first.
 		};
 		assert.deepEqual(available.map((model) => model.fullId).filter((model) => launchAccepts("reviewer", model)), ["openai/gpt-5-mini"]);
 		assert.deepEqual(available.map((model) => model.fullId).filter((model) => launchAccepts("scout", model)).sort(), ["anthropic/claude-sonnet-4", "openai/gpt-5-mini"]);
+		assert.doesNotMatch(readText(handleManagementAction("models", { agent: "claude-code" }, ctx)), /Model scope/);
+	});
+
+	it("shows the user modelScope, not the project one, when the session declined project trust", () => {
+		fs.mkdirSync(path.join(tempDir, "agent-home"), { recursive: true });
+		fs.writeFileSync(path.join(tempDir, "agent-home", "settings.json"), JSON.stringify({ subagents: { modelScope: { enforce: true, allow: ["openai/*"] } } }));
+		fs.writeFileSync(path.join(tempDir, ".pi", "settings.json"), JSON.stringify({ subagents: { modelScope: { enforce: true, allow: ["anthropic/*"] } } }));
+		const ctx = {
+			cwd: tempDir,
+			modelRegistry: { getAvailable: () => [{ provider: "openai", id: "gpt-5-mini" }, { provider: "anthropic", id: "claude-sonnet-4" }] },
+			model: { provider: "openai", id: "gpt-5-mini" },
+		};
+		const allowedSection = (text: string) => /Explicit model overrides may use only these registry models:\n((?: {2}\S.*(?:\n|$))*)/.exec(text)?.[1]?.trimEnd().split("\n");
+
+		assert.deepEqual(allowedSection(readText(handleManagementAction("models", {}, { ...ctx, isProjectTrusted: () => true }))), ["  anthropic/claude-sonnet-4"]);
+		// Launches in an untrusted session read only the user scope.
+		assert.deepEqual(discoverAgents(tempDir, "both", undefined, { projectTrusted: false }).modelScope?.allow, ["openai/*"]);
+		assert.deepEqual(allowedSection(readText(handleManagementAction("models", {}, { ...ctx, isProjectTrusted: () => false }))), ["  openai/gpt-5-mini"]);
 	});
 
 	it("resolves the advisor builtin alias in a filtered model mapping", () => {
