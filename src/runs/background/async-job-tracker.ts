@@ -267,7 +267,8 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 		try {
 			const status = readStatus(job.asyncDir);
 			return status !== null && isTerminalJobStatus(status.state);
-		} catch {
+		} catch (error) {
+			console.error(`Failed to check async status for '${job.asyncDir}' before delivering a notice:`, error);
 			return false;
 		}
 	};
