@@ -31,6 +31,7 @@ Discovery notes:
 - Use `subagents.agentExcludeDirs` to prune literal directory subtrees without disabling legacy agents. See [configuration.md](configuration.md#excluded-agent-directories-settings) for path resolution, scope, and exemptions.
 - Installed Pi packages can expose agent directories from either `{"pi-subagents":{"agents":["./agents"]}}` or `{"pi":{"subagents":{"agents":["./agents"]}}}` in their package manifest. Package agents load above builtins and below user/project agents.
 - Use `agentScope: "user" | "project" | "both"` to control discovery. `both` is the default, and project definitions win runtime-name collisions.
+- If an agent's highest-priority definition is invalid, launching by alias reports the error instead of using a lower-priority definition.
 - When the session declined Pi project trust, discovery ignores project agents and chains, packages installed for the project or declared in its `package.json`, and project subagent settings, so `both` behaves as `user` and an explicit `project` scope is rejected.
 
 ## Builtin agents
@@ -248,6 +249,7 @@ Supported override fields: `description`, `machine`, `output`, `outputMode`, `de
 `launcher` is not a supported override field, and an override that sets it is rejected. To run a builtin under a launcher, copy it into a user agent file (for example with `eject`) and set `launcher` there.
 
 - `description` replaces the discovered description for builtin and custom agents, which lets list output show deployment-specific routing or model metadata.
+- In `extensions` and `subagentOnlyExtensions`, a `./` or `../` entry is relative to the directory of the settings file that declares it (`~/.pi/agent/` or the project's `.pi/`), not the launch directory, as frontmatter paths are relative to the agent file. An entry written against the project root, such as `./tools/x.ts`, becomes `../tools/x.ts` in `.pi/settings.json`. Other entries, including `.\x`, are passed on as written.
 - Use `output: false`, `defaultReads: false`, `defaultContext: false`, `acceptanceRole: false`, `machine: false`, `extensions: false`, or `subagentOnlyExtensions: false` to clear an inherited value.
 - Use `tools: "inherit"` when that one role should omit its bundled or frontmatter tool allowlist and receive Pi's normal builtins (plus ambient extensions when it runs as a background child).
 - Project overrides beat user overrides field by field: a project override replaces only the fields it sets, and fields set only in the user override still apply.
@@ -487,7 +489,7 @@ Field notes:
 | Field | Notes |
 |-------|-------|
 | `package` | Optional package identifier. A file with `name: scout` and `package: code-analysis` registers as `code-analysis.scout`; serialization keeps `name` and `package` separate. |
-| `aliases` | Optional comma-separated or block-list names that resolve to this agent for selection and explicit `agent` and task inputs. Runtime status, persistence, and config still use the canonical `name`. Exact canonical names take precedence over aliases, and alias collisions between distinct canonical agents fail as ambiguous. |
+| `aliases` | Comma-separated or block-list names for `agent` and task inputs. Exact names win; shared aliases are ambiguous. Status, saved runs and config use the canonical `name`. |
 | `tools` | Strict child tool allowlist. Named extension tools must also have their provider loaded. `mcp:` entries select direct MCP tools from `pi-mcp-adapter` when it is installed, and from Pi's built-in MCP otherwise. |
 | `excludeTools` | Optional child tool deny-list applied after normal tool resolution. With an explicit `tools` allowlist, matching names are removed; when `tools` is omitted, the names are excluded from the child session's default tool set. Unknown names are ignored by Pi without making the agent definition invalid. |
 | `allowNestedSubagents` | Set `true` to give the child the nine subagent tools without making omitted `tools` an allowlist. Inherited depth and capability ceilings remain authoritative. |
@@ -495,7 +497,7 @@ Field notes:
 | `extensions` | Omitted means a background child loads the parent's ambient extensions; empty means no ambient extensions; list values load exactly those extensions. Foreground children never load ambient extensions, so for them only listed values apply. |
 | `subagentOnlyExtensions` | Extension paths loaded only in this agent's child sessions. Tools registered there are unavailable to the main agent unless also installed through normal Pi extension configuration. |
 | `model` | Default model. Bare ids prefer the current provider when possible, then unique registry matches. On the two Claude Code adapters this is Claude Code's own alias or id, and a trailing `:level` picks the effort. |
-| `thinking` | Appended as a `:level` suffix at runtime unless a suffix is already present. On the two Claude Code adapters it becomes `--effort`, and a suffix on `model` wins over it. `inherit` takes the parent session's level. |
+| `thinking` | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `inherit` for the parent session's level, or `false` to skip `subagents.defaultThinking`. Sets the `:level` suffix or Claude Code's `--effort`; a suffix on `model` wins. Discovery reports invalid levels. |
 | `systemPromptMode` | `replace` by default; `append` keeps Pi's base prompt. |
 | `inheritProjectContext` | Keeps or strips inherited repository instruction blocks. |
 | `inheritGlobalContext` | Keeps or strips the operator's global context file from the Pi config agent directory (e.g. `~/.pi/agent/AGENTS.md`). It has an effect only when `inheritProjectContext` is `true`; otherwise all context files are already disabled. |

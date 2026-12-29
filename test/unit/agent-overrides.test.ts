@@ -397,6 +397,18 @@ describe("builtin agent overrides", () => {
 		}
 	});
 
+	it("rejects unknown defaultThinking levels", () => {
+		const settingsPath = path.join(tempHome, ".pi", "agent", "settings.json");
+		writeJson(settingsPath, { subagents: { defaultThinking: "hgih" } });
+		assert.throws(
+			() => discoverAgents(tempProject, "both"),
+			(error: unknown) => error instanceof Error
+				&& error.message.includes(settingsPath)
+				&& error.message.includes("defaultThinking")
+				&& error.message.includes("expected one of off, minimal, low, medium, high, xhigh, max."),
+		);
+	});
+
 	it("surfaces malformed default provider settings", () => {
 		const settingsPath = path.join(tempHome, ".pi", "agent", "settings.json");
 		for (const defaultProvider of ["", 42]) {
@@ -484,7 +496,7 @@ describe("builtin agent overrides", () => {
 		assert.equal(reviewer.inheritSkills, true);
 		assert.equal(reviewer.allowNestedSubagents, true);
 		assert.equal(reviewer.acceptanceRole, "writer");
-		assert.deepEqual(reviewer.subagentOnlyExtensions, ["./tools/child-review.ts"]);
+		assert.deepEqual(reviewer.subagentOnlyExtensions, [path.join(tempHome, ".pi", "agent", "tools", "child-review.ts")]);
 		assert.deepEqual(reviewer.mutationTools, ["replace", "undo_last_replace"]);
 		assert.equal(reviewer.override?.scope, "user");
 		assert.equal(reviewer.override?.path, path.join(tempHome, ".pi", "agent", "settings.json"));
@@ -725,7 +737,7 @@ describe("builtin agent overrides", () => {
 		assert.ok(reviewer);
 		assert.equal(reviewer.model, "anthropic/claude-opus-4-8");
 		assert.equal(reviewer.thinking, "high");
-		assert.deepEqual(reviewer.subagentOnlyExtensions, ["./tools/child-only.ts"]);
+		assert.deepEqual(reviewer.subagentOnlyExtensions, [path.join(tempProject, ".pi", "tools", "child-only.ts")]);
 		assert.equal(reviewer.override?.scope, "project");
 		assert.match(modelsText(tempProject, "persona-reviewer"), /Source: user override/);
 	});
@@ -889,7 +901,7 @@ describe("builtin agent overrides", () => {
 		assert.deepEqual(implementer.tools, ["bash"]);
 		assert.deepEqual(implementer.mcpDirectTools, ["xcodebuild_list_sims"]);
 		assert.deepEqual(implementer.skills, ["tdd"]);
-		assert.deepEqual(implementer.subagentOnlyExtensions, ["./tools/child-review.ts"]);
+		assert.deepEqual(implementer.subagentOnlyExtensions, [path.join(tempProject, ".pi", "tools", "child-review.ts")]);
 		assert.equal(implementer.override?.scope, "project");
 		assert.equal(implementer.override?.path, path.join(tempProject, ".pi", "settings.json"));
 	});

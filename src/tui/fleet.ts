@@ -1482,6 +1482,7 @@ export async function openSubagentFleet(ctx: ExtensionContext, state: SubagentSt
 			}
 			return firstToolResultText(await steerAsyncRun({
 				state,
+				source: "fleet",
 				runId: input.runId,
 				...(input.index !== undefined ? { index: input.index } : {}),
 				message: input.message,
