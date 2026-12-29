@@ -193,6 +193,7 @@ export async function runConfiguredSubagent(rawConfig: unknown, options: RunnerB
 					runId: config.id,
 					runnerProcessInstanceId: config.runnerProcessInstanceId ?? "unknown-runner-instance",
 					message: `Subagent runner startup failed: ${error instanceof Error ? error.message : String(error)}`,
+					resultPath: config.resultPath,
 					...(config.sessionId ? { sessionId: config.sessionId } : {}),
 					...(config.completionOwnerId ? { completionOwnerId: config.completionOwnerId } : {}),
 					candidate: {
