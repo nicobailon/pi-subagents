@@ -25,7 +25,7 @@ import { parseMemoryFrontmatter } from "./agent-memory.ts";
 import { validateAcceptanceInput } from "../runs/shared/acceptance.ts";
 import { validatePermissionRules, type PermissionRules } from "../runs/shared/permissions.ts";
 import { parseThinkingLevel, type ThinkingLevel } from "../shared/thinking-ceiling.ts";
-import { INHERIT_THINKING, THINKING_LEVELS, THINKING_SETTINGS } from "../shared/model-info.ts";
+import { INHERIT_THINKING, THINKING_SETTINGS } from "../shared/model-info.ts";
 import { agentDefinitionDigest } from "../shared/launch-contract.ts";
 import { normalizeCapabilityCeilingAllowedAgents } from "../runs/shared/capability-ceiling.ts";
 import { toolCall } from "../shared/tool-call.ts";
@@ -1333,9 +1333,9 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 	if ("defaultThinking" in subagentsObject) {
 		const value = typeof subagentsObject.defaultThinking === "string" ? subagentsObject.defaultThinking.trim() : "";
 		if (!value) throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected a non-empty string.`);
-		const level = THINKING_LEVELS.find((candidate) => candidate === value);
-		if (level === undefined) throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected one of ${THINKING_LEVELS.join(", ")}.`);
-		defaultThinking = level;
+		const setting = THINKING_SETTINGS.find((candidate) => candidate === value);
+		if (setting === undefined) throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected one of ${THINKING_SETTINGS.join(", ")}.`);
+		defaultThinking = setting;
 	}
 	let maxThinking: ThinkingLevel | undefined;
 	if ("maxThinking" in subagentsObject) {
@@ -2414,9 +2414,9 @@ function loadAgentsFromDefinitionFiles(files: AgentDefinitionFile[], source: Age
 		if (frontmatter.thinking !== undefined) {
 			if (frontmatter.thinking === "false") thinking = false;
 			else {
-				const level = THINKING_LEVELS.find((candidate) => candidate === frontmatter.thinking);
-				if (level === undefined) throw new Error(`Agent '${localName}' has invalid thinking frontmatter; expected one of ${THINKING_LEVELS.join(", ")}, or false.`);
-				thinking = level;
+				const setting = THINKING_SETTINGS.find((candidate) => candidate === frontmatter.thinking);
+				if (setting === undefined) throw new Error(`Agent '${localName}' has invalid thinking frontmatter; expected one of ${THINKING_SETTINGS.join(", ")}, or false.`);
+				thinking = setting;
 			}
 		}
 

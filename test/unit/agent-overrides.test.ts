@@ -405,7 +405,7 @@ describe("builtin agent overrides", () => {
 			(error: unknown) => error instanceof Error
 				&& error.message.includes(settingsPath)
 				&& error.message.includes("defaultThinking")
-				&& error.message.includes("expected one of off, minimal, low, medium, high, xhigh, max."),
+				&& error.message.includes("expected one of off, minimal, low, medium, high, xhigh, max, inherit."),
 		);
 	});
 

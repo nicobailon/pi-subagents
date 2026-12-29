@@ -12,7 +12,7 @@ import { parseFrontmatter, parseFrontmatterList, parseUnquotedList } from "../..
 import { buildInProcessChildLaunch } from "../../src/runs/shared/child-launch.ts";
 import { runSync } from "../../src/runs/foreground/execution.ts";
 import { applyThinkingSuffix } from "../../src/runs/shared/child-tool-plan.ts";
-import { THINKING_LEVELS } from "../../src/shared/model-info.ts";
+import { THINKING_SETTINGS } from "../../src/shared/model-info.ts";
 
 const tempDirs: string[] = [];
 
@@ -1618,7 +1618,7 @@ Do work
 		const agentsDir = path.join(dir, ".pi", "agents");
 		fs.mkdirSync(agentsDir, { recursive: true });
 
-		for (const level of THINKING_LEVELS) {
+		for (const level of THINKING_SETTINGS) {
 			fs.writeFileSync(path.join(agentsDir, `${level}.md`), `---
 name: thinker-${level}
 description: Thinking ${level}
@@ -1630,7 +1630,7 @@ Do work
 		}
 
 		const agents = discoverAgents(dir, "project").agents;
-		for (const level of THINKING_LEVELS) {
+		for (const level of THINKING_SETTINGS) {
 			const agent = agents.find((candidate) => candidate.name === `thinker-${level}`);
 			assert.ok(agent);
 			assert.equal(agent.thinking, level);
@@ -1657,7 +1657,7 @@ Do work
 		const diagnostic = result.agentDiagnostics?.find((candidate) => candidate.name === "typo");
 		assert.ok(diagnostic);
 		assert.equal(diagnostic.filePath, filePath);
-		assert.match(diagnostic.error, /Agent 'typo' has invalid thinking frontmatter; expected one of off, minimal, low, medium, high, xhigh, max, or false\./);
+		assert.match(diagnostic.error, /Agent 'typo' has invalid thinking frontmatter; expected one of off, minimal, low, medium, high, xhigh, max, inherit, or false\./);
 	});
 });
 
