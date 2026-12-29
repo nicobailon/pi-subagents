@@ -295,10 +295,14 @@ export function findBlockingAgentDiagnostic(name: string, agent: AgentConfig | r
 	const agents = Array.isArray(agent) ? agent : agent ? [agent] : [];
 	let match: AgentDiscoveryDiagnostic | undefined;
 	for (const diagnostic of diagnostics ?? []) {
-		if ((diagnostic.runtimeName === normalizedName
-			|| (diagnostic.name === normalizedName && (!diagnostic.packageSpecified
+		const sameRuntimeName = diagnostic.runtimeName === normalizedName
+			|| agents.some((agent) => agent.name === diagnostic.runtimeName);
+		const sameLocalName = (diagnostic.name === normalizedName
+			|| agents.some((agent) => agent.name === diagnostic.name))
+			&& (!diagnostic.packageSpecified
 				|| diagnostic.runtimeName === undefined
-				|| agents.some((agent) => agent.name === diagnostic.runtimeName && agent.localName === diagnostic.name))))
+				|| agents.some((agent) => agent.name === diagnostic.runtimeName && agent.localName === diagnostic.name));
+		if ((sameRuntimeName || sameLocalName)
 			&& (!match || agentDefinitionPriority(diagnostic) > agentDefinitionPriority(match))) {
 			match = diagnostic;
 		}
@@ -1326,11 +1330,11 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 	}
 	let defaultThinking: string | undefined;
 	if ("defaultThinking" in subagentsObject) {
-		if (typeof subagentsObject.defaultThinking === "string" && subagentsObject.defaultThinking.trim()) {
-			defaultThinking = subagentsObject.defaultThinking.trim();
-		} else {
-			throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected a non-empty string.`);
-		}
+		const value = typeof subagentsObject.defaultThinking === "string" ? subagentsObject.defaultThinking.trim() : "";
+		if (!value) throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected a non-empty string.`);
+		const level = THINKING_LEVELS.find((candidate) => candidate === value);
+		if (level === undefined) throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected one of ${THINKING_LEVELS.join(", ")}.`);
+		defaultThinking = level;
 	}
 	let maxThinking: ThinkingLevel | undefined;
 	if ("maxThinking" in subagentsObject) {
@@ -2388,6 +2392,15 @@ function loadAgentsFromDefinitionFiles(files: AgentDefinitionFile[], source: Age
 			if (frontmatter.acceptanceRole === "read-only" || frontmatter.acceptanceRole === "writer") acceptanceRole = frontmatter.acceptanceRole;
 			else throw new Error(`Agent '${localName}' has invalid acceptanceRole frontmatter; expected 'read-only' or 'writer'.`);
 		}
+		let thinking: string | false | undefined;
+		if (frontmatter.thinking !== undefined) {
+			if (frontmatter.thinking === "false") thinking = false;
+			else {
+				const level = THINKING_LEVELS.find((candidate) => candidate === frontmatter.thinking);
+				if (level === undefined) throw new Error(`Agent '${localName}' has invalid thinking frontmatter; expected one of ${THINKING_LEVELS.join(", ")}, or false.`);
+				thinking = level;
+			}
+		}
 
 		const extensions = resolveAgentRelativeExtensionPaths(parseUnquotedList(frontmatter.extensions), filePath);
 		const subagentOnlyExtensions = resolveAgentRelativeExtensionPaths(parseUnquotedList(frontmatter.subagentOnlyExtensions), filePath);
@@ -2462,7 +2475,7 @@ function loadAgentsFromDefinitionFiles(files: AgentDefinitionFile[], source: Age
 			...(mcpDirectTools.length > 0 ? { mcpDirectTools } : {}),
 			...(frontmatter.model !== undefined ? { model: frontmatter.model } : {}),
 			...(fast !== undefined ? { fast } : {}),
-			...(frontmatter.thinking !== undefined ? { thinking: frontmatter.thinking === "false" ? false : frontmatter.thinking } : {}),
+			...(thinking !== undefined ? { thinking } : {}),
 			systemPromptMode,
 			inheritProjectContext,
 			inheritGlobalContext,
