@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Reopening a session no longer rechecks the status files of completed non-workflow runs when looking for interrupted workflows to resume. Workflow recovery still rechecks eligible runs before claiming them.
+- Reopening a session no longer rechecks the status files of finished non-workflow runs when looking for interrupted workflows to resume. Workflow recovery still rechecks eligible runs before claiming them. Thanks to [@Coder-Sang](https://github.com/Coder-Sang) for #3598.
 
 ### Fixed
 
