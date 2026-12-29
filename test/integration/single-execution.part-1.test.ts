@@ -2386,6 +2386,33 @@ Answer only from the supplied synthetic text.
 			assert.equal(mockPi.callCount(), callsAfterFirstCrash + 2, "stage1 never launches again");
 		});
 
+		it("keeps the stopped workflow resumable after the same script runs in another cwd", { timeout: 60_000, skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+			const nonce = `relaunch-cwd-${Date.now()}`;
+			const sessionId = `session-${nonce}`;
+			const other = fs.mkdtempSync(path.join(tempDir, "other-"));
+			const script = `const scan = await runs.run("scan", { agent: "echo", task: "Inspect ${nonce}" }); const review = await runs.run("review", { agent: "echo", task: "Review ${nonce} " + scan.output }); return [scan.output, review.output];`;
+			const { launch, settled, stopWhenStage2Starts } = setup();
+			const initialCalls = mockPi.callCount();
+			mockPi.onCall({ matchArgIncludes: `Inspect ${nonce}`, output: "original" });
+			mockPi.onCall({ matchArgIncludes: `Review ${nonce} original`, hangUntilAbort: true });
+			const sourceId = await launch({ workflowScript: script }, sessionId);
+			assert.equal((await stopWhenStage2Starts(sourceId, runtimeReplacedAbortReason(), () => mockPi.callCount() === initialCalls + 2)).workflow?.stopCause, "runtime-replaced");
+
+			mockPi.onCall({ matchArgIncludes: `Inspect ${nonce}`, output: "other" });
+			mockPi.onCall({ matchArgIncludes: `Review ${nonce} other`, output: "reviewed other" });
+			const done = await settled(await launch({ workflowScript: script, cwd: other }, sessionId));
+			assert.equal(done.state, "complete", done.error);
+			assert.deepEqual(done.workflow?.value, ["other", "reviewed other"]);
+			assert.equal(done.workflow?.reusedFrom, undefined);
+
+			const before = mockPi.callCount();
+			mockPi.onCall({ matchArgIncludes: `Review ${nonce} original`, output: "reviewed original" });
+			const original = await settled(await launch({ workflowScript: script }, sessionId));
+			assert.equal(original.workflow?.reusedFrom, sourceId);
+			assert.deepEqual(original.workflow?.value, ["original", "reviewed original"]);
+			assert.equal(mockPi.callCount(), before + 1, "only the original review needs to run");
+		});
+
 		it("records the stop cause and script digest, then reuses the finished stage on relaunch", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 			const nonce = `reuse-${Date.now()}`;
 			const script = `const first = await runs.run("stage1", { agent: "echo", task: "Stage one ${nonce}" }); const second = await runs.run("stage2", { agent: "echo", task: "Stage two ${nonce}" }); return { first: first.output, second: second.output, reused: first.reused === true };`;
@@ -2922,7 +2949,7 @@ Answer only from the supplied synthetic text.
 			const sessionId = "session-123";
 			const priorDir = path.join(DIRS.async, `prior-${nonce}`);
 			const childDir = path.join(DIRS.async, `child-${nonce}`);
-			const priorStatus = { runId: path.basename(priorDir), mode: "workflow", sessionId, state: "stopped", startedAt: 1, endedAt: Date.now(), steps: [], workflow: { trace: [], emits: [], console: [], args, argsDigest: stableJsonDigest(args), scriptDigest: createHash("sha256").update(script).digest("hex"), stopCause: "runtime-replaced" } } satisfies AsyncStatus;
+			const priorStatus = { runId: path.basename(priorDir), mode: "workflow", cwd: tempDir, sessionId, state: "stopped", startedAt: 1, endedAt: Date.now(), steps: [], workflow: { trace: [], emits: [], console: [], args, argsDigest: stableJsonDigest(args), scriptDigest: createHash("sha256").update(script).digest("hex"), stopCause: "runtime-replaced" } } satisfies AsyncStatus;
 			fs.mkdirSync(priorDir, { recursive: true });
 			fs.writeFileSync(path.join(priorDir, "status.json"), JSON.stringify(priorStatus));
 			appendWorkflowChildJournal(priorDir, { type: "start", key: "work", fingerprint: workflowChildFingerprint({ agent: "echo", task: `Seeded ${nonce}` }), runId: path.basename(childDir) });

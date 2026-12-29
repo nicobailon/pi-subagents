@@ -596,8 +596,10 @@ export function stripParentOnlySubagentMessages(messages: unknown[], options: { 
 }
 
 export function formatSteerMessage(request: SteerRequest): string {
+	const kind = request.mode === "follow_up" ? "Queued follow-up" : "Mid-run steering";
+	const sender = request.source === "fleet" ? "the user" : "the parent orchestrator";
 	return [
-		request.mode === "follow_up" ? "Queued follow-up from the parent orchestrator:" : "Mid-run steering from the parent orchestrator:",
+		`${kind} from ${sender}:`,
 		"",
 		request.message,
 		"",
