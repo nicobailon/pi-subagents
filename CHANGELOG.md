@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- If you pressed `Esc` while a background result was waiting for the parent to finish its current step, the result was missing from the conversation. When the session was next opened, it arrived as a wake that told the parent to resume the task you had stopped. It is now added to the session right after `Esc`, without a wake, as results that arrive after `Esc` already were.
+- If you pressed `Esc` while a background result was waiting for the parent to finish its current step, the result was missing from the conversation. When the session was next opened, it arrived as a wake that told the parent to resume the task you had stopped. It is now added to the session right after `Esc`, without a wake, as results that arrive after `Esc` already were. Thanks to [@tuschla](https://github.com/tuschla) (#3616).
 - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).
 
 ## [0.91.0] - 2026-12-20
