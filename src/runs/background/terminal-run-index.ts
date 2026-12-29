@@ -214,7 +214,7 @@ export function readRecentTerminalRunIndex(asyncDirRoot: string, options: { sess
 			continue;
 		}
 		seen.add(entry.runId);
-		// Filter after marker validation and deduplication; mode is only a candidate hint, not an admission check.
+		// Only a candidate hint: callers still check the run's current status before acting on it.
 		if (options.mode !== undefined && status.mode !== options.mode) continue;
 		runIds.push(entry.runId);
 	}
