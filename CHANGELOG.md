@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Resuming a background run right after it reported its result could fail with "Async run '…' has 0 running children. Provide index to choose one.", because the run's status still said running for a moment while it finished. A single-child run now resumes in that moment, a run of several children asks for an index as a finished run does, and a stopped or not yet started child gets the reason it cannot be resumed.
 - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).
 
 ## [0.91.0] - 2026-12-20

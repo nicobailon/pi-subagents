@@ -12,6 +12,7 @@ import { parallelHandoffPath, writeParallelHandoffGroup, writeWorktreeSetupHando
 import { cleanupWorktrees, createWorktrees } from "../../src/runs/shared/worktree.ts";
 import { recordSessionReplacement } from "../../src/shared/session-succession.ts";
 import { recoveryDescriptorPath } from "../../src/runs/shared/run-launch-folder.ts";
+import { currentPidNamespaceScope } from "../../src/runs/background/pid-namespace.ts";
 
 function writeJson(filePath: string, value: object): void {
 	fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -1213,6 +1214,44 @@ describe("async resume lookup", () => {
 			assert.equal(target.kind, "revive");
 			assert.equal(target.sessionFile, sessionFile);
 			assert.throws(() => resume(unrelated), /not found in the active session/);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("resolves a run whose children finished before its live runner wrote the final status", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-async-resume-finishing-"));
+		try {
+			const asyncRoot = path.join(root, "runs");
+			const resultsDir = path.join(root, "results");
+			const sessionFile = path.join(root, "done.jsonl");
+			fs.writeFileSync(sessionFile, "", "utf-8");
+			// The runner has published its result and is still alive, so the status is not repaired yet.
+			const finishing = (runId: string, mode: string, steps: object[]) => {
+				writeJson(path.join(asyncRoot, runId, "status.json"), {
+					runId, mode, state: "running", startedAt: 100, lastUpdate: Date.now(), pid: process.pid, pidNamespaceScope: currentPidNamespaceScope(), steps,
+				});
+				writeJson(path.join(resultsDir, `${runId}.json`), { id: runId, mode, success: true, state: "complete", results: steps.map(() => ({ agent: "worker", success: true, sessionFile })) });
+			};
+			const resolve = (id: string, index?: number) => resolveAsyncResumeTarget({ id, ...(index === undefined ? {} : { index }) }, { asyncDirRoot: asyncRoot, resultsDir, kill: () => true });
+
+			finishing("run-single", "single", [{ agent: "worker", status: "complete", sessionFile }]);
+			const single = resolve("run-single");
+			assert.equal(single.kind, "revive");
+			assert.equal(single.index, 0);
+			assert.equal(single.sessionFile, sessionFile);
+
+			finishing("run-chain", "chain", [{ agent: "worker", status: "complete", sessionFile }, { agent: "worker", status: "complete", sessionFile }]);
+			assert.throws(() => resolve("run-chain"), /has 2 children\. Provide index to choose one\./);
+			assert.equal(resolve("run-chain", 1).kind, "revive");
+
+			finishing("run-stopped", "single", [{ agent: "worker", status: "stopped", sessionFile }]);
+			assert.throws(() => resolve("run-stopped"), /child 0 was stopped and cannot be resumed/);
+
+			writeJson(path.join(asyncRoot, "run-starting", "status.json"), {
+				runId: "run-starting", mode: "single", state: "running", startedAt: 100, lastUpdate: Date.now(), steps: [{ agent: "worker", status: "pending" }],
+			});
+			assert.throws(() => resolve("run-starting"), /child 0 is pending and has not started yet/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
