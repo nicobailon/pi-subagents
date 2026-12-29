@@ -375,6 +375,18 @@ describe("builtin agent overrides", () => {
 		}
 	});
 
+	it("rejects unknown defaultThinking levels", () => {
+		const settingsPath = path.join(tempHome, ".pi", "agent", "settings.json");
+		writeJson(settingsPath, { subagents: { defaultThinking: "hgih" } });
+		assert.throws(
+			() => discoverAgents(tempProject, "both"),
+			(error: unknown) => error instanceof Error
+				&& error.message.includes(settingsPath)
+				&& error.message.includes("defaultThinking")
+				&& error.message.includes("expected one of off, minimal, low, medium, high, xhigh, max."),
+		);
+	});
+
 	it("surfaces malformed default provider settings", () => {
 		const settingsPath = path.join(tempHome, ".pi", "agent", "settings.json");
 		for (const defaultProvider of ["", 42]) {
