@@ -185,6 +185,8 @@ To see what `pi-subagents` has actually loaded right now:
 
 That reports the live runtime mapping, which can differ from settings on disk until you reload Pi.
 
+When an enforced [`subagents.modelScope`](#model-scope-enforcement) applies, the output also lists the registry models an explicit `model` override may use, decided by the same check a launch applies. Without an agent name it shows the global scope and names the agents with their own `modelScope.agents` restriction; with one it shows what that agent may use under both.
+
 ## Fuzzy model matching
 
 You do not have to spell a model exactly. Model ids are matched fuzzily against the registry, so these all resolve to the same model:

@@ -367,15 +367,24 @@ function throwForUnresolvedEnforcedReservedScope(scope: ModelScopeCheckRule | Mo
 	throw new Error(`Cannot enforce subagent model scope (${origin}): '${token}' requires a current parent session model.`);
 }
 
+/** Every configured scope the model falls outside; the launch check rejects or warns on exactly these. */
+export function modelScopeViolations(
+	model: string,
+	scope: ModelScopeCheckRule | ModelScopeCheckRule[] | undefined,
+	source: ModelSource,
+): ModelScopeViolation[] {
+	return configuredScopes(scope)
+		.map((entry) => checkModelScope(model, entry, source))
+		.filter((violation): violation is ModelScopeViolation => violation !== undefined);
+}
+
 function enforceModelScopes(
 	model: string,
 	scope: ModelScopeCheckRule | ModelScopeCheckRule[] | undefined,
 	source: ModelSource,
 	onWarn: ((violation: ModelScopeViolation) => void) | undefined,
 ): void {
-	const violations = configuredScopes(scope)
-		.map((entry) => checkModelScope(model, entry, source))
-		.filter((violation): violation is ModelScopeViolation => violation !== undefined);
+	const violations = modelScopeViolations(model, scope, source);
 	const error = violations.find((violation) => violation.severity === "error");
 	if (error) throw new Error(error.message);
 	for (const violation of violations) (onWarn ?? defaultScopeWarn)(violation);

@@ -30,7 +30,8 @@ import {
 } from "./proactive-skills.ts";
 import { parseFrontmatter, parseUnquotedList } from "./frontmatter.ts";
 import { resolveEffectiveThinking, THINKING_LEVELS, toModelInfo } from "../shared/model-info.ts";
-import { isUnavailableSubagentModel, knownModelProviders, resolveSubagentModelOverride, type ParentModel } from "../runs/shared/model-resolution.ts";
+import { isUnavailableSubagentModel, knownModelProviders, modelScopeViolations, resolveSubagentModelOverride, scopedModelIdsFromContext, type ParentModel } from "../runs/shared/model-resolution.ts";
+import { resolveModelScopesForAgent, type ModelScopeConfig, type ResolvedModelScope } from "../runs/shared/model-scope.ts";
 import { validateToolBudgetConfig } from "../runs/shared/tool-budget.ts";
 import { resolveEffectiveAcceptance, validateAcceptanceInput } from "../runs/shared/acceptance.ts";
 import { CODE_OWNED_EXTERNAL_CLI_ADAPTER_LABEL, isCodeOwnedExternalCliAdapterId, validateCodeOwnedProfileRunner } from "../runs/shared/external-cli-contract.ts";
@@ -43,7 +44,7 @@ import { toolCall } from "../shared/tool-call.ts";
 
 type ManagementAction = "list" | "get" | "models" | "create" | "update" | "delete" | "eject" | "disable" | "enable" | "reset";
 type ManagementScope = "user" | "project";
-type ManagementContext = Pick<ExtensionContext, "cwd" | "modelRegistry"> & { model?: ExtensionContext["model"]; config?: ExtensionConfig; piSessionId?: string; runtimeAgentOwner?: RuntimeAgentOwner; onAgentsChanged?: () => void; discoverAgentsAll?: typeof discoverAgentsAll };
+type ManagementContext = Pick<ExtensionContext, "cwd" | "modelRegistry"> & { model?: ExtensionContext["model"]; scopedModels?: ExtensionContext["scopedModels"]; config?: ExtensionConfig; piSessionId?: string; runtimeAgentOwner?: RuntimeAgentOwner; onAgentsChanged?: () => void; discoverAgentsAll?: typeof discoverAgentsAll };
 
 function discoverCatalog(ctx: ManagementContext, cwd: string = ctx.cwd, provider?: string): AgentDiscoveryAllResult {
 	return (ctx.discoverAgentsAll ?? discoverAgentsAll)(cwd, provider);
@@ -948,17 +949,57 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 	}
 
 	const availableFullIds = availableModels.map((m) => m.fullId).sort();
+	const scopedModelIds = scopedModelIdsFromContext(ctx);
+	const enforcedScopes = (config: ModelScopeConfig | undefined, agentName: string) => resolveModelScopesForAgent(config, agentName, currentModel, scopedModelIds)
+		.filter((entry) => entry.enforce === true);
+	// Without its agent rules the config resolves to the global scope alone.
+	const globalScopes = enforcedScopes(discovered.modelScope && { ...discovered.modelScope, agents: undefined }, "");
+	const hasOwnScope = (agentName: string) => enforcedScopes(discovered.modelScope, agentName).length > globalScopes.length;
+	if (requestedAgent) {
+		const agent = selectedAgents[0]!;
+		const scopes = enforcedScopes(discovered.modelScope, agent.name);
+		if (scopes.length > 0 && (agent.runner?.type ?? "pi") === "pi") {
+			lines.push(`Model scope: ${scopes.map((entry) => entry.origin).join(" and ")}${hasOwnScope(agent.name) ? " (this agent has its own restriction)" : ""}`);
+			lines.push("Explicit model overrides this agent may use from the registry:");
+			pushModelList(lines, explicitlyAllowedModels(availableFullIds, scopes));
+		}
+	}
 	if (!requestedAgent && availableFullIds.length > 0) {
 		lines.push("Available models in this session's registry (copy an exact provider/id when passing model):");
 		lines.push("");
-		const shown = availableFullIds.slice(0, 80);
-		for (const fullId of shown) lines.push(`  ${fullId}`);
-		if (availableFullIds.length > shown.length) lines.push(`  ... and ${availableFullIds.length - shown.length} more`);
+		pushModelList(lines, availableFullIds);
 		lines.push("");
 		lines.push("Use an exact provider/id from this list when you pass model; bare ids resolve only when unique in the registry.");
 	}
+	if (!requestedAgent) {
+		if (globalScopes.length > 0) {
+			lines.push("");
+			lines.push("Model scope (modelScope) is enforced. Explicit model overrides may use only these registry models:");
+			pushModelList(lines, explicitlyAllowedModels(availableFullIds, globalScopes));
+		}
+		const restrictedNames = selectedAgents.filter((agent) => hasOwnScope(agent.name)).map((agent) => agent.name);
+		if (restrictedNames.length > 0) {
+			lines.push("");
+			lines.push(`Agents with their own modelScope restriction: ${restrictedNames.join(", ")}. Show one agent's models to see what it may use.`);
+		}
+	}
 	if (!requestedAgent) appendAgentDiagnosticLines(lines, diagnosticsForScope(discovered.agentDiagnostics, scope));
 	return result(lines.join("\n"));
+}
+
+function pushModelList(lines: string[], fullIds: readonly string[]): void {
+	if (fullIds.length === 0) {
+		lines.push("  (none)");
+		return;
+	}
+	const shown = fullIds.slice(0, 80);
+	for (const fullId of shown) lines.push(`  ${fullId}`);
+	if (fullIds.length > shown.length) lines.push(`  ... and ${fullIds.length - shown.length} more`);
+}
+
+/** Registry models an explicit override may use, decided by the same check the launch applies. */
+function explicitlyAllowedModels(fullIds: readonly string[], scopes: ResolvedModelScope[]): string[] {
+	return fullIds.filter((fullId) => modelScopeViolations(fullId, scopes, "explicit").length === 0);
 }
 
 function handleGet(params: ManagementParams, ctx: ManagementContext): AgentToolResult<Details> {

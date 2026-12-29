@@ -10,6 +10,8 @@ import { EXTERNAL_JOB_PROVIDER_REGISTRY_KEY, registerExternalJobProvider } from 
 import { clearSkillCache } from "../../src/agents/skills.ts";
 import { PI_CODING_AGENT_PACKAGE_ROOT_ENV } from "../../src/shared/utils.ts";
 import { openSubagentsAdmin } from "../../src/slash/subagents-admin.ts";
+import { resolveSubagentModelOverride } from "../../src/runs/shared/model-resolution.ts";
+import { resolveModelScopesForAgent } from "../../src/runs/shared/model-scope.ts";
 
 let tempDir = "";
 let oldAgentDir: string | undefined;
@@ -1484,6 +1486,47 @@ Drive the failing test first.
 		assert.match(text, /Available models in this session's registry/);
 		assert.match(text, /  anthropic\/claude-sonnet-4\n  openai\/gpt-5-mini/);
 		assert.match(text, /Use an exact provider\/id from this list when you pass model/);
+		assert.doesNotMatch(text, /Model scope|modelScope/);
+	});
+
+	it("shows which registry models an enforced modelScope lets an explicit override use", () => {
+		const modelScope = { enforce: true, strict: true, allow: ["scoped"], agents: { reviewer: { allow: ["openai/*"] } } };
+		fs.writeFileSync(path.join(tempDir, ".pi", "settings.json"), JSON.stringify({ subagents: { modelScope } }));
+		const registry = [
+			{ provider: "openai", id: "gpt-5-mini" },
+			{ provider: "openai", id: "gpt-5" },
+			{ provider: "anthropic", id: "claude-sonnet-4" },
+		];
+		const ctx = {
+			cwd: tempDir,
+			modelRegistry: { getAvailable: () => registry },
+			model: { provider: "openai", id: "gpt-5-mini" },
+			scopedModels: [{ model: registry[0] }, { model: registry[2] }],
+		};
+
+		const listed = readText(handleManagementAction("models", {}, ctx));
+		assert.match(listed, /Available models in this session's registry[^\n]*\n\n  anthropic\/claude-sonnet-4\n  openai\/gpt-5\n  openai\/gpt-5-mini\n/);
+		assert.match(listed, /\nModel scope \(modelScope\) is enforced\. Explicit model overrides may use only these registry models:\n  anthropic\/claude-sonnet-4\n  openai\/gpt-5-mini(?:\n|$)/);
+		assert.match(listed, /\nAgents with their own modelScope restriction: reviewer\. /);
+
+		const single = readText(handleManagementAction("models", { agent: "reviewer" }, ctx));
+		assert.match(single, /\nModel scope: modelScope and modelScope\.agents\.reviewer \(this agent has its own restriction\)\nExplicit model overrides this agent may use from the registry:\n  openai\/gpt-5-mini(?:\n|$)/);
+		const plain = readText(handleManagementAction("models", { agent: "scout" }, ctx));
+		assert.match(plain, /\nModel scope: modelScope\nExplicit model overrides this agent may use from the registry:\n  anthropic\/claude-sonnet-4\n  openai\/gpt-5-mini(?:\n|$)/);
+
+		// The listing matches what an explicit launch override actually accepts.
+		const scopedModelIds = ["openai/gpt-5-mini", "anthropic/claude-sonnet-4"];
+		const available = registry.map((model) => ({ ...model, fullId: `${model.provider}/${model.id}` }));
+		const launchAccepts = (agent: string, model: string) => {
+			try {
+				resolveSubagentModelOverride(model, ctx.model, available, undefined, { scope: resolveModelScopesForAgent(modelScope, agent, ctx.model, scopedModelIds), source: "explicit" });
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		assert.deepEqual(available.map((model) => model.fullId).filter((model) => launchAccepts("reviewer", model)), ["openai/gpt-5-mini"]);
+		assert.deepEqual(available.map((model) => model.fullId).filter((model) => launchAccepts("scout", model)).sort(), ["anthropic/claude-sonnet-4", "openai/gpt-5-mini"]);
 	});
 
 	it("resolves the advisor builtin alias in a filtered model mapping", () => {
