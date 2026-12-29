@@ -7014,9 +7014,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 							?? deps.state.activeAsyncCapacity;
 					}
 				});
-				// The workflow script has not been evaluated yet, so its first admission
-				// (and the fan-out claims it records) happens after this dispatch returns.
-				// Reporting the descriptor snapshot here would always print a stale 0/N.
+				// No fan-out figure here: the script starts after this reply, so none of its own launches are counted yet.
 				return attachWorkflowMission({
 					content: [{ type: "text", text: `${workflowPreflight ? `${formatWorkflowPreflight(workflowPreflight)}\n\n` : ""}${formatAsyncStartedMessage(`Async workflow [${workflowRunId}]`, ctx.hasUI === true)}` }],
 					details: { mode: "workflow", runId: workflowRunId, toolCallId, asyncId: workflowRunId, asyncDir, results: [], ...(workflowPreflight ? { preflight: workflowPreflight } : {}), workflow: status.workflow, workflowChildren: status.workflowChildren, chatProgress, ...(deps.state.activeAsyncCapacity ? { activeAsyncCapacity: deps.state.activeAsyncCapacity } : {}) },
