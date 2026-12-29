@@ -69,7 +69,7 @@ describe("Rex local placement against a private Rex server and a real Pi", { ski
 			assert.equal(identity.session, session);
 			assert.equal(identity.workspaceId, session);
 			assert.equal(identity.terminalId, identity.paneId);
-			const listed: { active_window_id: string; windows: Array<{ window_id: string; label: string }> } = JSON.parse(rex(["session", "inspect", session, "--json"]).stdout);
+			const listed: { active_window_id: string; windows: Array<{ window_id: string; label: string; layers: Array<{ blocks: Array<{ block_id: string }> }> }> } = JSON.parse(rex(["session", "inspect", session, "--json"]).stdout);
 			const tab = listed.windows.find((window) => window.window_id === identity.tabId);
 			log(`tab label ${tab?.label}; active window is still the parent: ${listed.active_window_id !== identity.tabId}`);
 			assert.equal(tab?.label, `subagent-${identity.runId.slice(-8)}`);
@@ -93,7 +93,8 @@ describe("Rex local placement against a private Rex server and a real Pi", { ski
 
 			// A minimized child must still answer its parent, without creating or focusing another tab.
 			const parentWindowId = listed.active_window_id;
-			const finished = await factory.create({ ...launch, machine: { ...machine, parentWindowId }, runtime: { ...launch.runtime, runId: "rexsmoke2" } });
+			const parentBlockId = listed.windows.find((window) => window.window_id === parentWindowId)!.layers[0]!.blocks[0]!.block_id;
+			const finished = await factory.create({ ...launch, machine: { ...machine, parentBlockId }, runtime: { ...launch.runtime, runId: "rexsmoke2" } });
 			assert.ok(finished instanceof HerdrPiSession);
 			const kept = finished.identity;
 			assert.equal(kept.tabId, parentWindowId);

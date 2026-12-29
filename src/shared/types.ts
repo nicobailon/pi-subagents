@@ -1794,8 +1794,8 @@ export interface HerdrMachineReference {
 export interface RexLocalMachineReference {
 	provider: "rex";
 	id: "local";
-	/** Set only for floating placement. Never infer the parent from the active window. */
-	parentWindowId?: string;
+	/** Set only for floating placement: the parent's REX_BLOCK. Each launch opens in the window that holds it then, never in the active window. */
+	parentBlockId?: string;
 	session: string;
 	server?: string;
 	cwd: string;

@@ -16,7 +16,7 @@ By default, `machine: "local"` opens each Rex child in a new background window (
 }
 ```
 
-Each child opens in a separate floating layer in the window that holds the parent's `REX_BLOCK`. The layer opens without focus and is then minimized. Restore the layer in Rex to interact with the child. The parent can still supervise it while minimized. If Rex cannot identify the parent window or create and minimize the layer, the launch fails rather than opening a tab elsewhere. This setting does not affect SSH hosts or Herdr.
+Each child opens in a separate floating layer in the window that holds the parent's `REX_BLOCK` when that child starts, so a later chain step follows the parent to another window. The layer opens without focus and is then minimized. Restore the layer in Rex to interact with the child. The parent can still supervise it while minimized. If Rex cannot identify the parent window or create and minimize the layer, the launch fails rather than opening a tab elsewhere. This setting does not affect SSH hosts or Herdr.
 
 ## Project root resolution (settings)
 

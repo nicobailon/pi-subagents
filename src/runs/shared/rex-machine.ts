@@ -45,7 +45,7 @@ function sessionConfirmed(stdout: string, session: string): boolean {
  * Newer Rex builds export only REX_BLOCK and REX_SERVER to a pane, not REX_SESSION (a block can move between sessions).
  * Ask the server which session the parent's block is in now.
  */
-function parentBlock(env: NodeJS.ProcessEnv, server: string | undefined): { session: string; windowId?: string } | undefined {
+function parentBlock(env: NodeJS.ProcessEnv, server: string | undefined): { block: string; session: string; windowId?: string } | undefined {
 	const block = env.REX_BLOCK?.trim();
 	if (!block) return undefined;
 	// A missing Rex CLI keeps its own error (with install guidance) rather than reading as "not inside Rex".
@@ -59,7 +59,7 @@ function parentBlock(env: NodeJS.ProcessEnv, server: string | undefined): { sess
 	let parsed: { session_id?: unknown; block?: { window_id?: unknown } } | null;
 	try { parsed = JSON.parse(result.stdout); } catch (error) { throw new Error(`The Rex server returned malformed data for block ${block}.`, { cause: error }); }
 	if (typeof parsed?.session_id !== "string" || !parsed.session_id) return undefined;
-	return { session: parsed.session_id, windowId: typeof parsed.block?.window_id === "string" ? parsed.block.window_id : undefined };
+	return { block, session: parsed.session_id, windowId: typeof parsed.block?.window_id === "string" ? parsed.block.window_id : undefined };
 }
 
 /**
@@ -80,7 +80,7 @@ export function resolveRexLocalPlacement(input: { cwd: string; stepCwd?: string;
 	if (result.status === REX_EXIT_UNREACHABLE) throw new Error("Machine 'local' needs the Rex server, but it is unreachable.");
 	if (result.status !== 0) throw new Error(`rex session inspect exited with code ${result.status}: ${(result.stderr || result.stdout).trim().slice(0, 512)}`);
 	if (!sessionConfirmed(result.stdout, session)) throw new Error(`The Rex server did not confirm session ${session}.`);
-	return { provider: "rex", id: REX_LOCAL_MACHINE, session, cwd: resolveLocalLaunchCwd(input.cwd, input.stepCwd), ...(server ? { server } : {}), ...(parent ? { parentWindowId: parent.windowId } : {}) };
+	return { provider: "rex", id: REX_LOCAL_MACHINE, session, cwd: resolveLocalLaunchCwd(input.cwd, input.stepCwd), ...(server ? { server } : {}), ...(parent ? { parentBlockId: parent.block } : {}) };
 }
 
 /** The real launch directory of a `local` child: `stepCwd` is absolute, `~`, or relative to the parent's launch directory `cwd`. */
