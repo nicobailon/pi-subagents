@@ -8,10 +8,16 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
  */
 export const MODEL_ONLY_TOOL = { exposure: "model-only" } as const;
 
-/** Pi exposes replaced extension contexts as ordinary Errors without a stable code. */
+const STALE_EXTENSION_CONTEXT_TEXT = /extension ctx is stale|extension context no longer active|stale after session replacement or reload/i;
+
+/**
+ * Pi exposes replaced extension contexts as ordinary Errors without a stable code.
+ * A tool result captured while the context was being replaced carries the same text as its
+ * message, so both shapes count.
+ */
 export function isStaleExtensionContextError(error: unknown): boolean {
-	return error instanceof Error
-		&& /extension ctx is stale|extension context no longer active|stale after session replacement or reload/i.test(error.message);
+	const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+	return STALE_EXTENSION_CONTEXT_TEXT.test(message);
 }
 
 /**
