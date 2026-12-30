@@ -15,7 +15,7 @@ function session() {
 	const id = randomUUID();
 	const entries: Entry[] = [];
 	const abandoned: Entry[] = [];
-	return { entries, abandoned, manager: () => ({ getSessionId: () => id, getEntries: () => [...entries, ...abandoned], getBranch: () => entries }) };
+	return { entries, abandoned, manager: () => ({ getSessionId: () => id, getEntries: () => [...entries, ...abandoned], getBranch: () => entries, buildContextEntries: () => entries }) };
 }
 
 // A reload keeps Pi's session manager object; a new process creates a new one.

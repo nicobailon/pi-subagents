@@ -264,7 +264,7 @@ for (const emptyResponse of [false, true]) it(`starts an idle parent's completio
 
 // Pi's compact() aborts a live run first, so a manual /compact mid-tool also ends the run with an aborted signal.
 // Esc in the TUI empties Pi's queue before it aborts; a plain abort leaves in the queue what Pi has not started.
-for (const stopWith of ["abort", "escape", "compact"] as const) it(`${stopWith === "compact" ? "resumes" : "does not restart"} a parent whose run was stopped mid-tool by ${stopWith}`, { timeout: 30_000 }, async () => {
+for (const stopWith of ["abort", "abort, then compact", "escape", "compact"] as const) it(`${stopWith === "compact" ? "resumes" : "does not restart"} a parent whose run was stopped mid-tool by ${stopWith}`, { timeout: 30_000 }, async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-parent-wake-abort-"));
 	const agentDir = path.join(root, "agent");
 	fs.mkdirSync(agentDir);
@@ -281,7 +281,7 @@ for (const stopWith of ["abort", "escape", "compact"] as const) it(`${stopWith =
 	const notices: string[] = [];
 	let emit = (_event: string, _data: unknown) => {};
 	let stop = () => {};
-	const settingsManager = SettingsManager.inMemory(stopWith === "compact" ? { compaction: { keepRecentTokens: 1 } } : {});
+	const settingsManager = SettingsManager.inMemory(stopWith.endsWith("compact") ? { compaction: { keepRecentTokens: 1 } } : {});
 	const resourceLoader = new DefaultResourceLoader({
 		cwd: root, agentDir, settingsManager,
 		noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
@@ -340,8 +340,14 @@ for (const stopWith of ["abort", "escape", "compact"] as const) it(`${stopWith =
 
 		if (stopWith === "escape") for (const id of queued) assert.match(notice(id), /Parent action: The user stopped the parent turn\./);
 
+		if (stopWith === "abort, then compact") {
+			await session.compact();
+			assert.deepEqual(copies(), [0, 0], "the compaction summarized the recorded results");
+		}
 		await session.prompt("Continue.");
-		assert.deepEqual(copies(), [1, 1], "a notice that Pi kept in its queue does not repeat the result");
+		// Pi delivered queued-1 before the run ended, and kept queued-2 in its queue.
+		if (stopWith === "abort, then compact") assert.deepEqual(copies(), [0, 1], "a notice whose recorded copy was summarized arrives in full");
+		else assert.deepEqual(copies(), [1, 1], "a notice that Pi kept in its queue does not repeat the result");
 		assert.deepEqual(unreplayedPendingNotices(sessionManager), [], "the next start has nothing to resend");
 		emit(SUBAGENT_ASYNC_COMPLETE_EVENT, completion("later-child"));
 		await settle();

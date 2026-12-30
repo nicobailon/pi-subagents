@@ -171,10 +171,10 @@ export interface CompletionNotifier {
 	messageStarted(message: AgentMessage): void;
 	/** After the user stopped the parent: appends, without a wake, the notices of wakes that have not started. Esc drops those with Pi's queue. */
 	appendQueuedWakes(): void;
-	/** Replaces a notice that Pi kept in its queue and delivers although appendQueuedWakes() has added it to this branch. */
+	/** Replaces a notice that Pi kept in its queue and delivers although appendQueuedWakes() has added it to the context. */
 	messageEnded(message: AgentMessage): { message: AgentMessage } | undefined;
 	/** Adopts wakes a reloaded notifier left queued for the same session manager and session UUID. */
-	bindSession(sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId"> & Partial<Pick<ExtensionContext["sessionManager"], "getBranch" | "getEntries">>): void;
+	bindSession(sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId"> & Partial<Pick<ExtensionContext["sessionManager"], "getBranch" | "getEntries" | "buildContextEntries">>): void;
 	/** Unless the session is only reloading extensions, records the notices of wakes Pi never started in the session (resent on its next start) and drops the wakes. */
 	sessionShutdown(reason: string | undefined): void;
 	/** Send every batched completion now instead of waiting for its batch timer. */
@@ -922,7 +922,7 @@ export default function registerSubagentNotify(
 		queuedNotices.get(content) ?? { customType: "subagent-notify", content, display: true, details: { runs: [] } };
 	let bound = false;
 	let boundSessionId: string | undefined;
-	let boundSession: Partial<Pick<NotifySession, "getBranch">> | undefined;
+	let boundSession: Partial<Pick<ExtensionContext["sessionManager"], "buildContextEntries">> | undefined;
 	let disposed = false;
 	let unsubscribeSettle: (() => void) | undefined;
 	const ownsResult = options.ownership?.owns
@@ -1165,10 +1165,10 @@ export default function registerSubagentNotify(
 		},
 		messageEnded(message) {
 			if (message.role !== "custom" || message.customType !== "subagent-notify" || typeof message.content !== "string") return;
-			// Read from the branch, not remembered: Pi's queue outlives a reload, and /tree can leave the appended notice behind.
+			// Read from the session, not remembered: Pi's queue outlives a reload, and /tree or a compaction can take the appended notice out of the context.
 			const held = swapAction(message.content, COMPLETION_ACTION, HELD_COMPLETION_ACTION);
-			const branch = (boundSession?.getBranch?.() ?? []) as NotifyEntry[];
-			if (held === message.content || !branch.some((entry) => isNotice(entry) && entry.content === held)) return;
+			const context = (boundSession?.buildContextEntries?.() ?? []) as NotifyEntry[];
+			if (held === message.content || !context.some((entry) => isNotice(entry) && entry.content === held)) return;
 			return { message: { ...message, content: ALREADY_ADDED, display: false, details: { runs: [] } } };
 		},
 		bindSession(sessionManager) {
