@@ -657,7 +657,7 @@ export const PENDING_NOTICE_ENTRY = "subagent-notify-pending";
 // A queue-time entry also names the session it was queued in: /fork or /tree can copy or keep it without the
 // notice that started after it, so it counts only in that session and while no branch of it carries the notice.
 type PendingNoticeEntry = { message: SubagentNotifyMessage; owner?: RecordedPid; sessionId?: string };
-type NotifyEntry = { type: string; customType?: string; content?: unknown; data?: unknown };
+type NotifyEntry = { type: string; customType?: string; content?: unknown; data?: unknown; timestamp?: string };
 type NotifySession = { getSessionId(): string; getBranch(): unknown[]; getEntries(): unknown[] };
 
 // Another live Pi process still holds that wake in its queue; its own shutdown or crash hands the notice on.
@@ -1155,12 +1155,12 @@ export default function registerSubagentNotify(
 			if (!unstartedWakes.includes(message.content as string)) queuedNotices.delete(message.content as string);
 		},
 		appendQueuedWakes() {
-			for (const content of new Set(unstartedWakes.splice(0))) {
-				const message = { ...queuedNotice(content), content: swapAction(content, COMPLETION_ACTION, HELD_COMPLETION_ACTION) };
-				queuedNotices.delete(content);
+			const wakes = unstartedWakes.splice(0);
+			for (const content of wakes) {
+				pi.sendMessage({ ...queuedNotice(content), content: swapAction(content, COMPLETION_ACTION, HELD_COMPLETION_ACTION) }, { triggerTurn: false });
 				unansweredCompletions.delete(content);
-				pi.sendMessage(message, { triggerTurn: false });
 			}
+			for (const content of wakes) queuedNotices.delete(content);
 			updateSettleSubscription();
 		},
 		messageEnded(message) {
@@ -1168,7 +1168,8 @@ export default function registerSubagentNotify(
 			// Read from the session, not remembered: Pi's queue outlives a reload, and /tree or a compaction can take the appended notice out of the context.
 			const held = swapAction(message.content, COMPLETION_ACTION, HELD_COMPLETION_ACTION);
 			const context = (boundSession?.buildContextEntries?.() ?? []) as NotifyEntry[];
-			if (held === message.content || !context.some((entry) => isNotice(entry) && entry.content === held)) return;
+			// A run that finished after the stop can have the same text; its notice is newer than the appended one.
+			if (held === message.content || !context.some((entry) => isNotice(entry) && entry.content === held && !(message.timestamp > Date.parse(entry.timestamp ?? "")))) return;
 			return { message: { ...message, content: ALREADY_ADDED, display: false, details: { runs: [] } } };
 		},
 		bindSession(sessionManager) {

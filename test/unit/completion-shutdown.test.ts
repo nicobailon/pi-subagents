@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const tick = () => sleep(5);
 import registerNotify, { PENDING_NOTICE_ENTRY, unreplayedPendingNotices } from "../../src/runs/background/notify.ts";
 
-type Entry = { type: string; customType?: string; content?: unknown; data?: unknown };
+type Entry = { type: string; customType?: string; content?: unknown; data?: unknown; timestamp?: string };
 
 // One session file shared by successive Pi processes. `appended` false is a busy parent:
 // Pi queues the notice as a steer, which it drops if the process ends before starting it.
@@ -25,7 +25,7 @@ function processOn(file: ReturnType<typeof session>, appended = false, manager =
 		events: { on: () => () => {} }, isHeld: () => false, on: () => () => {},
 		sendMessage(message: any, options: any) {
 			sent.push({ message, options });
-			if (appended || options.triggerTurn === false) file.entries.push({ type: "custom_message", customType: message.customType, content: message.content });
+			if (appended || options.triggerTurn === false) file.entries.push({ type: "custom_message", customType: message.customType, content: message.content, timestamp: new Date().toISOString() });
 			return appended;
 		},
 		appendEntry(customType: string, data: unknown) { file.entries.push({ type: "custom", customType, data }); },
@@ -182,6 +182,28 @@ it("drops a result that Pi still delivers after a stop only where the branch alr
 		assert.equal(reloaded.notifier.messageEnded(queued), undefined, "the branch lacks the result, so it must arrive");
 	} finally {
 		reloaded.quit();
+	}
+});
+
+it("keeps every result with the same text: queued twice before a stop, and finished again after it", async () => {
+	const file = session();
+	const stopped = processOn(file);
+	stopped.bind();
+	await stopped.deliver();
+	await stopped.deliver();
+	const queued = stopped.sent.map(({ message }) => ({ ...message, role: "custom", timestamp: Date.now() }));
+	assert.equal(queued[0]!.content, queued[1]!.content);
+	stopped.notifier.appendQueuedWakes();
+	try {
+		assert.equal(stopped.sent.length, 4, "both results are appended");
+		for (const copy of queued) assert.match((stopped.notifier.messageEnded(copy)?.message as { content: string }).content, /already added/);
+		await tick();
+		await stopped.deliver();
+		const later = { ...stopped.sent.at(-1)!.message, role: "custom", timestamp: Date.now() };
+		assert.equal(later.content, queued[0]!.content);
+		assert.equal(stopped.notifier.messageEnded(later), undefined, "a run that finished after the stop is a new result");
+	} finally {
+		stopped.quit();
 	}
 });
 
