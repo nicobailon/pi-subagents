@@ -105,6 +105,20 @@ A launch reply is the executor's result text, followed by these facts when they 
 
 An error reply is the executor's error text. When a background launch passed its checks but its run could not be created or its runner could not start, so nothing ran, it ends with `Retry the same call once; if it fails again, report this error and the run's state to the user, since doing the work another way needs their approval.` A refused call, such as an unknown agent, a bad field or a missing `cwd`, does not get this line: its error names the fix. Neither does a foreground launch (`async: false`) that fails, a `tasks` run or workflow included, since it may have finished work that a retry would repeat.
 
+An “already in progress” rejection doesn't cancel the foreground call that started. Wait for its result, then batch only the rejected tasks. For example, if you sent five separate reviews and only the logging review started, retry the other four together:
+
+```ts
+subagent({
+  async: false,
+  tasks: [
+    { agent: "reviewer", task: "Review retries" },
+    { agent: "reviewer", task: "Review tests" },
+    { agent: "reviewer", task: "Review limits" },
+    { agent: "reviewer", task: "Review storage" },
+  ],
+})
+```
+
 A codemode script gets `{ runIds: string[], background: boolean, text: string }` back from `tools.subagent(...)`, so it can read run ids without parsing text.
 
 #### Old call shapes

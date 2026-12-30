@@ -378,6 +378,36 @@ describe("the parent session's subagent tools", () => {
 		}
 	});
 
+	it("accept one of five overlapping foreground calls and run the rejected four as one batch", { timeout: 60_000 }, async () => {
+		mockPi.reset();
+		const tasks = ["Review logging", "Review retries", "Review tests", "Review limits", "Review storage"].map((task) => ({ agent: "probe", task }));
+		for (const { task } of tasks) mockPi.onCall({ matchArgIncludes: task, output: `Finished: ${task}` });
+		const steps: Step[] = [tasks.map((task): Call => ["subagent", { ...task, async: false }]), "done"];
+		const session = await startParent(steps);
+		await session.prompt("go");
+		const replies = results(session);
+		assert.equal(replies.length, tasks.length);
+		const rejected = [];
+		for (const [index, reply] of replies.entries()) {
+			const request = tasks[index]!;
+			if (reply.isError) {
+				assert.match(reply.text, /already in progress/);
+				rejected.push(request);
+			} else {
+				assert.ok(reply.text.includes(`Finished: ${request.task}`), reply.text);
+			}
+		}
+		assert.equal(rejected.length, 4);
+		assert.equal(mockPi.callCount(), 1);
+
+		steps.push(["subagent", { tasks: rejected, async: false }], "done");
+		await session.prompt("Retry only the rejected reviews");
+		const batch = results(session).at(-1)!;
+		assert.equal(batch.isError, false, batch.text);
+		for (const { task } of rejected) assert.ok(batch.text.includes(`Finished: ${task}`), batch.text);
+		assert.equal(mockPi.callCount(), tasks.length);
+	});
+
 	it("launch several labeled children from tasks, and end a foreground reply with how to continue it, with no tips and no notes on the notice", { timeout: 60_000 }, async () => {
 		mockPi.reset();
 		mockPi.onCall({ output: "done" });
