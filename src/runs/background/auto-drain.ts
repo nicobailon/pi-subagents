@@ -39,7 +39,10 @@ function hasOutstandingWork(deps: AutoDrainDeps, sessionId: string, nowMs: numbe
 	return asyncRuns.length > 0 || backgroundWorkForSession(deps, nowMs).items.length > 0 || detachedForeground;
 }
 
-/** Drain all work owned by the current headless session, including work added while draining. */
+/**
+ * Drain all work owned by the current headless session, including work added while draining.
+ * Stops quietly when the host replaces the session's extension context; rethrows anything else.
+ */
 export async function drainOutstandingWork(deps: AutoDrainDeps, observation?: ReadonlyDrainObservation): Promise<void> {
 	const sessionId = deps.state.currentSessionId;
 	observation?.begin(sessionId, !deps.hasWork && !deps.wait && !deps.now && !deps.hasPendingSupervisorRequest);
@@ -80,9 +83,6 @@ export async function drainOutstandingWork(deps: AutoDrainDeps, observation?: Re
 			);
 			if (waitResult.isError) {
 				const text = resultText(waitResult);
-				// A disposed or replaced session invalidates the extension context Pi polls on, so
-				// the wait reports it back. The session this drain belongs to is gone; stop instead of
-				// failing the turn, which lets the caller still hand over the results that settled.
 				if (isStaleExtensionContextError(text)) {
 					observation?.deny();
 					return;
@@ -95,7 +95,6 @@ export async function drainOutstandingWork(deps: AutoDrainDeps, observation?: Re
 		observation?.complete();
 	} catch (error) {
 		observation?.deny();
-		// Same cause as the error result above, raised from Pi instead of reported by the wait.
 		if (isStaleExtensionContextError(error)) return;
 		throw error;
 	}
