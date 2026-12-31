@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Inside Herdr, a `machine: "local"` child opened in a workspace picked by its working directory, so children in separate worktrees each added a new sidebar workspace. Each child now opens as a background tab in the workspace that holds the parent's pane, whatever its working directory, and still starts in its own directory. If you relied on the separate `pi-subagents-…` workspaces, they are no longer created for `local` children; children on a saved Herdr machine still pick their workspace by directory. Thanks to [@wololoyolo](https://github.com/wololoyolo) for the report (#3576).
+
 ### Fixed
 
 - A `./` or `../` extension path in Pi settings (`agentOverrides`, `agentOverridesByProvider`, `defaultExtensions` and `defaultSubagentOnlyExtensions`) was resolved from the launch directory, so a child could fail to start. It is now resolved from the directory of the settings file that declares it, as agent frontmatter paths are resolved from the agent file. If you wrote such a path relative to the project root in `.pi/settings.json`, add one `../` level; otherwise the extension is not loaded, and the child reports it only when its `tools` list names a tool from it. Thanks to [@argium](https://github.com/argium) for the report (#3582) and [@kolinabir](https://github.com/kolinabir) for the fix (#3596).
