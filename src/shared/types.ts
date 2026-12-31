@@ -351,6 +351,7 @@ export interface ResolvedControlConfig {
 	notifyOn: ControlEventType[];
 	notifyChannels: ControlNotificationChannel[];
 	checkInAfterMs?: number;
+	statusHeartbeatMs?: number;
 }
 
 /**
