@@ -596,6 +596,10 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 		// its children finished. Its only child then resolves as with index 0, and a run of several
 		// children with none running asks for an index below, as a finished run does.
 		const selectedIndex = requestedIndex ?? (stepCount === 1 ? 0 : undefined);
+		// Before the result is published the runner may still be removing the child's worktree.
+		if (requestedIndex === undefined && selectedIndex === 0 && !result && terminalStepStatuses.has(statusSteps[0]?.status ?? "")) {
+			throw new Error(`Async run '${runId}' child 0 has finished, but the run is still closing. Try again in a moment.`);
+		}
 		if (selectedIndex !== undefined) {
 			if (selectedIndex < 0 || selectedIndex >= stepCount) throw new Error(`Async run '${runId}' has ${stepCount} children. Index ${selectedIndex} is out of range.`);
 			const selectedStep = statusSteps[selectedIndex];

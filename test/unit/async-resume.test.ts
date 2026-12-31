@@ -1252,6 +1252,11 @@ describe("async resume lookup", () => {
 				runId: "run-starting", mode: "single", state: "running", startedAt: 100, lastUpdate: Date.now(), steps: [{ agent: "worker", status: "pending" }],
 			});
 			assert.throws(() => resolve("run-starting"), /child 0 is pending and has not started yet/);
+
+			// No result yet: the runner may still be removing the child's worktree.
+			finishing("run-closing", "single", [{ agent: "worker", status: "complete", sessionFile }]);
+			fs.rmSync(path.join(resultsDir, "run-closing.json"));
+			assert.throws(() => resolve("run-closing"), /child 0 has finished, but the run is still closing\. Try again in a moment\./);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
