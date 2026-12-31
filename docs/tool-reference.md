@@ -5,6 +5,7 @@ pi-subagents gives the model nine tools to start and manage child agents, and mo
 Rules that hold for every tool:
 
 - Each tool declares every field it takes, with a fixed description, so every model sees the same fields and the declarations never change during a session. Pi refuses a field a tool doesn't declare.
+- Some models fill unused fields with the exact string `"null"`. The tools treat it as omitted in declared optional fields, including those in `tasks` and `options`. Required fields, targets such as `childId` and `to`, and longer strings like `"find the null check"` keep their values.
 - A reply is the result of the call, plus the facts listed under each tool. Replies carry no tips.
 - The tools act on runs this Pi session started. They don't send messages to another Pi session that is already open; use a messaging tool for that.
 - Codemode scripts can call every tool except `subagent_wait`. A launch from a script always runs in the background, even for an agent whose frontmatter sets `async: false`, and `async: false` is refused. Any call whose [`authorityPolicy`](configuration.md#authoritypolicy) decision is `"confirm"` is refused from scripts too, because it would wait for the user. So is `subagent_refine`, because it waits for a foreground reviewer child.
