@@ -9,6 +9,7 @@ import { REQUIRE_LAUNCHER_SCOPE_ERROR } from "../runs/shared/runner-launcher.ts"
 import type { AcceptanceRecoveryMetadata, HostStepNode, SingleResult, WorkflowScriptFailureKind } from "../shared/types.ts";
 import { toolCall } from "../shared/tool-call.ts";
 import { normalizeWorkflowHostCommandParams, type WorkflowHostCommandParams, type WorkflowHostCommandResult } from "./host-command.ts";
+import { isRecord } from "../shared/is-record.ts";
 
 const KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const BASE_REF_VALIDATION_ERROR = "baseRef must be a valid Git ref: use HEAD or a supported named ref (for example, refs/heads/main). Full 40/64-character commit IDs and revision expressions are unsupported.";
@@ -233,10 +234,6 @@ function combinedAbortSignal(signals: AbortSignal[]): AbortSignal {
 		signal.addEventListener("abort", () => abort(signal), { once: true });
 	}
 	return controller.signal;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
 function isAcceptanceMetadataRecovery(result: WorkflowScriptChildResult): boolean {

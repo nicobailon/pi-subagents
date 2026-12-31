@@ -8,6 +8,7 @@ import { safeTerminalText } from "../shared/display-text.ts";
 import { formatWatchdogWarningRenderText, stateLabels } from "../watchdog/render.ts";
 import { SUBAGENT_WATCHDOG_WARNING_TYPE, WATCHDOG_WARNING_IMPORTANCES, WATCHDOG_WARNING_SEVERITIES, type WatchdogWarning } from "../watchdog/types.ts";
 import { normalizeWatchdogWarningDetails } from "../watchdog/warning-format.ts";
+import { isRecord } from "../shared/is-record.ts";
 
 interface SubagentMessage {
 	customType: string;
@@ -69,10 +70,6 @@ const STATUS_TONES = new Map<string, StatusTone>([
 	["needs clarification", "warning"],
 	["asks for structured answers", "warning"],
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** The text Pi sends to the model for a custom message. */
 function contentText(content: unknown): string {

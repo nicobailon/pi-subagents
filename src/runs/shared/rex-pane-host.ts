@@ -127,11 +127,8 @@ export async function connectRex(machine: PlacementMachineReference, options: { 
 	requireRexSuccess(inspected, "session inspect");
 	if (parseRexJson(inspected.stdout, sessionInspection, "session inspect")?.session_id !== endpoint.session) throw new Error("Rex session identity changed: the server reported a different session id.");
 	const connection = { ...endpoint, ...endpoint.access.openSockets() };
-	if (isRexLocalMachine(rex) && rex.parentBlockId) {
-		const windows = parseRexJson(inspected.stdout, sessionWindows, "session inspect")?.windows;
-		if (windows) return { ...connection, initialBlocks: new Set(windows.flatMap((window) => window.layers.flatMap((layer) => layer.blocks.map((block) => block.block_id)))) };
-	}
-	return connection;
+	const windows = isRexLocalMachine(rex) && rex.parentBlockId ? parseRexJson(inspected.stdout, sessionWindows, "session inspect")?.windows : undefined;
+	return windows ? { ...connection, initialBlocks: new Set(windows.flatMap((window) => window.layers.flatMap((layer) => layer.blocks.map((block) => block.block_id)))) } : connection;
 }
 
 async function inspectBlock(connection: RexConnection, blockId: string): Promise<"present" | "gone"> {
@@ -246,16 +243,12 @@ async function openRexLayer(connection: RexConnection, parentBlockId: string, la
 		}
 		throw failure;
 	});
-	try {
-		await call("session.set_layer_state", { layer_id: layer.layer_id, state: "minimized" });
-	} catch (error) {
-		try {
-			await closeOwnedRexPane(connection, { workspaceId: connection.session, tabId: windowId, paneId: layer.block_ids[0] });
-		} catch (cleanupError) {
+	await call("session.set_layer_state", { layer_id: layer.layer_id, state: "minimized" }).catch(async (error: unknown): Promise<never> => {
+		await closeOwnedRexPane(connection, { workspaceId: connection.session, tabId: windowId, paneId: layer.block_ids[0] }).catch((cleanupError: unknown) => {
 			throw new AggregateError([error, cleanupError], "Rex session.set_layer_state failed and the child block could not be closed.", { cause: error });
-		}
+		});
 		throw error;
-	}
+	});
 	return { window_id: windowId, block_ids: layer.block_ids };
 }
 

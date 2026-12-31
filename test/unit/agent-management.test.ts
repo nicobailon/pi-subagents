@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { editableAgentConfig, handleCreate, handleList, handleManagementAction, handleUpdate } from "../../src/agents/agent-management.ts";
-import { discoverAgents, EXTRA_AGENT_DIRS_ENV } from "../../src/agents/agents.ts";
+import { discoverAgents, discoverAgentsAll, EXTRA_AGENT_DIRS_ENV } from "../../src/agents/agents.ts";
 import { registerAgent } from "../../src/api/agents.ts";
 import { EXTERNAL_JOB_PROVIDER_REGISTRY_KEY, registerExternalJobProvider } from "../../src/api/external-job-provider.ts";
 import { clearSkillCache } from "../../src/agents/skills.ts";
@@ -955,13 +955,12 @@ Advise only.
 			agentPath,
 			"---\nname: removed-during-update\ndescription: Temporary agent\nextensions: ./tools/parent.ts\n---\nOriginal prompt.\n",
 		);
-		let cwdReads = 0;
 		const ctx = {
-			get cwd() {
-				cwdReads += 1;
-				// handleUpdate reads cwd again after discovery, which models the definition disappearing between reads.
-				if (cwdReads === 2) fs.unlinkSync(agentPath);
-				return tempDir;
+			cwd: tempDir,
+			discoverAgentsAll: (...args: Parameters<typeof discoverAgentsAll>) => {
+				const discovered = discoverAgentsAll(...args);
+				fs.unlinkSync(agentPath);
+				return discovered;
 			},
 			modelRegistry: { getAvailable: () => [] },
 		};

@@ -127,33 +127,7 @@ export function shouldEmitOpenToolAttention(input: {
 	return Math.max(0, now - input.currentToolStartedAt) >= input.config.activeNoticeAfterMs;
 }
 
-export function buildControlEvent(input: {
-	type?: ControlEventType;
-	from?: ActivityState;
-	to: ActivityState;
-	runId: string;
-	agent: string;
-	index?: number;
-	ts?: number;
-	lastActivityAt?: number;
-	message?: string;
-	reason?: ControlEvent["reason"];
-	turns?: number;
-	tokens?: number;
-	toolCount?: number;
-	currentTool?: string;
-	toolCallId?: string;
-	hasCommandController?: boolean;
-	currentToolDurationMs?: number;
-	currentPath?: string;
-	currentToolArgs?: string;
-	elapsedMs?: number;
-	recentFailureSummary?: string;
-	workflowKey?: string;
-	phase?: string;
-	label?: string;
-	taskPreview?: string;
-}): ControlEvent {
+export function buildControlEvent(input: Pick<ControlEvent, "to" | "runId" | "agent"> & Partial<Omit<ControlEvent, "nestedRunId" | "nestingPath">> & { lastActivityAt?: number }): ControlEvent {
 	const ts = input.ts ?? Date.now();
 	const type = input.type ?? (input.to === "active_long_running" ? "active_long_running" : "needs_attention");
 	const elapsedMs = input.elapsedMs ?? (input.lastActivityAt ? Math.max(0, ts - input.lastActivityAt) : undefined);

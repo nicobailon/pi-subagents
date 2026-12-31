@@ -4,12 +4,13 @@ import { pathToFileURL } from "node:url";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
 import { acquireSessionLease } from "../shared/session-lease.ts";
 import { readProcessTerminalCandidate, writeProcessTerminalCandidate, markProcessTerminalCandidateLeaseRelease } from "./process-terminal-candidate.ts";
-import { persistRunnerStartupFailure } from "./runner-startup-failure.ts";
+import { persistConfiguredRunnerStartupFailure } from "./runner-startup-failure.ts";
 import { currentPidNamespaceScope } from "./pid-namespace.ts";
 import { primeBootId } from "./boot-id.ts";
 import { enterWindowsRunnerCwd, WINDOWS_RUNNER_ARG_ENV_PREFIX } from "../shared/background-process-options.ts";
 import type { DefaultChildSessionFactoryOptions } from "../shared/child-session.ts";
 import type { SubagentRunConfig } from "./subagent-runner.ts";
+import { isRecord } from "../../shared/is-record.ts";
 
 export type { SubagentRunConfig } from "./subagent-runner.ts";
 
@@ -20,10 +21,6 @@ type ExecutionModule = {
 export interface RunnerBootstrapOptions extends DefaultChildSessionFactoryOptions {
 	/** Test-only seam for proving that execution loading stays behind startup commit. */
 	loadExecutionModule?: () => Promise<ExecutionModule>;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function validateChildStep(value: unknown, field: string): void {
@@ -188,19 +185,7 @@ export async function runConfiguredSubagent(rawConfig: unknown, options: RunnerB
 			}
 		} else if (!executionLoaded) {
 			try {
-				persistRunnerStartupFailure({
-					asyncDir: config.asyncDir,
-					runId: config.id,
-					runnerProcessInstanceId: config.runnerProcessInstanceId ?? "unknown-runner-instance",
-					message: `Subagent runner startup failed: ${error instanceof Error ? error.message : String(error)}`,
-					resultPath: config.resultPath,
-					...(config.sessionId ? { sessionId: config.sessionId } : {}),
-					...(config.completionOwnerId ? { completionOwnerId: config.completionOwnerId } : {}),
-					candidate: {
-						...(config.revivalLease?.sessionFile ? { sessionFile: config.revivalLease.sessionFile } : {}),
-						...(config.revivalLeaseToken ? { revivalLeaseToken: config.revivalLeaseToken } : {}),
-					},
-				});
+				persistConfiguredRunnerStartupFailure(config, error);
 			} catch (persistenceError) {
 				console.error("Failed to persist runner startup failure:", persistenceError);
 			}

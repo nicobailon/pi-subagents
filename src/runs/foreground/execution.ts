@@ -19,7 +19,6 @@ import {
 	type ControlEvent,
 	type RunSyncOptions,
 	type SingleResult,
-	type Usage,
 	DEFAULT_MAX_OUTPUT,
 	INTERCOM_DETACH_REQUEST_EVENT,
 	INTERCOM_DETACH_RESPONSE_EVENT,
@@ -50,6 +49,8 @@ import {
 	boundStreamedRecentTools,
 	boundStreamedRecentOutput,
 	boundStreamedToolCalls,
+	addUsage,
+	emptyUsage,
 } from "../../shared/utils.ts";
 import { resolveSkillsWithFallback } from "../../agents/skills.ts";
 import { createPartialOutputTracker, formatPartialOutput, type PartialOutputCause } from "../shared/partial-output.ts";
@@ -115,10 +116,6 @@ import { pauseForSupervisorWait, startPausableTimer, type PausableTimer } from "
 const artifactOutputByResult = new WeakMap<SingleResult, string>();
 const acceptanceOutputByResult = new WeakMap<SingleResult, string>();
 
-function emptyUsage(): Usage {
-	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
-}
-
 function withRunContext<T extends SingleResult>(result: T, context: RunSyncOptions["context"]): T {
 	if (!context) return result;
 	result.context = context;
@@ -129,15 +126,6 @@ function redactResultPrompt<T extends SingleResult>(result: T): T {
 	result.task = PROMPT_REDACTED;
 	if (result.progress) result.progress.task = PROMPT_REDACTED;
 	return result;
-}
-
-function sumUsage(target: Usage, source: Usage): void {
-	target.input += source.input;
-	target.output += source.output;
-	target.cacheRead += source.cacheRead;
-	target.cacheWrite += source.cacheWrite;
-	target.cost += source.cost;
-	target.turns += source.turns;
 }
 
 function persistSingleResultMetadata(input: {
@@ -2016,7 +2004,7 @@ async function runSyncCompletionInner(
 			retryOfOwnSession: attemptIndex > 0,
 		});
 		lastResult = attemptResult;
-		sumUsage(aggregateUsage, attemptResult.usage);
+		addUsage(aggregateUsage, attemptResult.usage);
 		totalToolCount += attemptResult.progressSummary?.toolCount ?? 0;
 		totalDurationMs += attemptResult.progressSummary?.durationMs ?? 0;
 		if (attemptResult.exitCode === 0 && !attemptResult.error) break;

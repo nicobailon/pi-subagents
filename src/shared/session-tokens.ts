@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { TokenUsage } from "./types.ts";
 
-function findLatestSessionFile(sessionDir: string): string | null {
+export function findLatestSessionFile(sessionDir: string): string | null {
 	try {
 		const files = fs.readdirSync(sessionDir)
 			.filter((f) => f.endsWith(".jsonl"))
@@ -11,7 +11,7 @@ function findLatestSessionFile(sessionDir: string): string | null {
 		files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
 		return files[0] ?? null;
 	} catch {
-		// Session token lookup is optional metadata.
+		// Session lookup is optional metadata.
 		return null;
 	}
 }

@@ -1220,6 +1220,21 @@ function handoffRecordsPatch(manifestPath: string | undefined, patchPath: string
 	}
 }
 
+function worktreeTaskIdentity(worktree: WorktreeInfo) {
+	return {
+		index: worktree.index,
+		path: worktree.path,
+		branch: worktree.branch,
+		...(worktree.provider ? { provider: worktree.provider } : {}),
+		...(worktree.naming ? { naming: worktree.naming } : {}),
+		...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
+	};
+}
+
+export function preservedWorktreeTask(worktree: WorktreeInfo, reason: string): WorktreeCleanupTask {
+	return { ...worktreeTaskIdentity(worktree), worktreeRemoved: false, branchRemoved: false, preserved: true, reason };
+}
+
 function cleanupSingleWorktree(
 	setup: WorktreeSetup,
 	worktree: WorktreeInfo,
@@ -1229,20 +1244,7 @@ function cleanupSingleWorktree(
 	let worktreeRemoved = false;
 	let branchRemoved = false;
 	let keptBranchTip: string | undefined;
-	if (intent.kind === "preserve" && intent.cleanupBlocker) {
-		return {
-			index: worktree.index,
-			path: worktree.path,
-			branch: worktree.branch,
-			...(worktree.provider ? { provider: worktree.provider } : {}),
-			...(worktree.naming ? { naming: worktree.naming } : {}),
-			...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
-			worktreeRemoved: false,
-			branchRemoved: false,
-			preserved: true,
-			reason: intent.cleanupBlocker,
-		};
-	}
+	if (intent.kind === "preserve" && intent.cleanupBlocker) return preservedWorktreeTask(worktree, intent.cleanupBlocker);
 	if (intent.kind !== "setup-rollback") {
 		try {
 			removeSyntheticPathsBeforeDiff(worktree);
@@ -1256,19 +1258,7 @@ function cleanupSingleWorktree(
 			const reason = status.status !== 0
 				? status.stderr.trim() || status.stdout.trim() || "git status failed"
 				: baseDiff.stderr.trim() || baseDiff.stdout.trim() || "git diff check failed";
-			return {
-				index: worktree.index,
-				path: worktree.path,
-				branch: worktree.branch,
-				...(worktree.provider ? { provider: worktree.provider } : {}),
-				...(worktree.naming ? { naming: worktree.naming } : {}),
-				...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
-				worktreeRemoved: false,
-				branchRemoved: false,
-				preserved: true,
-				reason: "cleanup safety check failed",
-				errors: [...errors, `cleanup refused: ${reason}`],
-			};
+			return { ...preservedWorktreeTask(worktree, "cleanup safety check failed"), errors: [...errors, `cleanup refused: ${reason}`] };
 		}
 		const hasWork = status.stdout.trim().length > 0 || baseDiff.status === 1;
 		if (hasWork && intent.kind === "preserve") {
@@ -1292,19 +1282,7 @@ function cleanupSingleWorktree(
 				const reason = patchValidationError
 					? `captured handoff patch failed validation: ${patchValidationError}`
 					: "worktree contains changes that are not represented by a captured handoff patch";
-				return {
-					index: worktree.index,
-					path: worktree.path,
-					branch: worktree.branch,
-					...(worktree.provider ? { provider: worktree.provider } : {}),
-					...(worktree.naming ? { naming: worktree.naming } : {}),
-					...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
-					worktreeRemoved: false,
-					branchRemoved: false,
-					preserved: true,
-					reason,
-					errors: [...errors, `cleanup refused: ${reason}; preserved ${worktree.path}`],
-				};
+				return { ...preservedWorktreeTask(worktree, reason), errors: [...errors, `cleanup refused: ${reason}; preserved ${worktree.path}`] };
 			}
 		}
 		if (hasWork && intent.kind === "discard") {
@@ -1314,19 +1292,7 @@ function cleanupSingleWorktree(
 				const reason = decision === "forbid"
 					? "authority policy forbids worktree discard"
 					: "worktree discard requires explicit user confirmation";
-				return {
-					index: worktree.index,
-					path: worktree.path,
-					branch: worktree.branch,
-					...(worktree.provider ? { provider: worktree.provider } : {}),
-					...(worktree.naming ? { naming: worktree.naming } : {}),
-					...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
-					worktreeRemoved: false,
-					branchRemoved: false,
-					preserved: true,
-					reason,
-					errors: [...errors, `cleanup refused: ${reason}; preserved ${worktree.path}`],
-				};
+				return { ...preservedWorktreeTask(worktree, reason), errors: [...errors, `cleanup refused: ${reason}; preserved ${worktree.path}`] };
 			}
 		}
 	}
@@ -1364,12 +1330,7 @@ function cleanupSingleWorktree(
 		}
 	}
 	return {
-		index: worktree.index,
-		path: worktree.path,
-		branch: worktree.branch,
-		...(worktree.provider ? { provider: worktree.provider } : {}),
-		...(worktree.naming ? { naming: worktree.naming } : {}),
-		...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
+		...worktreeTaskIdentity(worktree),
 		worktreeRemoved,
 		branchRemoved,
 		...(keptBranchTip ? { keptBranchTip } : {}),

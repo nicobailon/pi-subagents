@@ -44,31 +44,21 @@ test("startup failure persistence does not overwrite malformed existing evidence
 	fs.rmSync(asyncDir, { recursive: true, force: true });
 });
 
-test("post-proceed startup failure publishes one parent completion result", () => {
+function startedRunFixture() {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "runner-startup-result-"));
 	const asyncDir = path.join(root, "run");
-	const resultsDir = path.join(root, "results");
 	fs.mkdirSync(asyncDir);
-	fs.mkdirSync(resultsDir);
-	const resultPath = path.join(resultsDir, "run.json");
+	fs.mkdirSync(path.join(root, "results"));
 	fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
-		runId: "run",
-		sessionId: "session-parent",
-		completionOwnerId: "owner-parent",
-		mode: "single",
-		state: "running",
-		startedAt: Date.now() - 25,
-		steps: [{ agent: "worker", status: "pending" }],
+		runId: "run", sessionId: "session-parent", completionOwnerId: "owner-parent", mode: "single", state: "running",
+		startedAt: Date.now() - 25, steps: [{ agent: "worker", status: "pending" }],
 	}));
-	persistRunnerStartupFailure({
-		asyncDir,
-		runId: "run",
-		runnerProcessInstanceId: "runner",
-		sessionId: "session-parent",
-		completionOwnerId: "owner-parent",
-		resultPath,
-		message: "Subagent runner startup failed: injected heavy import rejection",
-	});
+	return { root, resultPath: path.join(root, "results", "run.json"), failure: { asyncDir, runId: "run", runnerProcessInstanceId: "runner", sessionId: "session-parent" } };
+}
+
+test("post-proceed startup failure publishes one parent completion result", () => {
+	const { root, resultPath, failure } = startedRunFixture();
+	persistRunnerStartupFailure({ ...failure, completionOwnerId: "owner-parent", resultPath, message: "Subagent runner startup failed: injected heavy import rejection" });
 	assert.equal(fs.existsSync(resultPath), true, "parent completion notifier watches the async result file");
 	const result = JSON.parse(fs.readFileSync(resultPath, "utf8")) as Record<string, unknown>;
 	assert.equal(result.success, false);
@@ -76,42 +66,15 @@ test("post-proceed startup failure publishes one parent completion result", () =
 	assert.equal(result.sessionId, "session-parent");
 	assert.equal(result.runId, "run");
 	assert.match(String(result.summary), /injected heavy import rejection/);
-	persistRunnerStartupFailure({
-		asyncDir,
-		runId: "run",
-		runnerProcessInstanceId: "runner",
-		sessionId: "session-parent",
-		completionOwnerId: "owner-parent",
-		resultPath,
-		message: "second write must not replace the published result",
-	});
+	persistRunnerStartupFailure({ ...failure, completionOwnerId: "owner-parent", resultPath, message: "second write must not replace the published result" });
 	assert.equal(JSON.parse(fs.readFileSync(resultPath, "utf8")).summary, result.summary);
 	fs.rmSync(root, { recursive: true, force: true });
 });
 
 test("pre-proceed startup failure does not publish a completion result", () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), "runner-pre-proceed-result-"));
-	const asyncDir = path.join(root, "run");
-	const resultsDir = path.join(root, "results");
-	fs.mkdirSync(asyncDir);
-	fs.mkdirSync(resultsDir);
-	const resultPath = path.join(resultsDir, "run.json");
-	fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
-		runId: "run",
-		sessionId: "session-parent",
-		mode: "single",
-		state: "running",
-		startedAt: Date.now(),
-		steps: [{ agent: "worker", status: "pending" }],
-	}));
-	persistRunnerStartupFailure({
-		asyncDir,
-		runId: "run",
-		runnerProcessInstanceId: "runner",
-		sessionId: "session-parent",
-		message: "Async runner exited before startup state 'ready'",
-	});
-	assert.equal(JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf8")).state, "failed");
+	const { root, resultPath, failure } = startedRunFixture();
+	persistRunnerStartupFailure({ ...failure, message: "Async runner exited before startup state 'ready'" });
+	assert.equal(JSON.parse(fs.readFileSync(path.join(failure.asyncDir, "status.json"), "utf8")).state, "failed");
 	assert.equal(fs.existsSync(resultPath), false);
 	fs.rmSync(root, { recursive: true, force: true });
 });

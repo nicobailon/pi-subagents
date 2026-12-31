@@ -6,6 +6,7 @@ import { authorityConfirmTitle, managementActionAuthority, type AuthorityPolicyC
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import { isSubagentToolName } from "../shared/tool-call.ts";
 import type { Details } from "../shared/types.ts";
+import { isRecord } from "../shared/is-record.ts";
 import { stripNullPlaceholders } from "./null-placeholders.ts";
 import { finalizeToolResult } from "./tool-result.ts";
 
@@ -66,15 +67,12 @@ const defined = (fields: Record<string, unknown>): Record<string, unknown> => Ob
 
 /** Normalizes provider `"null"` placeholders before Pi validates arguments or a call lowers them. */
 function normalizedArguments(front: Front, args: unknown): Record<string, unknown> {
-	if (typeof args !== "object" || args === null || Array.isArray(args)) return args as Record<string, unknown>;
-	const preserve = typeof front.preserveFields === "function" ? front.preserveFields(args as Record<string, unknown>) : front.preserveFields;
-	let normalized = stripNullPlaceholders(front.parameters, args as Record<string, unknown>, preserve);
-	const options = normalized.options;
-	if (front.optionSchema && typeof options === "object" && options !== null && !Array.isArray(options)) {
-		const next = stripNullPlaceholders(front.optionSchema, options as Record<string, unknown>);
-		if (next !== options) normalized = { ...normalized, options: next };
-	}
-	return normalized;
+	if (!isRecord(args)) return args as Record<string, unknown>;
+	const preserve = typeof front.preserveFields === "function" ? front.preserveFields(args) : front.preserveFields;
+	const normalized = stripNullPlaceholders(front.parameters, args, preserve);
+	return front.optionSchema && isRecord(normalized.options)
+		? { ...normalized, options: stripNullPlaceholders(front.optionSchema, normalized.options) }
+		: normalized;
 }
 
 /**
@@ -190,7 +188,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 			...(front.prepareLoadout ? { prepareLoadout: front.prepareLoadout } : {}),
 			prepareArguments: (args: unknown) => {
 				const normalized = normalizedArguments(front, args);
-				if (typeof args === "object" && args !== null && !Array.isArray(args)) prepare?.(normalized);
+				if (isRecord(args)) prepare?.(normalized);
 				return normalized;
 			},
 			async execute(toolCallId, rawParams, signal, onUpdate, ctx) {

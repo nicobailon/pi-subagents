@@ -1,6 +1,28 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { withFileLease } from "./file-lease.ts";
+import { isRecord } from "./is-record.ts";
+
+export function readSettingsFileStrict(filePath: string): Record<string, unknown> {
+	if (!fs.existsSync(filePath)) return {};
+	let raw: string;
+	try {
+		raw = fs.readFileSync(filePath, "utf-8");
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		throw new Error(`Failed to read settings file '${filePath}': ${message}`, { cause: error });
+	}
+
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		throw new Error(`Failed to parse settings file '${filePath}': ${message}`, { cause: error });
+	}
+	if (!isRecord(parsed)) throw new Error(`Settings file '${filePath}' must contain a JSON object.`);
+	return parsed;
+}
 
 /** Physical file a settings path writes to, following file and directory links (including a dangling file link). */
 export function resolveSettingsWriteTarget(filePath: string): string {

@@ -82,12 +82,7 @@ export async function drainOutstandingWork(deps: AutoDrainDeps, observation?: Re
 				},
 			);
 			if (waitResult.isError) {
-				const text = resultText(waitResult);
-				if (isStaleExtensionContextError(text)) {
-					observation?.deny();
-					return;
-				}
-				throw new Error(`Auto-drain failed for session '${sessionId}': ${text || "the wait returned an error without details"}.`);
+				throw new Error(`Auto-drain failed for session '${sessionId}': ${resultText(waitResult) || "the wait returned an error without details"}.`);
 			}
 			if (waitResult.details.wait?.reason === "supervisor_request") break;
 			if (deps.hasPendingSupervisorRequest?.()) break;
@@ -95,6 +90,7 @@ export async function drainOutstandingWork(deps: AutoDrainDeps, observation?: Re
 		observation?.complete();
 	} catch (error) {
 		observation?.deny();
+		// The wait reports a stale context by throwing it or in its error text, which the message above carries.
 		if (isStaleExtensionContextError(error)) return;
 		throw error;
 	}

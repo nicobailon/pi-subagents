@@ -323,11 +323,8 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 	const discovery = discoverAgentSnapshot(effectiveCwd, scope, parentProvider, { includeChains: false, projectTrusted: input.projectTrusted });
 	const discovered = discovery.effective;
 	const resolvedAgent = resolveDiscoveredAgent(input.agent, discovered);
-	if (resolvedAgent.diagnostic) {
-		const message = `Agent '${input.agent}' has invalid configuration: ${resolvedAgent.diagnostic.error}`;
-		return { ok: false, code: "missing_agent", message, diagnostics: [{ code: "missing_agent", severity: "error", message }] };
-	}
 	if (resolvedAgent.error) {
+		if (resolvedAgent.diagnostic) return { ok: false, code: "missing_agent", message: resolvedAgent.error, diagnostics: [{ code: "missing_agent", severity: "error", message: resolvedAgent.error }] };
 		return { ok: false, code: "ambiguous_agent", message: resolvedAgent.error, diagnostics };
 	}
 	if (!resolvedAgent.agent) {

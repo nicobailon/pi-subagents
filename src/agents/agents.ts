@@ -1,11 +1,10 @@
-import { execSync } from "node:child_process";
 import * as fs from "node:fs";
 import { parse as parseYaml } from "yaml";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAtomicJsonWriter } from "../shared/atomic-json.ts";
-import { resolveSettingsWriteTarget, withSettingsFileLease } from "../shared/settings-file-lease.ts";
+import { readSettingsFileStrict, resolveSettingsWriteTarget, withSettingsFileLease } from "../shared/settings-file-lease.ts";
 import { assertJsonSchemaObject, RUNNER_LAUNCHER_NAME_PATTERN, RUNNER_LAUNCHER_NAME_RULE, type AcceptanceInput, type AcceptanceRole, type AgentRunnerConfig, type JsonSchemaObject, type OutputMode, type ToolBudgetConfig } from "../shared/types.ts";
 import { CODE_OWNED_EXTERNAL_CLI_ADAPTER_LABEL, isCodeOwnedExternalCliAdapterId, parseExternalCliCapabilityNarrowing, validateCodeOwnedProfileRunner } from "../runs/shared/external-cli-contract.ts";
 import { isClaudeCodeAdapterId } from "../runs/shared/claude-code-adapter.ts";
@@ -16,8 +15,10 @@ import { parseChain, parseJsonChain } from "./chain-serializer.ts";
 import { mergeAgentsForScope } from "./agent-selection.ts";
 import { projectScopeRequiresTrustMessage } from "./agent-scope.ts";
 import { closestMatch } from "../shared/edit-distance.ts";
+import { isRecord } from "../shared/is-record.ts";
 import { parseFrontmatter, parseFrontmatterList, parseUnquotedList } from "./frontmatter.ts";
 import { buildRuntimeName, parsePackageName } from "./identity.ts";
+import { getGlobalNpmRoot, parseGitPackagePath, resolveSettingsPackageRoot } from "./skills.ts";
 import { parseModelScopeConfig, type ModelScopeConfig } from "../runs/shared/model-scope.ts";
 export { BUILTIN_AGENT_NAMES } from "./builtin-names.ts";
 export { buildRuntimeName, frontmatterNameForConfig, parsePackageName } from "./identity.ts";
@@ -436,8 +437,6 @@ interface PackageSubagentPaths {
 	settingsErrors: Partial<Record<PackageSettingsScope, Error>>;
 }
 
-let cachedGlobalNpmRoot: string | null = null;
-
 function readJsonFileBestEffort(filePath: string): unknown {
 	try {
 		return JSON.parse(fs.readFileSync(filePath, "utf-8"));
@@ -448,110 +447,12 @@ function readJsonFileBestEffort(filePath: string): unknown {
 	}
 }
 
-function isSafePackagePath(value: string): boolean {
-	return value.length > 0
-		&& !path.isAbsolute(value)
-		&& value.split(/[\\/]/).every((part) => part.length > 0 && part !== "." && part !== "..");
-}
-
-function parseNpmPackageName(source: string): string | undefined {
-	const spec = source.slice(4).trim();
-	if (!spec) return undefined;
-	const match = spec.match(/^(@?[^@]+(?:\/[^@]+)?)(?:@(.+))?$/);
-	const packageName = match?.[1] ?? spec;
-	return isSafePackagePath(packageName) ? packageName : undefined;
-}
-
-function stripGitRef(repoPath: string): string {
-	const atIndex = repoPath.indexOf("@");
-	const hashIndex = repoPath.indexOf("#");
-	const refIndex = [atIndex, hashIndex].filter((index) => index >= 0).sort((a, b) => a - b)[0];
-	return refIndex === undefined ? repoPath : repoPath.slice(0, refIndex);
-}
-
-function parseGitPackagePath(source: string): { host: string; repoPath: string } | undefined {
-	const spec = source.slice(4).trim();
-	if (!spec) return undefined;
-
-	let host = "";
-	let repoPath = "";
-	const scpLike = spec.match(/^git@([^:]+):(.+)$/);
-	if (scpLike) {
-		host = scpLike[1] ?? "";
-		repoPath = scpLike[2] ?? "";
-	} else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(spec)) {
-		try {
-			const url = new URL(spec);
-			host = url.hostname;
-			repoPath = url.pathname.replace(/^\/+/, "");
-		} catch {
-			return undefined;
-		}
-	} else {
-		const slashIndex = spec.indexOf("/");
-		if (slashIndex < 0) return undefined;
-		host = spec.slice(0, slashIndex);
-		repoPath = spec.slice(slashIndex + 1);
-	}
-
-	const normalizedPath = stripGitRef(repoPath).replace(/\.git$/, "").replace(/^\/+/, "");
-	if (!host || !isSafePackagePath(host) || !isSafePackagePath(normalizedPath) || normalizedPath.split(/[\\/]/).length < 2) {
-		return undefined;
-	}
-	return { host, repoPath: normalizedPath };
-}
-
-function resolveSettingsPackageRoot(source: string, baseDir: string): string | undefined {
+/** Agent packages may also be plain https Git URLs, which skill discovery does not accept. */
+function resolvePackageSourceRoot(source: string, baseDir: string): string | undefined {
 	const trimmed = source.trim();
-	if (!trimmed) return undefined;
-	if (trimmed.startsWith("git:")) {
-		const parsed = parseGitPackagePath(trimmed);
-		return parsed ? path.join(baseDir, "git", parsed.host, parsed.repoPath) : undefined;
-	}
-	if (trimmed.startsWith("npm:")) {
-		const packageName = parseNpmPackageName(trimmed);
-		return packageName ? path.join(baseDir, "npm", "node_modules", packageName) : undefined;
-	}
-	const normalized = trimmed.startsWith("file:") ? trimmed.slice(5) : trimmed;
-	if (normalized === "~") return os.homedir();
-	if (normalized.startsWith("~/")) return path.join(os.homedir(), normalized.slice(2));
-	if (path.isAbsolute(normalized)) return normalized;
-	if (normalized === "." || normalized === ".." || normalized.startsWith("./") || normalized.startsWith("../")) {
-		return path.resolve(baseDir, normalized);
-	}
-	if (/^https?:\/\//i.test(trimmed)) {
-		const parsed = parseGitPackagePath(`git:${trimmed}`);
-		return parsed ? path.join(baseDir, "git", parsed.host, parsed.repoPath) : undefined;
-	}
-	return undefined;
-}
-
-function getGlobalNpmRoot(): string | null {
-	const offline = process.env.PI_OFFLINE?.toLowerCase();
-	if (offline === "1" || offline === "true" || offline === "yes") return null;
-	if (cachedGlobalNpmRoot !== null) return cachedGlobalNpmRoot;
-
-	const windowsGlobalRoot = process.platform === "win32" && process.env.APPDATA
-		? path.join(process.env.APPDATA, "npm", "node_modules")
-		: undefined;
-	if (windowsGlobalRoot) {
-		try {
-			if (fs.statSync(windowsGlobalRoot).isDirectory()) {
-				cachedGlobalNpmRoot = fs.realpathSync(windowsGlobalRoot);
-				return cachedGlobalNpmRoot;
-			}
-		} catch {
-			// Fall through if the directory disappears while resolving it.
-		}
-	}
-
-	try {
-		cachedGlobalNpmRoot = fs.realpathSync(execSync("npm root -g", { encoding: "utf-8", timeout: 5000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim());
-		return cachedGlobalNpmRoot;
-	} catch {
-		cachedGlobalNpmRoot = "";
-		return null;
-	}
+	if (!/^https?:\/\//i.test(trimmed)) return resolveSettingsPackageRoot(trimmed, baseDir);
+	const parsed = parseGitPackagePath(`git:${trimmed}`);
+	return parsed ? path.join(baseDir, "git", parsed.host, parsed.repoPath) : undefined;
 }
 
 function stringArray(value: unknown): string[] {
@@ -650,7 +551,7 @@ function collectSettingsPackageRoots(settingsFile: string, baseDir: string): str
 				? entry.source
 				: undefined;
 		if (!packageSource) continue;
-		const packageRoot = resolveSettingsPackageRoot(packageSource, baseDir);
+		const packageRoot = resolvePackageSourceRoot(packageSource, baseDir);
 		if (packageRoot) roots.push(packageRoot);
 	}
 	return roots;
@@ -795,7 +696,7 @@ export function resolveDiscoveredAgent(name: string, discovered: Pick<AgentDisco
 		? discovered.agents.filter((agent) => resolveAgentName(name, [agent]).agent)
 		: resolved.agent;
 	const diagnostic = findBlockingAgentDiagnostic(name, candidates, discovered.agentDiagnostics);
-	return diagnostic ? { diagnostic } : resolved;
+	return diagnostic ? { diagnostic, error: `Agent '${name}' has invalid configuration: ${diagnostic.error}` } : resolved;
 }
 
 function splitToolList(rawTools: string[] | undefined): { tools?: string[]; mcpDirectTools?: string[] } {
@@ -1032,29 +933,6 @@ export function configuredPackageIdentities(cwd: string, projectTrusted: boolean
 function getProjectAgentSettingsPath(cwd: string): string | null {
 	const projectRoot = findConfiguredProjectRoot(cwd);
 	return projectRoot ? path.join(getProjectConfigDir(projectRoot), "settings.json") : null;
-}
-
-function readSettingsFileStrict(filePath: string): Record<string, unknown> {
-	if (!fs.existsSync(filePath)) return {};
-	let raw: string;
-	try {
-		raw = fs.readFileSync(filePath, "utf-8");
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`Failed to read settings file '${filePath}': ${message}`, { cause: error });
-	}
-
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`Failed to parse settings file '${filePath}': ${message}`, { cause: error });
-	}
-	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-		throw new Error(`Settings file '${filePath}' must contain a JSON object.`);
-	}
-	return parsed as Record<string, unknown>;
 }
 
 function writeSettingsFile(filePath: string, settings: Record<string, unknown>): void {
@@ -1909,30 +1787,23 @@ export function buildBuiltinOverrideConfig(
 	return Object.keys(override).length > 0 ? override : undefined;
 }
 
-export function saveBuiltinAgentOverride(
-	cwd: string,
-	name: string,
-	scope: "user" | "project",
-	override: BuiltinAgentOverrideConfig,
-): string {
+function writeAgentOverride(cwd: string, name: string, scope: "user" | "project", next: (existing: Record<string, unknown>) => object): string {
 	const filePath = scope === "project" ? getProjectAgentSettingsPath(cwd) : getUserAgentSettingsPath();
 	if (!filePath) throw new Error("Project override is not available here. No project config root was found.");
 
 	return withSettingsFileLease(filePath, () => {
 		const settings = readSettingsFileStrict(filePath);
-		const subagents = settings.subagents && typeof settings.subagents === "object" && !Array.isArray(settings.subagents)
-			? { ...(settings.subagents as Record<string, unknown>) }
-			: {};
-		const agentOverrides = subagents.agentOverrides && typeof subagents.agentOverrides === "object" && !Array.isArray(subagents.agentOverrides)
-			? { ...(subagents.agentOverrides as Record<string, unknown>) }
-			: {};
-
-		agentOverrides[name] = cloneOverrideValue(override);
-		subagents.agentOverrides = agentOverrides;
-		settings.subagents = subagents;
+		const subagents = isRecord(settings.subagents) ? settings.subagents : {};
+		const agentOverrides = isRecord(subagents.agentOverrides) ? subagents.agentOverrides : {};
+		const existing = agentOverrides[name];
+		settings.subagents = { ...subagents, agentOverrides: { ...agentOverrides, [name]: next(isRecord(existing) ? existing : {}) } };
 		writeSettingsFile(filePath, settings);
 		return filePath;
 	});
+}
+
+export function saveBuiltinAgentOverride(cwd: string, name: string, scope: "user" | "project", override: BuiltinAgentOverrideConfig): string {
+	return writeAgentOverride(cwd, name, scope, () => cloneOverrideValue(override));
 }
 
 export function removeBuiltinAgentOverride(cwd: string, name: string, scope: "user" | "project", options?: { preserveMachine?: boolean }): { path: string; removed: boolean; machinePreserved: boolean } {
@@ -1966,34 +1837,8 @@ export function removeBuiltinAgentOverride(cwd: string, name: string, scope: "us
 	});
 }
 
-export function mergeBuiltinAgentOverride(
-	cwd: string,
-	name: string,
-	scope: "user" | "project",
-	fields: BuiltinAgentOverrideConfig,
-): string {
-	const filePath = scope === "project" ? getProjectAgentSettingsPath(cwd) : getUserAgentSettingsPath();
-	if (!filePath) throw new Error("Project override is not available here. No project config root was found.");
-
-	return withSettingsFileLease(filePath, () => {
-		const settings = readSettingsFileStrict(filePath);
-		const subagents = settings.subagents && typeof settings.subagents === "object" && !Array.isArray(settings.subagents)
-			? { ...(settings.subagents as Record<string, unknown>) }
-			: {};
-		const agentOverrides = subagents.agentOverrides && typeof subagents.agentOverrides === "object" && !Array.isArray(subagents.agentOverrides)
-			? { ...(subagents.agentOverrides as Record<string, unknown>) }
-			: {};
-
-		const existing = agentOverrides[name];
-		const base = existing && typeof existing === "object" && !Array.isArray(existing)
-			? existing as Record<string, unknown>
-			: {};
-		agentOverrides[name] = { ...base, ...cloneOverrideValue(fields) };
-		subagents.agentOverrides = agentOverrides;
-		settings.subagents = subagents;
-		writeSettingsFile(filePath, settings);
-		return filePath;
-	});
+export function mergeBuiltinAgentOverride(cwd: string, name: string, scope: "user" | "project", fields: BuiltinAgentOverrideConfig): string {
+	return writeAgentOverride(cwd, name, scope, (existing) => ({ ...existing, ...cloneOverrideValue(fields) }));
 }
 
 export function removeBuiltinAgentOverrideFields(
@@ -2202,7 +2047,7 @@ function isLegacyAgentSkillPath(rootDir: string, filePath: string): boolean {
 	return parts.some((part, index) => part === ".agents" && parts[index + 1] === "skills");
 }
 
-function isJsonSerializable(value: unknown): boolean {
+export function isJsonSerializable(value: unknown): boolean {
 	if (value === null || typeof value === "string" || typeof value === "boolean") return true;
 	if (typeof value === "number") return Number.isFinite(value);
 	if (Array.isArray(value)) return value.every(isJsonSerializable);
@@ -2424,15 +2269,8 @@ function loadAgentsFromDefinitionFiles(files: AgentDefinitionFile[], source: Age
 			if (frontmatter.acceptanceRole === "read-only" || frontmatter.acceptanceRole === "writer") acceptanceRole = frontmatter.acceptanceRole;
 			else throw new Error(`Agent '${localName}' has invalid acceptanceRole frontmatter; expected 'read-only' or 'writer'.`);
 		}
-		let thinking: string | false | undefined;
-		if (frontmatter.thinking !== undefined) {
-			if (frontmatter.thinking === "false") thinking = false;
-			else {
-				const setting = THINKING_SETTINGS.find((candidate) => candidate === frontmatter.thinking);
-				if (setting === undefined) throw new Error(`Agent '${localName}' has invalid thinking frontmatter; expected one of ${THINKING_SETTINGS.join(", ")}, or false.`);
-				thinking = setting;
-			}
-		}
+		const thinking = frontmatter.thinking === "false" ? false : THINKING_SETTINGS.find((candidate) => candidate === frontmatter.thinking);
+		if (frontmatter.thinking !== undefined && thinking === undefined) throw new Error(`Agent '${localName}' has invalid thinking frontmatter; expected one of ${THINKING_SETTINGS.join(", ")}, or false.`);
 
 		const extensions = resolveDeclaredExtensionPaths(parseUnquotedList(frontmatter.extensions), filePath);
 		const subagentOnlyExtensions = resolveDeclaredExtensionPaths(parseUnquotedList(frontmatter.subagentOnlyExtensions), filePath);

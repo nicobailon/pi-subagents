@@ -1,4 +1,5 @@
 import type { TSchema } from "typebox";
+import { isRecord } from "../shared/is-record.ts";
 
 type SchemaNode = {
 	properties?: Record<string, SchemaNode>;
@@ -7,39 +8,18 @@ type SchemaNode = {
 	anyOf?: readonly SchemaNode[];
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function objectSchema(schema: SchemaNode): SchemaNode | undefined {
-	return schema.properties ? schema : schema.anyOf?.find((branch) => branch.properties);
-}
-
 function normalizeValue(schema: SchemaNode, value: unknown, preserve?: readonly string[]): unknown {
-	if (Array.isArray(value)) {
-		if (!schema.items) return value;
-		let normalized: unknown[] | undefined;
-		for (let index = 0; index < value.length; index++) {
-			const next = normalizeValue(schema.items, value[index]);
-			if (next !== value[index]) (normalized ??= [...value])[index] = next;
-		}
-		return normalized ?? value;
-	}
-	if (!isRecord(value)) return value;
-	const object = objectSchema(schema);
-	if (!object?.properties) return value;
-	let normalized: Record<string, unknown> | undefined;
+	const { items } = schema;
+	if (Array.isArray(value)) return items ? value.map((item) => normalizeValue(items, item)) : value;
+	const object = schema.properties ? schema : schema.anyOf?.find((branch) => branch.properties);
+	if (!isRecord(value) || !object?.properties) return value;
+	const normalized = { ...value };
 	for (const [key, propertySchema] of Object.entries(object.properties)) {
 		if (!Object.hasOwn(value, key)) continue;
-		const current = value[key];
-		if (current === "null" && !object.required?.includes(key) && !preserve?.includes(key)) {
-			delete (normalized ??= { ...value })[key];
-			continue;
-		}
-		const next = normalizeValue(propertySchema, current);
-		if (next !== current) (normalized ??= { ...value })[key] = next;
+		if (value[key] === "null" && !object.required?.includes(key) && !preserve?.includes(key)) delete normalized[key];
+		else normalized[key] = normalizeValue(propertySchema, value[key]);
 	}
-	return normalized ?? value;
+	return normalized;
 }
 
 /**

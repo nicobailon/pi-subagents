@@ -1,4 +1,5 @@
 import type { WorkflowPreflightLane, WorkflowPreflight } from "../shared/types.ts";
+import { isPlainRecord } from "./structured-workflow-scripts.ts";
 
 export const WORKFLOW_PREFLIGHT_VERSION = 1 as const;
 export const WORKFLOW_PREFLIGHT_MAX_LANES = 64;
@@ -27,14 +28,8 @@ export interface WorkflowPreflightValidationResult {
 	error?: string;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-	const prototype = Object.getPrototypeOf(value);
-	return prototype === Object.prototype || prototype === null;
-}
-
 function assertPlainObject(value: unknown, path: string): asserts value is Record<string, unknown> {
-	if (!isPlainObject(value)) throw new Error(`${path} must be a plain JSON object.`);
+	if (!isPlainRecord(value)) throw new Error(`${path} must be a plain JSON object.`);
 	if (Object.getOwnPropertySymbols(value).length > 0) throw new Error(`${path} must not contain symbol keys.`);
 	for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
 		if (!descriptor.enumerable || !("value" in descriptor)) throw new Error(`${path}.${key} must be an enumerable data property.`);

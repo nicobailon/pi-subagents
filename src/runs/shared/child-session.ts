@@ -552,7 +552,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 		if (live.size === 0 && sharedRuntimeUsers === 0) {
 			const retired = runtime;
 			runtime = undefined;
-			if (retired) await retired.then((resolved) => disposeModelRuntime(resolved as DisposableModelRuntime), () => {});
+			if (retired) await retired.then((resolved) => disposeModelRuntime(resolved), () => {});
 		}
 	};
 	return {
@@ -565,18 +565,15 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			let readinessTool: ToolDefinition | undefined;
 			const builtinMcp = builtinMcpTools.length ? selectedBuiltinMcpExtension(pi, builtinMcpTools, () => readinessTool) : undefined;
 			const ownsModelRuntime = Boolean(launch.parentProviderRegistry);
-			let holdsSharedRuntime = false;
 			let modelRuntime: ModelRuntimeInstance;
 			if (ownsModelRuntime) {
 				modelRuntime = await pi.ModelRuntime.create();
 			} else {
 				sharedRuntimeUsers += 1;
-				holdsSharedRuntime = true;
 				try {
 					modelRuntime = await sharedRuntime(pi);
 				} catch (error) {
 					sharedRuntimeUsers -= 1;
-					holdsSharedRuntime = false;
 					throw error;
 				}
 			}
@@ -584,12 +581,8 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			const releaseModelRuntime = async (): Promise<void> => {
 				if (runtimeReleased) return;
 				runtimeReleased = true;
-				if (holdsSharedRuntime) {
-					holdsSharedRuntime = false;
-					sharedRuntimeUsers -= 1;
-					return;
-				}
-				if (ownsModelRuntime) await disposeModelRuntime(modelRuntime as DisposableModelRuntime);
+				if (ownsModelRuntime) await disposeModelRuntime(modelRuntime);
+				else sharedRuntimeUsers -= 1;
 			};
 			try {
 			const agentDir = getAgentDir();

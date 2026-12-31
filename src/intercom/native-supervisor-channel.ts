@@ -1162,12 +1162,8 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 		},
 		pending,
 		getSupervisorRequestState,
-		answeredSupervisorCall(runId, agent, index, toolStartedAt) {
-			for (const { request, lifecycle } of endedRequests.values()) {
-				if (lifecycle === "resolved" && request.runId === runId && request.agent === agent
-					&& request.childIndex === index && request.createdAt >= toolStartedAt) return true;
-			}
-			return false;
-		},
+		answeredSupervisorCall: (runId, agent, index, toolStartedAt) => [...endedRequests.values()].some(({ request, lifecycle }) =>
+			lifecycle === "resolved" && request.runId === runId && request.agent === agent
+			&& request.childIndex === index && request.createdAt >= toolStartedAt),
 	};
 }

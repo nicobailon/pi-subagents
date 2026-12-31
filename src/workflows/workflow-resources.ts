@@ -16,21 +16,8 @@ export const MAX_ARGS_DEPTH = 8;
 const MAX_STRING_BYTES = 16 * 1024;
 export const MAX_TASK_ARGS_BYTES = 2 * 1024 * 1024;
 const MAX_TASK_STRING_BYTES = 1024 * 1024;
-
-interface WorkflowArgsLimits {
-	maxBytes: number;
-	maxStringBytes: number;
-}
-
-const DEFAULT_ARGS_LIMITS: WorkflowArgsLimits = {
-	maxBytes: MAX_ARGS_BYTES,
-	maxStringBytes: MAX_STRING_BYTES,
-};
-
-const TASK_ARGS_LIMITS: WorkflowArgsLimits = {
-	maxBytes: MAX_TASK_ARGS_BYTES,
-	maxStringBytes: MAX_TASK_STRING_BYTES,
-};
+const DEFAULT_ARGS_LIMITS = { maxBytes: MAX_ARGS_BYTES, maxStringBytes: MAX_STRING_BYTES };
+const TASK_ARGS_LIMITS = { maxBytes: MAX_TASK_ARGS_BYTES, maxStringBytes: MAX_TASK_STRING_BYTES };
 
 export interface ResolvedWorkflowResource {
 	script: string;
@@ -40,7 +27,8 @@ export interface ResolvedWorkflowResource {
 
 export type WorkflowResourceResolution =
 	| { ok: true; resource: ResolvedWorkflowResource }
-	| { ok: false; error: string };
+	/** `lookup`: the name itself was refused or unknown, so the caller may have passed something other than a resource name. */
+	| { ok: false; error: string; lookup?: true };
 
 export interface WorkflowResourceDefinition {
 	name: string;
@@ -140,7 +128,7 @@ function validatePlainJson(value: unknown, path: string, depth = 0, maxStringByt
 	}
 }
 
-export function normalizeWorkflowArgs(value: unknown, limits: WorkflowArgsLimits = DEFAULT_ARGS_LIMITS): { args: Record<string, unknown> } | { error: string } {
+export function normalizeWorkflowArgs(value: unknown, limits = DEFAULT_ARGS_LIMITS): { args: Record<string, unknown> } | { error: string } {
 	if (value === undefined) return { args: {} };
 	if (!isPlainRecord(value)) return { error: "workflow args must be a plain JSON object." };
 	try {
@@ -241,28 +229,22 @@ export function resolveStructuredWorkflowResource(input: { kind: "tasks" | "chai
 	}
 }
 
-export function isWorkflowResourceLookupError(error: string): boolean {
-	return error === "workflow must be a non-empty resource name."
-		|| error === "workflow must use a safe resource name."
-		|| error.startsWith("Unknown workflow resource '");
-}
-
 /** Resolve only extension-owned resources so policy can distinguish them from raw scripts; caller-provided script text is never consulted. */
 export function resolveWorkflowResource(nameValue: unknown, argsValue?: unknown, sessionId?: string): WorkflowResourceResolution {
 	try {
 		const result = resolveResource(nameValue, argsValue, sessionId);
-		return result.ok ? result : { ok: false, error: result.error.slice(0, 4096) };
+		return result.ok ? result : { ...result, error: result.error.slice(0, 4096) };
 	} catch (error) {
 		return { ok: false, error: error instanceof Error ? error.message.slice(0, 4096) : "Workflow resource resolution failed." };
 	}
 }
 
 function resolveResource(nameValue: unknown, argsValue?: unknown, sessionId?: string): WorkflowResourceResolution {
-	if (typeof nameValue !== "string" || !nameValue.trim()) return { ok: false, error: "workflow must be a non-empty resource name." };
+	if (typeof nameValue !== "string" || !nameValue.trim()) return { ok: false, lookup: true, error: "workflow must be a non-empty resource name." };
 	const name = nameValue.trim();
-	if (!RESOURCE_NAME_PATTERN.test(name)) return { ok: false, error: "workflow must use a safe resource name." };
+	if (!RESOURCE_NAME_PATTERN.test(name)) return { ok: false, lookup: true, error: "workflow must use a safe resource name." };
 	const resource = findWorkflowResource(name) ?? (sessionId ? registry().bySession.get(sessionId)?.get(name) : undefined);
-	if (!resource) return { ok: false, error: `Unknown workflow resource '${name}'. Available resources: ${listWorkflowResourceNames().join(", ")}.` };
+	if (!resource) return { ok: false, lookup: true, error: `Unknown workflow resource '${name}'. Available resources: ${listWorkflowResourceNames().join(", ")}.` };
 	const normalizedArgs = normalizeWorkflowArgs(argsValue, name === "parallel" ? TASK_ARGS_LIMITS : DEFAULT_ARGS_LIMITS);
 	if ("error" in normalizedArgs) return { ok: false, error: normalizedArgs.error };
 	const resolved = resource.resolve(normalizedArgs.args);

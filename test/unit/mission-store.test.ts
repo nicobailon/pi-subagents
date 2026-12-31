@@ -346,7 +346,6 @@ describe("mission store", () => {
 					status: "running",
 					activityOnly: true,
 					updatedAt: "2026-08-11T10:06:00.000Z",
-					heartbeat: { updatedAt: "2026-08-11T10:06:00.000Z" },
 				}],
 			}, new Date("2026-08-11T10:08:00.000Z"));
 			const completed = readMission(test.location, mission.id).workflowChildren[0]!;
@@ -367,7 +366,6 @@ describe("mission store", () => {
 						status: "running",
 						activityOnly: true,
 						updatedAt: activityAt,
-						heartbeat: { updatedAt: activityAt },
 					}],
 				}, new Date("2026-08-11T10:08:00.000Z"));
 				assert.equal(readMission(test.location, active.id).workflowChildren[0]?.updatedAt, expected);

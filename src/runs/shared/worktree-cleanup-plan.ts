@@ -22,6 +22,7 @@ import { getAgentDir } from "../../shared/utils.ts";
 import { isTerminalParallelHandoffChildStatus, readParallelHandoffManifest } from "./parallel-handoff.ts";
 import { sessionLeaseConflict } from "./session-lease.ts";
 import { MACHINE_DIFF_OPTIONS, isWorktreeCleanupTaskDone, validateWorktreePatchRepresentsCurrentWorktree } from "./worktree.ts";
+import { isRecord } from "../../shared/is-record.ts";
 
 export const WORKTREE_CLEANUP_PLAN_VERSION = 1 as const;
 export const WORKTREE_CLEANUP_PLAN_TTL_MS = 30 * 60 * 1000;
@@ -316,10 +317,6 @@ export function isRegisteredCleanupWorktree(repoRoot: string, candidate: string)
 
 function readJsonFile(filePath: string): unknown {
 	return JSON.parse(fs.readFileSync(filePath, "utf-8")) as unknown;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function readManifest(manifestPath: string): ManifestReadResult {

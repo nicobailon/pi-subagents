@@ -65,6 +65,7 @@ import { canPreferFork, createForkContextResolver, resolveSubagentLaunchContext 
 import { createPrunedForkSessionWriter } from "../../shared/pruned-fork.ts";
 import { resolveCurrentSessionId } from "../../shared/session-identity.ts";
 import { currentCompletionOwnerId } from "../../shared/completion-owner.ts";
+import { isStaleExtensionContextError } from "../../shared/extension-context.ts";
 import { assertJsonSchemaObject, SUBAGENT_ASYNC_COMPLETE_EVENT } from "../../shared/types.ts";
 import { resolveConfigDefaultTimeoutMs } from "../../extension/config.ts";
 import { applyIntercomBridgeToAgent, INTERCOM_BRIDGE_MARKER, resolveIntercomBridge, resolveIntercomSessionTarget, resolveSubagentIntercomTarget, type IntercomBridgeState } from "../../intercom/intercom-bridge.ts";
@@ -82,7 +83,7 @@ import { normalizeExtensionBindings, type ExtensionBindings } from "../shared/ex
 import { assertRequiredChildExtensionsAdmitted, hasMandatoryRequiredChildExtensions, readRetainedRequiredChildExtensions, resolveRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
 import { capInlineOutput, finalizeSingleOutput, injectSingleOutputInstruction, normalizeSingleOutputOverride, outputPathMappingFromTask, resolveSingleOutputPath, validateFileOnlyOutputMode } from "../shared/single-output.ts";
 import { cleanupStructuredOutputRuntime, createStructuredOutputRuntime } from "../shared/structured-output.ts";
-import { attributeChildUsage, compactForegroundDetails, getSingleResultOutput, PROMPT_REDACTED, readStatus, resolveChildCwd, sumResultsCost, sumResultsUsage, toAgentToolUsage, usageHasValue, type ChildUsageRecorder } from "../../shared/utils.ts";
+import { attributeChildUsage, compactForegroundDetails, compactOptional, getSingleResultOutput, PROMPT_REDACTED, readStatus, resolveChildCwd, sumResultsCost, sumResultsUsage, toAgentToolUsage, usageHasValue, type ChildUsageRecorder } from "../../shared/utils.ts";
 import { discardPreservedWorktrees, formatParallelHandoffError, formatParallelHandoffReference, protectRetainedWorktreeForResume, formatStoredParallelHandoffCleanup, parallelHandoffPath, readParallelHandoffManifest, recordParallelHandoffMerge, recordParallelHandoffSupersession, writeParallelHandoffGroup, writeWorktreeSetupHandoff } from "../shared/parallel-handoff.ts";
 import { summarizeContextModes, type ContextMode, type ContextSummary } from "../shared/context-mode.ts";
 import {
@@ -159,7 +160,7 @@ import {
 	type WorkflowResourceAuthority,
 	type WorkflowResourcePermit,
 } from "../../shared/workflow-child-permit.ts";
-import { deepFreezeWorkflowArgs, isWorkflowResourceLookupError, normalizeWorkflowArgs, resolveStructuredWorkflowResource, resolveWorkflowResource } from "../../workflows/workflow-resources.ts";
+import { deepFreezeWorkflowArgs, normalizeWorkflowArgs, resolveStructuredWorkflowResource, resolveWorkflowResource } from "../../workflows/workflow-resources.ts";
 import { writeWorkflowLaunchRecord, type WorkflowLaunch, type WorkflowLaunchRecord } from "../../workflows/workflow-launch-record.ts";
 import { agentDefinitionDigest, stableJsonDigest } from "../../shared/launch-contract.ts";
 import {
@@ -279,23 +280,6 @@ function omitUndefinedProperties<T extends object>(value: T): UndefinedOmitted<T
 		if (value[key] === undefined) delete value[key];
 	}
 	return value as UndefinedOmitted<T>;
-}
-
-type WithUndefinedOptionals<T extends object> = {
-	[K in keyof T]: {} extends Pick<T, K> ? T[K] | undefined : T[K];
-};
-
-type RequiredKeysAllowingUndefined<T extends object> = {
-	[K in keyof T]-?: {} extends Pick<T, K> ? never : undefined extends T[K] ? K : never;
-}[keyof T];
-
-function compactOptional<T extends object>(
-	value: WithUndefinedOptionals<T> & (RequiredKeysAllowingUndefined<T> extends never ? unknown : never),
-): T {
-	for (const key of Object.keys(value) as Array<keyof T>) {
-		if (value[key] === undefined) delete value[key];
-	}
-	return value as T;
 }
 
 interface TaskParam {
@@ -707,6 +691,24 @@ function trustedSessionRoots(parentSessionFile: string | null, deps: ExecutorDep
 /** Children follow the launching session's trust; hosts older than Pi's trust concept keep Pi's default. */
 function sessionProjectTrust(ctx: ExtensionContext): boolean | undefined {
 	return typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : undefined;
+}
+
+/** What every background launch takes from the session that starts it. */
+function sessionLaunchContext(deps: ExecutorDeps, ctx: ExtensionContext, parentModel: ParentModel | undefined) {
+	return {
+		pi: deps.pi,
+		parentSessionId: ctx.sessionManager.getSessionId() ?? undefined,
+		parentSessionFile: ctx.sessionManager.getSessionFile() ?? undefined,
+		currentModelProvider: parentModel?.provider,
+		parentProviderRegistry: ctx.modelRegistry,
+		currentModel: parentModel,
+		scopedModelIds: scopedModelIdsFromContext(ctx),
+		knownProviders: knownModelProviders(ctx.modelRegistry),
+		modelResponseAliases: deps.config.modelResponseAliases,
+		interactive: ctx.hasUI,
+		permissions: deps.config.permissions,
+		childRuntime: deps.childRuntime,
+	};
 }
 
 /** Pi settings (project, then user) override the global config.json worktree setup hook. */
@@ -1221,11 +1223,6 @@ function emitForegroundLifecycle(pi: ExtensionAPI, input: { runId: string; agent
 	}
 }
 
-function isStaleExtensionContextError(error: unknown): boolean {
-	if (!(error instanceof Error)) return false;
-	return /extension ctx is stale|stale after session replacement or reload/i.test(error.message);
-}
-
 function emitAdvisoryControlEvent(pi: ExtensionAPI, channel: string, payload: unknown): void {
 	try {
 		pi.events.emit(channel, payload);
@@ -1498,21 +1495,10 @@ function appendStepToAsyncChain(input: {
 	const chainSkills = chainSkillInput === false ? [] : (chainSkillInput ?? []);
 	const parentModel = input.parentModel;
 	const asyncCtx = compactOptional<Parameters<typeof executeAsyncSingle>[1]["ctx"]>({
-		pi: input.deps.pi,
+		...sessionLaunchContext(input.deps, input.ctx, parentModel),
 		cwd: input.ctx.cwd,
 		currentSessionId: resolveCurrentSessionId(input.ctx.sessionManager),
-		parentSessionId: input.ctx.sessionManager.getSessionId() ?? undefined,
-		parentSessionFile: input.ctx.sessionManager.getSessionFile() ?? undefined,
-		currentModelProvider: parentModel?.provider,
-		parentProviderRegistry: input.ctx.modelRegistry,
-		currentModel: parentModel,
-		scopedModelIds: scopedModelIdsFromContext(input.ctx),
-		knownProviders: knownModelProviders(input.ctx.modelRegistry),
 		modelScope: discoveredForAppend.modelScope,
-		modelResponseAliases: input.deps.config.modelResponseAliases,
-		interactive: input.ctx.hasUI,
-		permissions: input.deps.config.permissions,
-		childRuntime: input.deps.childRuntime,
 	});
 	// Appended steps run inside the already-running runner, so they must use its launcher (or none).
 	// Checked before building, which can write progress files. A mix is refused by the builder.
@@ -1958,21 +1944,10 @@ async function resumeExternalJobFollowUp(input: {
 		agentConfig,
 		recoveryAgentConfig: agentConfig,
 		ctx: compactOptional<Parameters<typeof executeAsyncSingle>[1]["ctx"]>({
-			pi: input.deps.pi,
+			...sessionLaunchContext(input.deps, input.ctx, parentModel),
 			cwd: input.requestCwd,
 			currentSessionId,
-			parentSessionId: input.ctx.sessionManager.getSessionId() ?? undefined,
-			parentSessionFile: input.ctx.sessionManager.getSessionFile() ?? undefined,
-			currentModelProvider: parentModel?.provider,
-			parentProviderRegistry: input.ctx.modelRegistry,
-			currentModel: parentModel,
-			scopedModelIds: scopedModelIdsFromContext(input.ctx),
-			knownProviders: knownModelProviders(input.ctx.modelRegistry),
 			modelScope: input.modelScope,
-			modelResponseAliases: input.deps.config.modelResponseAliases,
-			interactive: input.ctx.hasUI,
-			permissions: input.deps.config.permissions,
-			childRuntime: input.deps.childRuntime,
 			projectTrusted: sessionProjectTrust(input.ctx),
 		}),
 		cwd: input.effectiveCwd,
@@ -2288,23 +2263,12 @@ async function resumeAsyncRun(input: {
 			agents,
 			unknownAgentDiagnosticContext,
 			ctx: compactOptional<Parameters<typeof executeAsyncSingle>[1]["ctx"]>({
-				pi: input.deps.pi,
+				...sessionLaunchContext(input.deps, input.ctx, parentModel),
 				cwd: input.requestCwd,
 				currentSessionId: input.deps.state.currentSessionId,
-				parentSessionId: input.ctx.sessionManager.getSessionId() ?? undefined,
-				parentSessionFile: input.ctx.sessionManager.getSessionFile() ?? undefined,
-				currentModelProvider: parentModel?.provider,
-				parentProviderRegistry: input.ctx.modelRegistry,
-				currentModel: parentModel,
-				scopedModelIds: scopedModelIdsFromContext(input.ctx),
-				knownProviders: knownModelProviders(input.ctx.modelRegistry),
 				modelScope,
-				modelResponseAliases: input.deps.config.modelResponseAliases,
 				runnerLaunchers: input.deps.config.runnerLaunchers,
-				interactive: input.ctx.hasUI,
-		permissions: input.deps.config.permissions,
-		childRuntime: input.deps.childRuntime,
-		projectTrusted: sessionProjectTrust(input.ctx),
+				projectTrusted: sessionProjectTrust(input.ctx),
 			}),
 			availableModels,
 			cwd: effectiveCwd,
@@ -2491,24 +2455,14 @@ async function resumeAsyncRun(input: {
 		recoveryAgentConfig,
 		carriedRequiredLauncher: recoveryDescriptor?.requiredLauncher,
 		ctx: compactOptional<Parameters<typeof executeAsyncSingle>[1]["ctx"]>({
-			pi: input.deps.pi,
+			...sessionLaunchContext(input.deps, input.ctx, parentModel),
 			cwd: input.requestCwd,
 			currentSessionId,
-			parentSessionId: input.ctx.sessionManager.getSessionId() ?? undefined,
-			parentSessionFile: input.ctx.sessionManager.getSessionFile() ?? undefined,
-			currentModelProvider: parentModel?.provider,
-			parentProviderRegistry: input.ctx.modelRegistry,
-			currentModel: parentModel,
-			scopedModelIds: scopedModelIdsFromContext(input.ctx),
-			knownProviders: knownModelProviders(input.ctx.modelRegistry),
 			modelScope,
 			// Absence in the retained contract is meaningful; never acquire current aliases.
 			modelResponseAliases: recoveryDescriptor ? recoveryDescriptor.modelResponseAliases : foregroundContract?.modelResponseAliases,
 			runnerLaunchers: input.deps.config.runnerLaunchers,
-			interactive: input.ctx.hasUI,
-		permissions: input.deps.config.permissions,
-		childRuntime: input.deps.childRuntime,
-		projectTrusted: sessionProjectTrust(input.ctx),
+			projectTrusted: sessionProjectTrust(input.ctx),
 		}),
 		cwd: effectiveCwd,
 		maxOutput: input.params.maxOutput ?? recoveryDescriptor?.maxOutput,
@@ -2794,7 +2748,6 @@ function diagnosticContextFromDiscovery(
 
 function canonicalizeAgentName(name: string, agents: AgentConfig[], diagnostics: AgentDiscoveryDiagnostic[] | undefined, context: UnknownAgentDiagnosticContext): { name?: string; error?: string } {
 	const resolved = resolveDiscoveredAgent(name, { agents, agentDiagnostics: diagnostics });
-	if (resolved.diagnostic) return { error: `Agent '${name}' has invalid configuration: ${resolved.diagnostic.error}` };
 	if (resolved.error) return { error: resolved.error };
 	if (!resolved.agent) return { error: formatUnknownAgentError(name, context) };
 	return { name: resolved.agent.name };
@@ -3776,22 +3729,13 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 	const id = data.asyncRunId;
 	const parentModel = data.parentModel;
 	const asyncCtx = compactOptional<Parameters<typeof executeAsyncSingle>[1]["ctx"]>({
-		pi: deps.pi,
+		...sessionLaunchContext(deps, ctx, parentModel),
 		cwd: ctx.cwd,
 		currentSessionId: data.parentSessionId!,
 		parentSessionId: data.parentPiSessionId,
-		parentSessionFile: ctx.sessionManager.getSessionFile() ?? undefined,
-		currentModelProvider: parentModel?.provider,
-		parentProviderRegistry: ctx.modelRegistry,
-		currentModel: parentModel,
 		scopedModelIds: data.scopedModelIds,
-		knownProviders: knownModelProviders(ctx.modelRegistry),
 		modelScope: data.modelScope,
-		modelResponseAliases: deps.config.modelResponseAliases,
 		runnerLaunchers: deps.config.runnerLaunchers,
-		interactive: ctx.hasUI,
-		permissions: deps.config.permissions,
-		childRuntime: deps.childRuntime,
 		projectTrusted: sessionProjectTrust(ctx),
 	});
 	const availableModels: ModelInfo[] = ctx.modelRegistry.getAvailable().map(toModelInfo);
@@ -6302,10 +6246,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 								const index = status.steps?.findIndex((step) => !!step.workflowKey && step.workflowKey === control.workflowKey) ?? -1;
 								return index >= 0 ? `${index} (${control.runId})` : control.runId;
 							});
-							const listed = formatBoundedWorkflowSteeringTargets(
-								targets,
-								`run ${toolCall("subagent_status", { id: workflowRunId })} and use the 0-based index of each "Workflow child" line`,
-							);
+							const listed = formatBoundedWorkflowSteeringTargets(targets, `run ${toolCall("subagent_status", { id: workflowRunId })} and use the 0-based index of each "Workflow child" line`);
 							failWorkflowSteer(request, [0], `workflow has ${liveControls.length} live children; steer one by index instead: ${listed}`);
 							return;
 						}
@@ -8691,7 +8632,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				return errorResult(workflowResumeLaunch.refusal.reason);
 			}
 			if (!resolved.ok) {
-				const text = isWorkflowResourceLookupError(resolved.error) ? resolved.error + scriptTextHint : resolved.error;
+				const text = resolved.lookup ? resolved.error + scriptTextHint : resolved.error;
 				return Promise.resolve({ content: [{ type: "text", text }], isError: true, details: { mode: "workflow", results: [] } });
 			}
 			const { workflow: _workflow, args: _args, ...withoutResourceInput } = publicParams;

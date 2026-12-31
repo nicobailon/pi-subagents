@@ -135,7 +135,7 @@ For implementation work, the recommended loop is `clarify → scout → worker �
 
 Type `/subagents` followed by a space to browse commands, then type a few letters to narrow the list. For example, `/subagents guide m` suggests `missions` and `models`.
 
-Run `/subagents` on its own to open the agent picker, or `/subagents admin <agent> [action]` to go directly to an agent (even one named `fleet` or `stop`). Use `/subagents fleet` to inspect runs, `/subagents cost` to check spending, and `/subagents doctor` to check your setup.
+Run `/subagents` on its own to open the agent picker, or `/subagents admin <agent> [action]` to go directly to an agent (even one named `fleet` or `stop`). Use `/subagents cost` to check spending.
 
 ## Where running work shows up
 

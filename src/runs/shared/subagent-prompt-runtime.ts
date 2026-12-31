@@ -725,10 +725,8 @@ function registerStructuredOutputTool(pi: ExtensionAPI, structured: NonNullable<
 }
 
 export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?: ChildRuntimeConfig, drainObservation?: import("./readonly-drain-observation.ts").ReadonlyDrainObservation): void {
-	// A path-based load has no ChildRuntimeConfig. This can happen if an
-	// ambient-extension discovery path finds the runtime module in addition to
-	// the configured inline factory. It must be inert rather than crashing the
-	// child before startup; the inline factory remains the real registration path.
+	// Ambient extension discovery can also load this module by path, without a config. Stay inert
+	// then: the configured inline factory is the real registration.
 	if (!config) return;
 	registerRuntimeExtensionAcknowledgements(pi, config.runtimeAcknowledgements);
 	registerPermissionGate(pi, config.permissions, config.childWatchdog);
