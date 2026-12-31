@@ -177,7 +177,9 @@ subagent_steer({ id: "1a2b3c4d", message: "Guidance for child 2", index: 1, mode
 | `index` | integer ≥ 0 | One child of a multi-child run. |
 | `mode` | `steer \| follow_up \| auto` | `steer` (default) interrupts the current turn. `follow_up` waits for the next turn boundary. `auto` uses the same delivery as `steer`, without the automatic pause-and-revive recovery after a missed acknowledgment. |
 
-The call waits up to three seconds for a receipt and returns a request id with `delivered`, `scheduled`, `pending`, `partial`, `recovered` or `failed`, plus per-child states and `deliveryStatus: "delivered" | "queued"`. For background runs, delivered means the child consumed the input; for foreground runs, that Pi accepted it. Neither means the model complied. A pending indexed child returns `scheduled`.
+If a workflow has several live foreground children, steering by workflow id alone is refused. In the process running the workflow, retry with a listed child run id as `id`. From another process in the same session, keep the workflow `id` and pass the listed zero-based `index`. The error lists up to five targets; `subagent_status({ id })` shows the rest.
+
+The call waits up to three seconds for a receipt and returns a request id with `delivered`, `scheduled`, `pending`, `partial`, `recovered` or `failed`, plus per-child states and `deliveryStatus: "delivered" | "queued"`. For background runs, delivered means the child consumed the input; for foreground runs, that Pi accepted it. Neither means the model complied. A pending indexed child returns `scheduled`. Failed or partial workflow receipts include per-child reasons when available.
 
 Only a top-level single run may interrupt after the acknowledgment deadline and recover after a further 15-second pause and revival; multi-child and nested runs never interrupt on their own. Recovery starts a replacement only after the run is confirmed paused, a saved session exists, and deadline, turn and tool budgets remain; otherwise the run stays paused with an error. The queue of messages kept for a revival holds 20 and returns an error when full. A `follow_up` sent to a finished retained workflow child becomes the first message of its next resume; it does not revive the child by itself. The run's `steering` record keeps the last 20 requests.
 
@@ -372,7 +374,7 @@ subagent_agent_edit({ op: "disable", agent: "reviewer" })
 - `create` needs `config.name` and `config.description`. It reads `config.scope` (`user`, the default, or `project`), not `agentScope`. `config.name` is the local name; `config.package` registers the runtime name as `{package}.{name}`.
 - `config.tools`, `config.skills` and `config.reads` take one comma-separated string, such as `"read, grep, bash"`, not a list; `false` clears them.
 - `config.aliases` takes a comma-separated string, a list, or `false` to clear them.
-- `update` and `delete` take the runtime name, and `agentScope` only when that name exists in several scopes. Set an optional string field to `false` or `""` to clear it.
+- `update` and `delete` take the runtime name, and `agentScope` only when that name exists in several scopes. Set an optional string field to `false` or `""` to clear it. If the highest-priority definition for that name in scope is invalid, neither operation falls back to another file.
 - `eject`, `disable`, `enable` and `reset` are for builtin agents; see [agents.md](agents.md#overriding-builtins).
 
 ### `subagent_refine`
