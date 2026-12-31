@@ -12,6 +12,7 @@ import { toolCall } from "../shared/tool-call.ts";
 import { inheritedSessionIds } from "../shared/session-succession.ts";
 import { ownsRunStartedBeforeReplacement } from "../runs/shared/run-ownership.ts";
 import { writeAtomicJson, writePrivateAtomicJson } from "../shared/atomic-json.ts";
+import { isRetryableFileSystemError } from "../shared/file-system-retry.ts";
 import { shouldUseNativeFsWatch } from "../shared/watch-strategy.ts";
 import { MODEL_ONLY_TOOL } from "../shared/extension-context.ts";
 import { reportSessionWarning } from "../shared/session-warnings.ts";
@@ -30,6 +31,8 @@ const MAX_MESSAGE_BYTES = 64 * 1024;
 const DEFAULT_ASK_TIMEOUT_MS = 10 * 60 * 1000;
 const SUPERVISOR_ASK_TIMEOUT_ERROR = "Timed out waiting for supervisor reply.";
 const REPLY_PUBLISH_GRACE_MS = 1000;
+// How long a child keeps retrying the removal of its request file when Windows refuses it (EPERM, EBUSY, EACCES).
+const REQUEST_REMOVAL_RETRY_MS = 10_000;
 const CHANNEL_POLL_MS = Math.min(POLL_INTERVAL_MS, 500);
 const CHANNEL_SAFETY_POLL_MS = 5000;
 const STALE_EMPTY_CHANNEL_AGE_MS = 60 * 1000;
@@ -212,9 +215,16 @@ async function waitForReply(channelDir: string, requestId: string, initialDeadli
 		const reply = readReply(file, requestId);
 		if (reply) return reply;
 		if (Date.now() > deadline) {
-			if (requestGone || takeRequestToken(request)) throw new Error(SUPERVISOR_ASK_TIMEOUT_ERROR);
-			requestGone = true;
-			deadline = Date.now() + REPLY_PUBLISH_GRACE_MS;
+			const taken = requestGone || takeRequestToken(request);
+			if (taken === undefined) {
+				// The token is not taken yet, so the ask stays open; past the bound, give up without it. The bound counts
+				// from the current deadline, so a renewal meanwhile restarts it.
+				if (Date.now() > deadline + REQUEST_REMOVAL_RETRY_MS) throw new Error(SUPERVISOR_ASK_TIMEOUT_ERROR);
+			} else if (taken) throw new Error(SUPERVISOR_ASK_TIMEOUT_ERROR);
+			else {
+				requestGone = true;
+				deadline = Date.now() + REPLY_PUBLISH_GRACE_MS;
+			}
 		}
 		await delay(250, signal);
 		deadline = extendedDeadline(request, deadline);
@@ -225,13 +235,15 @@ async function waitForReply(channelDir: string, requestId: string, initialDeadli
  * The request file is the token that decides how an ask ends: exactly one side removes it. The parent that does
  * publishes its reply; a child that does at its deadline times out. A side that finds it gone waits
  * REPLY_PUBLISH_GRACE_MS for a reply, which the parent may be publishing, or may have crashed before publishing.
+ * Undefined: the removal was refused for now (Windows, while another process reads the file), so nobody has it yet.
  */
-function takeRequestToken(file: string): boolean {
+function takeRequestToken(file: string): boolean | undefined {
 	try {
 		fs.unlinkSync(file);
 		return true;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		if (isRetryableFileSystemError(error)) return undefined;
 		throw error;
 	}
 }

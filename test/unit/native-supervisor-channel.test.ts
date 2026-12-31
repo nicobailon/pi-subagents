@@ -1470,6 +1470,50 @@ describe("native supervisor channel", () => {
 		assert.ok(waited >= 300 && waited < 1500, `a parent that stops extending lets the child time out at the last deadline (waited ${waited} ms)`);
 	});
 
+	it("keeps a child's question open and retries when its deadline removal of the request file is refused", async () => {
+		const runId = `run-${randomUUID()}`;
+		const channelDir = resolveSupervisorChannelDir(runId, "worker", 0);
+		createdChannels.push(channelDir);
+		const tools = new Map<string, { execute(id: string, params: unknown): Promise<unknown> }>();
+		registerNativeSupervisorClient({
+			getAllTools: () => [...tools.keys()].map((name) => ({ name })),
+			registerTool: (tool: { name: string; execute(id: string, params: unknown): Promise<unknown> }) => tools.set(tool.name, tool),
+		} as never, { channelDir, runId, agent: "worker", childIndex: 0, orchestratorSessionId: "session-parent" });
+		process.env.PI_INTERCOM_ASK_TIMEOUT_MS = "300";
+		const unlink = fsDefault.unlinkSync;
+		let removals = 0;
+		let refuseAlways = false;
+		const now = Date.now;
+		let offset = 0;
+		// Windows refuses the first removal of the request file at the deadline, as while another process reads it.
+		// With refuseAlways it refuses every one, and each refusal moves the clock 6 s on: the second is past the
+		// 10-second retry bound.
+		fsDefault.unlinkSync = ((target: fs.PathLike) => {
+			if (path.dirname(String(target)) === path.join(channelDir, "requests") && (removals++ === 0 || refuseAlways)) {
+				if (refuseAlways) {
+					offset += 6_000;
+					Date.now = () => now() + offset;
+				}
+				throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${String(target)}'`), { code: "EPERM" });
+			}
+			return unlink(target);
+		}) as typeof fsDefault.unlinkSync;
+		syncBuiltinESMExports();
+		try {
+			await assert.rejects(tools.get("contact_supervisor")!.execute("ask", { reason: "need_decision", message: "Proceed?" }), { message: "Timed out waiting for supervisor reply." });
+			assert.equal(removals, 2, "the child tried the removal again after the refusal");
+			assert.deepEqual(fs.readdirSync(path.join(channelDir, "requests")), [], "the retried removal took the request file");
+			refuseAlways = true;
+			removals = 0;
+			await assert.rejects(tools.get("contact_supervisor")!.execute("ask", { reason: "need_decision", message: "Proceed?" }), { message: "Timed out waiting for supervisor reply." });
+			assert.equal(removals, 2, "a lasting refusal ends the wait at the bound");
+		} finally {
+			Date.now = now;
+			fsDefault.unlinkSync = unlink;
+			syncBuiltinESMExports();
+		}
+	});
+
 	it("delivers a reply the parent accepted while the child waited out its last poll before the deadline", async () => {
 		const runId = `run-${randomUUID()}`;
 		const owner = `session-${randomUUID()}`;
