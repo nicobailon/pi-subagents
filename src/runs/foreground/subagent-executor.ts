@@ -159,7 +159,7 @@ import {
 	type WorkflowResourceAuthority,
 	type WorkflowResourcePermit,
 } from "../../shared/workflow-child-permit.ts";
-import { deepFreezeWorkflowArgs, normalizeWorkflowArgs, resolveStructuredWorkflowResource, resolveWorkflowResource } from "../../workflows/workflow-resources.ts";
+import { deepFreezeWorkflowArgs, isWorkflowResourceLookupError, normalizeWorkflowArgs, resolveStructuredWorkflowResource, resolveWorkflowResource } from "../../workflows/workflow-resources.ts";
 import { writeWorkflowLaunchRecord, type WorkflowLaunch, type WorkflowLaunchRecord } from "../../workflows/workflow-launch-record.ts";
 import { agentDefinitionDigest, stableJsonDigest } from "../../shared/launch-contract.ts";
 import {
@@ -8754,7 +8754,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				workflowResumeLaunch.refusal = { code: "digest", reason: `workflow resource '${workflow}' changed since the run started` };
 				return errorResult(workflowResumeLaunch.refusal.reason);
 			}
-			if (!resolved.ok) return Promise.resolve({ content: [{ type: "text", text: resolved.error + scriptTextHint }], isError: true, details: { mode: "workflow", results: [] } });
+			if (!resolved.ok) {
+				const text = isWorkflowResourceLookupError(resolved.error) ? resolved.error + scriptTextHint : resolved.error;
+				return Promise.resolve({ content: [{ type: "text", text }], isError: true, details: { mode: "workflow", results: [] } });
+			}
 			const { workflow: _workflow, args: _args, ...withoutResourceInput } = publicParams;
 			// Saved by name: the runs.host permit cannot be saved, so a relaunch resolves the resource again.
 			workflowLaunch = { source: "resource", params: savedWorkflowLaunchParams(publicParams) };
