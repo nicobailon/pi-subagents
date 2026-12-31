@@ -309,7 +309,6 @@ function confirmHerdrCoreParent(env: NodeJS.ProcessEnv, hcBin: string | undefine
 }
 
 function resolveHerdrCoreLocalPlacement(input: { cwd: string; stepCwd?: string; env: NodeJS.ProcessEnv; hcBin?: string }): HerdrCoreLocalMachineReference {
-	if (process.platform === "win32") throw new Error("Machine 'local' runs the child in a Herdr Core terminal, which is not supported on Windows.");
 	const parent = confirmHerdrCoreParent(input.env, input.hcBin, "Machine 'local'");
 	return { provider: "herdr-core", id: REX_LOCAL_MACHINE, ...parent, cwd: resolveLocalLaunchCwd(input.cwd, input.stepCwd) };
 }
@@ -429,7 +428,7 @@ export function formatHerdrMachineRunnerUnsupported(input: {
 	if (rex) {
 		const unsupported = nativePiOnlyUnsupported(input, name, local ? "machine 'local' runs" : "Rex supports");
 		if (unsupported) return unsupported;
-		if (process.platform === "win32") return `Machine '${name}' runs the child in ${local ? "a Herdr, Herdr Core or Rex terminal" : "a Rex pane"}, which is not supported on Windows.`;
+		if (process.platform === "win32" && !(local && process.env.HC_TERMINAL_ID?.trim())) return `Machine '${name}' runs the child in ${local ? "a Herdr pane or Rex terminal, which is not supported on Windows; run Pi in a Herdr Core terminal to use machine 'local' there" : "a Rex pane, which is not supported on Windows"}.`;
 		return undefined;
 	}
 	if (input.runnerType !== undefined && input.runnerType !== "pi" && input.runnerType !== "external-cli") {

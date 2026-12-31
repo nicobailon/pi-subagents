@@ -308,6 +308,8 @@ In Herdr and Rex, a finished child keeps its pane open with Pi idle until you cl
 
 A `local` child edits this machine's disk, so in all three it gets the same local cwd check, Git evidence and output-file handling as a child without `machine`.
 
+On Windows, `machine: "local"` works only in a Herdr Core terminal. The child's bridge there is a named pipe, which any account on the machine can open, so the child answers only the connection that sends a secret pi-subagents makes for each run and gives the child only in its environment. A child gets 150 seconds there, not 30, to start its bridge before its terminal is closed. A Herdr pane, a Rex tab, a Herdr saved machine and another Herdr Core machine are refused on Windows.
+
 ## Running a Pi child in a Rex pane on another Mac
 
 Name a Mac you reach over SSH in your user settings (`~/.pi/agent/settings.json`), with its repo root:
