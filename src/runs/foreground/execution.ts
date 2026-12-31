@@ -28,6 +28,7 @@ import {
 } from "../../shared/types.ts";
 import {
 	DEFAULT_CONTROL_CONFIG,
+	bashToolTimeoutMs,
 	buildControlEvent,
 	claimControlNotification,
 	deriveActivityState,
@@ -823,7 +824,7 @@ async function runSingleAttempt(
 		// so results are matched to their call by toolCallId; the last-started slot covers events without one.
 		const pendingToolResultsByCallId = new Map<string, PendingToolResult>();
 		let pendingToolResult: PendingToolResult | undefined;
-		type ActiveToolCall = { attentionEmitted?: boolean; key: string; tool: string; args: string; startedAt: number; path?: string };
+		type ActiveToolCall = { attentionEmitted?: boolean; key: string; tool: string; args: string; startedAt: number; path?: string; toolTimeoutMs?: number };
 		let activeToolSequence = 0;
 		const activeToolCalls = new Map<string, ActiveToolCall>();
 		const activeToolKeysByName = new Map<string, string[]>();
@@ -845,12 +846,14 @@ async function runSingleAttempt(
 		const recordActiveToolCall = (event: { toolCallId?: unknown; toolName: string }, args: Record<string, unknown>, now: number): ActiveToolCall => {
 			const key = toolTimeoutCallKey(event, ++activeToolSequence);
 			const path = resolveCurrentPath(event.toolName, args);
+			const toolTimeoutMs = bashToolTimeoutMs(event.toolName, args);
 			const active: ActiveToolCall = {
 				key,
 				tool: event.toolName,
 				args: extractToolArgsPreview(args),
 				startedAt: now,
 				...(path !== undefined ? { path } : {}),
+				...(toolTimeoutMs !== undefined ? { toolTimeoutMs } : {}),
 			};
 			activeToolCalls.set(key, active);
 			const keys = activeToolKeysByName.get(active.tool) ?? [];
@@ -879,7 +882,7 @@ async function runSingleAttempt(
 			return key ? removeActiveToolCallKey(key) : undefined;
 		};
 		const openToolAttentionTarget = (now: number): ActiveToolCall | undefined => [...activeToolCalls.values()]
-			.filter((active) => !active.attentionEmitted && shouldEmitOpenToolAttention({ config: controlConfig, currentTool: active.tool, currentToolStartedAt: active.startedAt, now }))
+			.filter((active) => !active.attentionEmitted && shouldEmitOpenToolAttention({ config: controlConfig, currentTool: active.tool, currentToolStartedAt: active.startedAt, toolTimeoutMs: active.toolTimeoutMs, now }))
 			.sort((left, right) => left.startedAt - right.startedAt)[0];
 		const mutatingFailures = createMutatingFailureState();
 		const mutatingFailureWindowMs = 5 * 60_000;

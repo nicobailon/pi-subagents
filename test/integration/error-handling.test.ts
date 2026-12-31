@@ -279,6 +279,29 @@ describe("runSync error handling", { skip: !piAvailable ? "pi packages not avail
 		assert.equal(attention?.currentToolArgs, "sleep 2");
 	});
 
+	it("does not raise open-tool attention before a foreground bash call's own timeout", async () => {
+		mockPi.onCall({
+			steps: [
+				{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-timeout", toolName: "bash", args: { command: "sleep 2", timeout: 3 } }] },
+				{ delay: 1_300, jsonl: [
+					{ type: "tool_execution_end", toolCallId: "bash-timeout", toolName: "bash" },
+					events.toolResult("bash", "done"),
+					events.assistantMessage("Done"),
+				] },
+			],
+		});
+		const controlEvents: Array<{ reason?: string }> = [];
+
+		const result = await runSync(tempDir, makeAgentConfigs(["worker"]), "worker", "Wait for a planned command", {
+			runId: "foreground-bash-timeout-attention",
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 100, notifyOn: ["needs_attention"] },
+			onControlEvent: (event: { reason?: string }) => controlEvents.push(event),
+		});
+
+		assert.equal(result.exitCode, 0);
+		assert.deepEqual(controlEvents.filter((event) => event.reason === "tool_open_threshold"), []);
+	});
+
 	it("still emits open-tool attention when the child's command state cannot be read", async () => {
 		mockPi.onCall({ steps: [
 			{ jsonl: [{ type: "tool_execution_start", toolCallId: "long", toolName: "bash", args: { command: "sleep 2" } }] },
