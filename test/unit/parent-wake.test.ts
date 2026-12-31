@@ -529,6 +529,40 @@ it("wakes the parent again for a result the dequeue key dropped from Pi's queue"
 	});
 });
 
+it("wakes the parent for a result that a /compact during its reply left in Pi's queue", { timeout: 30_000 }, async () => {
+	let armed = false;
+	let compaction: Promise<unknown> = Promise.resolve();
+	let runs = 0;
+	let wokenRunSettled = () => {};
+	const wokenRun = new Promise<void>((resolve) => { wokenRunSettled = resolve; });
+	await withSdkParent("compact-mid-reply", {
+		settings: { compaction: { keepRecentTokens: 1 } },
+		responses: [answer, () => fauxAssistantMessage("word ".repeat(3_000)), answer, answer],
+		probe(api, parent) {
+			api.on("session_before_compact", (event) => ({
+				compaction: { summary: "Compacted.", firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore },
+			}));
+			// While the reply streams, a result is queued and the user runs /compact, which aborts the reply and keeps Pi's queue.
+			api.on("message_update", (event) => {
+				if (!armed || event.message.role !== "assistant") return;
+				armed = false;
+				parent.complete("queued-child");
+				compaction = parent.session.compact();
+			});
+			api.on("agent_settled", () => { if (++runs === 3) wokenRunSettled(); });
+		},
+	}, async (parent) => {
+		await parent.session.prompt("First.");
+		armed = true;
+		await parent.session.prompt("Start.");
+		await compaction;
+		// The wake follows the compaction on a 50 ms poll; without it no third run ever settles.
+		await Promise.race([wokenRun, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+		assert.deepEqual(parent.prompts, ["First.", "Start.", "custom:subagent-compaction-resume"], "no other background run is active, and the queued result still wakes the parent");
+		assert.deepEqual(parent.wording("queued-child"), ["resume"]);
+	});
+});
+
 it("composes prior drafts, unresolved supervisor and empty completion safeguards through real SDK", { timeout: 30_000 }, async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-settle-compose-"));
 	const agentDir = path.join(root, "agent");

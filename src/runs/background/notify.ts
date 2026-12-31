@@ -183,6 +183,8 @@ export interface CompletionNotifier {
 	appendQueuedWakes(): void;
 	/** At the end of a run that was not aborted: sends again the wakes Pi queued in the run and dropped with its queue, which it otherwise runs before the run ends. */
 	resendDroppedWakes(): void;
+	/** True while a wake Pi queued in a run has not started. A run that ends aborted leaves it in Pi's queue until a run starts. */
+	hasWakesQueuedInRun(): boolean;
 	/** Replaces a notice that Pi kept in its queue and delivers although appendQueuedWakes() has added it to the context, and gives one Pi delivers while wakes are held the held wording. */
 	messageEnded(message: AgentMessage): { message: AgentMessage } | undefined;
 	/** Adopts wakes a reloaded notifier left queued for the same session manager and session UUID. */
@@ -1168,6 +1170,7 @@ export default function registerSubagentNotify(
 	return {
 		deliver,
 		hasPendingDelivery: () => pending.size > 0 || unstartedWakes.length > 0,
+		hasWakesQueuedInRun: () => queuedInRunWakes.length > 0,
 		messageStarted(message) {
 			if (message.role !== "custom" || message.customType !== "subagent-notify") return;
 			const index = unstartedWakes.indexOf(message.content as string);

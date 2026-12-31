@@ -1185,9 +1185,10 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	});
 
 	// parentWake only appends wakes during a manual compaction. Once every overlapping compaction has ended, wake
-	// the parent once if a wake was deferred, or if a successful compaction cut off a working parent with
-	// background work (Pi never continues that run). Pi emits session_compact before it clears its compaction
-	// state, so wait until the session is idle and compact() has returned. A run that starts first cancels it.
+	// the parent once if a wake was deferred, if a wake Pi queued in the run the compaction cut off is still in Pi's
+	// queue, or if a successful compaction cut off a working parent with background work (Pi never continues that
+	// run). Pi emits session_compact before it clears its compaction state, so wait until the session is idle and
+	// compact() has returned. A run that starts first cancels it.
 	const wakeAfterCompaction = (completed: boolean) => (event: { reason: string }, ctx: ExtensionContext) => {
 		if (event.reason !== "manual") return;
 		const sessionManager = ctx.sessionManager;
@@ -1211,7 +1212,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			}
 			const interrupted = compactionInterruptedParent && activeAsyncJobCount() > 0 && withLastUiContext(() => true) === true;
 			compactionInterruptedParent = false;
-			if (!parentWake.takeDeferredWake() && !interrupted) return;
+			if (!parentWake.takeDeferredWake() && !interrupted && !completionNotifier.hasWakesQueuedInRun()) return;
 			parentWake.sendMessage(
 				{
 					customType: "subagent-compaction-resume",
