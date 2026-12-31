@@ -155,7 +155,7 @@ function parseStructuredReply(message: string): { value?: unknown; error?: strin
 	}
 }
 
-function askTimeoutMs(): number {
+export function askTimeoutMs(): number {
 	const parsed = Number(process.env.PI_INTERCOM_ASK_TIMEOUT_MS);
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_ASK_TIMEOUT_MS;
 }
@@ -217,6 +217,30 @@ async function waitForReply(channelDir: string, requestId: string, initialDeadli
 	const late = readReply(file, requestId);
 	if (late) return late;
 	throw new Error(SUPERVISOR_ASK_TIMEOUT_ERROR);
+}
+
+/**
+ * Ends an ask a placed child relayed as a local child ends its own wait, on the parent's clock, since the pane may
+ * run on another machine: once `deadline` and any later expiresAt in the request file have passed, the request file
+ * goes and the timeout error becomes the ask's reply, which the relay delivers like any other. Returns the deadline
+ * still ahead, or undefined once the ask has a reply.
+ */
+export function timeOutRelayedSupervisorAsk(channelDir: string, requestId: string, deadline: number): number | undefined {
+	const reply = replyPath(channelDir, requestId);
+	if (fs.existsSync(reply)) return undefined;
+	const now = Date.now();
+	const request = requestPath(channelDir, requestId);
+	const current = now > deadline ? extendedDeadline(request, deadline) : deadline;
+	if (now <= current) return current;
+	removeRequestFile(request);
+	ensureSupervisorChannelDir(channelDir);
+	try {
+		fs.writeFileSync(reply, JSON.stringify({ type: "subagent.supervisor.reply", requestId, createdAt: now, message: "", error: SUPERVISOR_ASK_TIMEOUT_ERROR } satisfies SupervisorReply), { mode: 0o600, flag: "wx" });
+	} catch (error) {
+		// EEXIST: the parent answered before the request file went, and its reply is delivered instead.
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	}
+	return undefined;
 }
 
 async function sendSupervisorRequest(params: ContactSupervisorParams, metadata: ChildSupervisorMetadata, signal?: AbortSignal, toolCallId?: string): Promise<AgentToolResult<Record<string, unknown>>> {

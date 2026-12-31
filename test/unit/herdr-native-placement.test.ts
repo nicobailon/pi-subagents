@@ -459,15 +459,17 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		} finally { socket?.destroy(); handlers.get("session_shutdown")?.(); old.mode === undefined ? delete process.env[HERDR_PI_MODE_ENV] : process.env[HERDR_PI_MODE_ENV] = old.mode; old.run === undefined ? delete process.env[HERDR_PI_RUN_ENV] : process.env[HERDR_PI_RUN_ENV] = old.run; old.dir === undefined ? delete process.env[HERDR_PI_RUNTIME_DIR_ENV] : process.env[HERDR_PI_RUNTIME_DIR_ENV] = old.dir; fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
-	for (const reason of ["need_decision", "interview_request", "successful_reply", "ask_after_idle_channel_cleanup"] as const) {
-		it(`preserves ${reason} through the shared Herdr/Rex supervisor file relay and bridge`, { timeout: 10_000 }, async () => {
+	for (const reason of ["need_decision", "interview_request", "successful_reply", "ask_after_idle_channel_cleanup", "unanswered_after_renewal"] as const) {
+		const title = reason === "unanswered_after_renewal" ? "times out an unanswered placed ask at its renewed deadline, as a local child does" : `preserves ${reason} through the shared Herdr/Rex supervisor file relay and bridge`;
+		it(title, { timeout: 10_000 }, async () => {
 			// Short prefix: the bridge socket lives under this dir, and macOS caps Unix socket paths at 104 bytes.
 			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "psr-"));
 			const bridgeDir = path.join(dir, "bridge"), supervisorDir = path.join(dir, "supervisor");
 			fs.mkdirSync(bridgeDir);
 			fs.mkdirSync(path.join(supervisorDir, "requests"), { recursive: true });
 			fs.mkdirSync(path.join(supervisorDir, "replies"));
-			const saved = { mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV] };
+			const saved = { mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV], askTimeout: process.env.PI_INTERCOM_ASK_TIMEOUT_MS };
+			if (reason === "unanswered_after_renewal") process.env.PI_INTERCOM_ASK_TIMEOUT_MS = "400";
 			const runId = "run_relay123";
 			process.env[HERDR_PI_MODE_ENV] = "1";
 			process.env[HERDR_PI_RUN_ENV] = runId;
@@ -494,7 +496,19 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 				const outcome = tool.execute("ask", { reason: reason === "interview_request" ? reason : "need_decision", message: "Choose an approach" })
 					.then((value: any) => ({ value }), (error: Error) => ({ error }));
 				const { requestId } = await Promise.race([requested, bridge.failure]);
-				assert.ok(fs.existsSync(path.join(supervisorDir, "requests", `${requestId}.json`)), "the remote ask must reach the parent's file mailbox");
+				const requestFile = path.join(supervisorDir, "requests", `${requestId}.json`);
+				assert.ok(fs.existsSync(requestFile), "the remote ask must reach the parent's file mailbox");
+				if (reason === "unanswered_after_renewal") {
+					// The parent renews an ask while Pi holds its notice back from a busy parent run.
+					const renewedUntil = Date.now() + 1_200;
+					fs.writeFileSync(requestFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(requestFile, "utf8")), expiresAt: renewedUntil }));
+					const result = await outcome;
+					assert.equal(result.value, undefined);
+					assert.equal(result.error?.message, "Timed out waiting for supervisor reply.");
+					assert.ok(Date.now() > renewedUntil, "the ask waits out the parent's renewal");
+					assert.equal(fs.existsSync(requestFile), false, "the parent can no longer answer it");
+					return;
+				}
 				const error = "Supervisor unavailable: the parent is blocked in an async:false workflow. Report the blocker and partial results, then stop.";
 				fs.writeFileSync(path.join(supervisorDir, "replies", `${requestId}.json`), JSON.stringify({ type: "subagent.supervisor.reply", requestId, createdAt: Date.now(), message: reason === "successful_reply" ? "Proceed with approach A" : "", ...(reason === "successful_reply" ? {} : { error }) }));
 				const result = await outcome;
@@ -512,6 +526,7 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 				if (saved.mode === undefined) delete process.env[HERDR_PI_MODE_ENV]; else process.env[HERDR_PI_MODE_ENV] = saved.mode;
 				if (saved.run === undefined) delete process.env[HERDR_PI_RUN_ENV]; else process.env[HERDR_PI_RUN_ENV] = saved.run;
 				if (saved.dir === undefined) delete process.env[HERDR_PI_RUNTIME_DIR_ENV]; else process.env[HERDR_PI_RUNTIME_DIR_ENV] = saved.dir;
+				if (saved.askTimeout === undefined) delete process.env.PI_INTERCOM_ASK_TIMEOUT_MS; else process.env.PI_INTERCOM_ASK_TIMEOUT_MS = saved.askTimeout;
 				fs.rmSync(dir, { recursive: true, force: true });
 			}
 		});
