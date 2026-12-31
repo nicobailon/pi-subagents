@@ -1253,6 +1253,8 @@ function cleanupSingleWorktree(
 	let force = intent.kind === "setup-rollback";
 	// Taken right before removal and reported only if the removal happened.
 	let ignored: string[] = [];
+	// Git's own clean check inside an unforced remove must not read an inherited index such as the parent's GIT_INDEX_FILE.
+	const env = omitGitRoutingEnv(process.env);
 	if (intent.kind === "preserve" && intent.cleanupBlocker) return preservedWorktreeTask(worktree, intent.cleanupBlocker);
 	if (intent.kind !== "setup-rollback") {
 		try {
@@ -1260,7 +1262,6 @@ function cleanupSingleWorktree(
 		} catch (error) {
 			errors.push(`synthetic path cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		const env = omitGitRoutingEnv(process.env);
 		// The flag overrides status.showUntrackedFiles, which can otherwise hide a child's new files.
 		const status = runGit(worktree.path, ["status", "--porcelain=v1", "--untracked-files=all"], env);
 		const baseDiff = runGit(worktree.path, ["diff", "--quiet", ...MACHINE_DIFF_OPTIONS, setup.baseCommit, "--"], env);
@@ -1317,7 +1318,7 @@ function cleanupSingleWorktree(
 	try {
 		// Without --force Git checks the tree again, so a write after the checks above makes removal fail instead of
 		// being lost. The -c reaches the status Git runs for that check, which the user's setting would otherwise narrow.
-		runGitChecked(setup.cwd, ["-c", "status.showUntrackedFiles=all", "worktree", "remove", ...(force ? ["--force"] : []), worktree.path]);
+		runGitChecked(setup.cwd, ["-c", "status.showUntrackedFiles=all", "worktree", "remove", ...(force ? ["--force"] : []), worktree.path], env);
 		worktreeRemoved = true;
 	} catch (error) {
 		const failure = `worktree removal failed: ${error instanceof Error ? error.message : String(error)}`;

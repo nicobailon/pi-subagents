@@ -1066,6 +1066,30 @@ process.stdout.write("corrupt external diff output\\n");
 		}
 	});
 
+	it("removes a clean worktree when Pi inherits the parent's GIT_INDEX_FILE", async () => {
+		const repoDir = createRepo("pi-worktree-parent-index-");
+		const previous = process.env;
+		let setup: WorktreeSetup | undefined;
+		try {
+			setup = await createWorktrees(repoDir, "parent-index", 1, { provider: "native" });
+			const worktreePath = setup.worktrees[0]!.path;
+			// As in a commit hook: the parent has staged work and Git exports the parent's index path.
+			fs.writeFileSync(path.join(repoDir, "staged.txt"), "parent work\n", "utf-8");
+			git(repoDir, ["add", "staged.txt"]);
+			process.env = { ...previous, GIT_INDEX_FILE: path.join(repoDir, ".git", "index") };
+
+			const cleanup = cleanupWorktrees(setup);
+			process.env = previous;
+			assert.equal(cleanup.state, "complete", JSON.stringify(cleanup.tasks));
+			assert.equal(fs.existsSync(worktreePath), false);
+			setup = undefined;
+		} finally {
+			process.env = previous;
+			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
+			cleanupRepo(repoDir);
+		}
+	});
+
 	it("checks and captures the child worktree when Git points at the parent checkout", async () => {
 		const repoDir = createRepo("pi-worktree-parent-env-");
 		const previous = process.env;

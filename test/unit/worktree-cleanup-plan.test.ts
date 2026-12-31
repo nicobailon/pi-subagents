@@ -94,6 +94,21 @@ describe("reviewed cleanup apply", () => {
 		assert.equal((await applyReviewedCleanupPlan(args)).reused, true);
 	}));
 
+	it("removes a reviewed clean tree when Pi inherits the parent's GIT_INDEX_FILE", () => cleanupFixture(async ({ repo, setup, planId }) => {
+		// As in a commit hook: the parent has staged work and Git exports the parent's index path.
+		fs.writeFileSync(path.join(repo, "staged.txt"), "parent work\n", "utf-8");
+		git(repo, ["add", "staged.txt"]);
+		const previous = process.env;
+		try {
+			process.env = { ...previous, GIT_INDEX_FILE: path.join(repo, ".git", "index") };
+			const applied = await applyReviewedCleanupPlan({ repo, planId, authorized: true, foregroundRunOwnership: () => "terminal" });
+			assert.equal(applied.receipt.state, "complete", JSON.stringify(applied.receipt.entries));
+		} finally {
+			process.env = previous;
+		}
+		assert.equal(fs.existsSync(setup.worktrees[0]!.path), false);
+	}));
+
 	it("keeps a reviewed tree that gains a file after its last check, even when Git hides untracked files", () => cleanupFixture(async ({ repo, setup, planId }) => {
 		git(repo, ["config", "status.showUntrackedFiles", "no"]);
 		const worktreePath = setup.worktrees[0]!.path;
