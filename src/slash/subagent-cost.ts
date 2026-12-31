@@ -9,7 +9,7 @@ import { readStatus, usageHasValue } from "../shared/utils.ts";
 import { readWorkflowReceipt } from "../workflows/workflow-receipt.ts";
 import { resolveSlashMessageDetails } from "./slash-live-state.ts";
 
-/** Structured parent-plus-child accounting for one session; the source of `/subagent-cost` and the RPC `cost` method. */
+/** Structured parent-plus-child accounting for one session; the source of `/subagents cost` and the RPC `cost` method. */
 export interface SubagentCostReport {
 	version: 1;
 	parent: Usage;
@@ -298,7 +298,7 @@ function formatCostUsage(label: string, usage: Usage): string {
 	return `${label}: ↑${formatTokens(usage.input)} ↓${formatTokens(usage.output)} $${usage.cost.toFixed(4)}${extras.length ? ` (${extras.join(", ")})` : ""}`;
 }
 
-/** The `/subagent-cost` text rendering of a collected report. */
+/** The `/subagents cost` text rendering of a collected report. */
 export function formatSubagentCostReport(report: SubagentCostReport): string {
 	const lines = [
 		"Subagent cost",

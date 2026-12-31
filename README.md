@@ -127,15 +127,21 @@ The package includes `/council` and `council-mode`, plus documented model-based
 | Use a saved workflow | "Run the review chain on this branch." |
 | Browse agents | "Show me the available subagents." |
 | See running work | "Show active async runs." or "Show the subagent fleet." |
-| Check setup | Run `/subagents-doctor`. |
+| Check setup | Run `/subagents doctor`. |
 
 For implementation work, the recommended loop is `clarify → scout → worker → fresh reviewers → worker`. Packaged prompt shortcuts like `/parallel-review` and `/review-loop` make these patterns repeatable — see [Workflows](https://github.com/nicobailon/pi-subagents/blob/main/docs/workflows.md).
+
+## Slash commands
+
+Type `/subagents` followed by a space to browse commands, then type a few letters to narrow the list. For example, `/subagents guide m` suggests `missions` and `models`.
+
+Run `/subagents` on its own to open the agent picker, or `/subagents admin <agent> [action]` to go directly to an agent (even one named `fleet` or `stop`). Use `/subagents fleet` to inspect runs, `/subagents cost` to check spending, and `/subagents doctor` to check your setup.
 
 ## Where running work shows up
 
 Foreground runs stream progress in the conversation. Background runs keep working after control returns to you.
 
-In the TUI, a persistent FleetView below the editor keeps active work visible. `/subagents-fleet` opens a live inspector where you can browse children, read transcripts, steer a running child, or stop a run. You can also just ask: "Show me the current async runs."
+In the TUI, a persistent FleetView below the editor keeps active work visible. `/subagents fleet` opens a live inspector where you can browse children, read transcripts, steer a running child, or stop a run. You can also just ask: "Show me the current async runs."
 
 Details, keybindings, and the machine-readable run artifacts are in [Observability](https://github.com/nicobailon/pi-subagents/blob/main/docs/observability.md).
 
@@ -144,12 +150,12 @@ For bounded orchestration, `maxSubagentSpawnsPerRun` limits cumulative logical c
 ## If something feels off
 
 ```text
-/subagents-doctor
+/subagents doctor
 ```
 
 It checks the setup of subagents and intercom.
 
-For installed-version help, use `/subagents-guide [topic]`. The default topic is `overview`; available topics are `overview`, `workflows`, `agents`, `missions`, `observability`, `tool-reference`, `configuration`, `models`, `watchdog`, `extension-api`, and `council`.
+For installed-version help, use `/subagents guide [topic]`. The default topic is `overview`; available topics are `overview`, `workflows`, `agents`, `missions`, `observability`, `tool-reference`, `configuration`, `models`, `watchdog`, `extension-api`, and `council`.
 
 ## Documentation
 

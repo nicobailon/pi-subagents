@@ -2201,7 +2201,7 @@ describe("subagent async widget rendering", () => {
 		resetWidgetLayout();
 	});
 
-	it("points the expanded card's cut-off line to /subagents-fleet only when that command exists", () => {
+	it("points the expanded card's cut-off line to /subagents fleet only when that command exists", () => {
 		const agents = Array.from({ length: 12 }, (_, index) => `reviewer${index}`);
 		const job = {
 			asyncId: "run-expanded-cutoff",
@@ -2226,10 +2226,10 @@ describe("subagent async widget rendering", () => {
 		};
 		try {
 			const withFleet = render(true, 120);
-			assert.match(withFleet.at(-1) ?? "", /… \d+ live-detail lines hidden · see \/subagents-fleet/);
+			assert.match(withFleet.at(-1) ?? "", /… \d+ live-detail lines hidden · see \/subagents fleet/);
 			const withoutFleet = render(undefined, 120);
 			assert.match(withoutFleet.at(-1) ?? "", /… \d+ live-detail lines hidden/);
-			assert.doesNotMatch(withoutFleet.join("\n"), /subagents-fleet/);
+			assert.doesNotMatch(withoutFleet.join("\n"), /subagents fleet/);
 			for (const width of [40, 20]) {
 				const narrow = render(true, width);
 				assert.match(narrow.at(-1) ?? "", /… \d+ live-det/);
