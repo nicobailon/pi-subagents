@@ -96,7 +96,10 @@ export default function (pi: ExtensionAPI) {
 						else output.content = [{ type: "text", text: `CONSUMED_${model.id}: PERSONA_EVIDENCE` }];
 					}
 					output.stopReason = output.content.some((part) => part.type === "toolCall") ? "toolUse" : "stop";
-					fs.appendFileSync(process.env.PI_SUBAGENTS_NATIVE_WAIT_AUDIT!, JSON.stringify({ model: model.id, content: output.content }) + "\n");
+					// The latest completion notice this model was given, as the model sees it.
+					const notice = context.messages.flatMap(message => message.role !== "user" ? [] : [typeof message.content === "string" ? message.content : textOf(message)])
+						.findLast(content => content.includes("Background task "));
+					fs.appendFileSync(process.env.PI_SUBAGENTS_NATIVE_WAIT_AUDIT!, JSON.stringify({ model: model.id, content: output.content, notice }) + "\n");
 					stream.push({ type: "start", partial: output });
 					stream.push({ type: "done", reason: output.stopReason, message: output });
 				} catch (error) {

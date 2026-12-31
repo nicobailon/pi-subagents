@@ -28,7 +28,7 @@ for (const mode of ["wait", "yield"] as const) it(`native coordinator consumes i
 	for (const name of ["arm-a", "arm-b", "persona", "coordinator", "asking-leaf"]) {
 		fs.writeFileSync(path.join(agentDir, "agents", `${name}.md`), [
 			"---", `name: ${name}`, "description: Native nested wait test", `model: nested-wait-fixture/${name}`,
-			`tools: ${name === "asking-leaf" ? "read, contact_supervisor" : name === "persona" ? "read" : "read, subagent"}`, `extensions: ${extension}`,
+			`tools: ${name === "asking-leaf" ? "read, contact_supervisor" : name === "persona" ? "read" : name === "coordinator" ? "read, subagent, contact_supervisor" : "read, subagent"}`, `extensions: ${extension}`,
 			"inheritGlobalContext: false", "inheritProjectContext: false", "inheritSkills: false", "acceptanceRole: read-only", "---", "Complete only the fixture task.",
 		].join("\n"));
 	}
@@ -44,10 +44,14 @@ for (const mode of ["wait", "yield"] as const) it(`native coordinator consumes i
 		const audit = fs.readFileSync(auditPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
 		if (mode === "yield") {
 			assert.equal(result.finalOutput, "CONSUMED_WORKFLOW_EVIDENCE");
-			for (const [model, text] of [["coordinator", "CONSUMED_LEAF_EVIDENCE"], ["yield-root", "CONSUMED_WORKFLOW_EVIDENCE"]]) {
-				const turns = audit.filter(entry => entry.model === model).map(entry => entry.content);
+			for (const [model, text] of [["coordinator", "CONSUMED_LEAF_EVIDENCE"], ["yield-root", "CONSUMED_WORKFLOW_EVIDENCE"]] as const) {
+				const entries = audit.filter(entry => entry.model === model);
+				const turns = entries.map(entry => entry.content);
 				const yieldAt = turns.findIndex(content => content.length === 0);
 				assert.deepEqual(turns.slice(yieldAt), [[], [{ type: "text", text }]], `${model}: one empty yield, then one continuation`);
+				// A subagent has no user to ask and no parent task to resume; only a child that has contact_supervisor is pointed at it.
+				const decision = model === "coordinator" ? " If you need a decision, use contact_supervisor." : "";
+				assert.ok(entries.at(-1).notice.endsWith(`\n\nAction: Read the results above and continue your assigned task, or report your result.${decision} Do not silently yield or rerun completed work.`), `${model} was woken with: ${entries.at(-1).notice}`);
 			}
 			return;
 		}

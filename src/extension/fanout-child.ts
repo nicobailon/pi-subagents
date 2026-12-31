@@ -6,7 +6,7 @@ import { createParentWake } from "../shared/parent-wake.ts";
 import { currentCompletionOwnerId } from "../shared/completion-owner.ts";
 import { createResultDeliveryOwnership } from "../runs/background/result-delivery-ownership.ts";
 import { createResultWatcher } from "../runs/background/result-watcher.ts";
-import registerSubagentNotify from "../runs/background/notify.ts";
+import registerSubagentNotify, { type CompletionActionText } from "../runs/background/notify.ts";
 import { waitRunScopes } from "../runs/background/subagent-wait.ts";
 import { discoverAgents } from "../agents/agents.ts";
 import { getArtifactsDir } from "../shared/artifacts.ts";
@@ -17,7 +17,7 @@ import { createWaitExecute } from "../runs/background/wait-tool.ts";
 import type { ChildRuntimeConfig } from "../runs/shared/child-runtime-config.ts";
 import { inheritedNestedRouteOf, nestedRunNotActiveMessage, readNestedControlRequests, resolveInheritedNestedRoute, type NestedRoute, writeNestedControlResult } from "../runs/shared/nested-events.ts";
 import { deliverSubagentIntercomMessageEvent } from "../intercom/result-intercom.ts";
-import { createNativeSupervisorChannel, resolveSupervisorChannelDir } from "../intercom/native-supervisor-channel.ts";
+import { CONTACT_SUPERVISOR_TOOL_NAME, createNativeSupervisorChannel, resolveSupervisorChannelDir } from "../intercom/native-supervisor-channel.ts";
 import { readStatus } from "../shared/utils.ts";
 import { resolveSubagentIntercomTarget } from "../intercom/intercom-bridge.ts";
 import { resolveDisabledFeatureSurface } from "../shared/disabled-features.ts";
@@ -155,6 +155,16 @@ function startNestedControlInboxListener(pi: ExtensionAPI, state: SubagentState,
 	return () => clearInterval(timer);
 }
 
+/** A child has no user to ask and no parent task to resume: it continues its own task or reports. */
+function childActionText(pi: ExtensionAPI): CompletionActionText {
+	const decision = pi.getActiveTools().includes(CONTACT_SUPERVISOR_TOOL_NAME) ? " If you need a decision, use contact_supervisor." : "";
+	return {
+		label: "Action",
+		completion: `Read the results above and continue your assigned task, or report your result.${decision} Do not silently yield or rerun completed work.`,
+		held: "Your run was stopped. Report these results when it is resumed, and do not resume the stopped task unless asked.",
+	};
+}
+
 function bindChildCompletions(pi: ExtensionAPI, ctx: ExtensionContext, state: SubagentState, nestedRootRunId: string | undefined, batchConfig: CompletionBatchConfig | undefined) {
 	const ownerSessionId = state.currentSessionId;
 	const wake = createParentWake(pi);
@@ -171,7 +181,7 @@ function bindChildCompletions(pi: ExtensionAPI, ctx: ExtensionContext, state: Su
 			const details = message.details && typeof message.details === "object" ? message.details : {};
 			return wake.sendMessage({ ...message, details: { ...details, ownerSessionId } }, options);
 		},
-	}, state, { ownership, batchConfig });
+	}, state, { ownership, batchConfig, actionText: () => childActionText(pi) });
 	notifier.bindSession(ctx.sessionManager);
 	const collected = new Set<string>();
 	state.completedResults ??= new Map();
