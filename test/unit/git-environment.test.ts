@@ -135,4 +135,23 @@ describe("Git evidence when Pi inherits GIT_DIR for its own checkout", () => {
 		samePath(signature?.root, parent);
 		assert.deepEqual(signature?.changedPaths, ["b.txt"]);
 	});
+
+	it("does not read a repository around the inherited checkout, such as one in the home directory", async () => {
+		fs.rmSync(path.join(parent, ".git"));
+		cleanGit(root, "init", "-q");
+		assert.equal(await noStagedFilesCheck(parent), "failed");
+		assert.deepEqual(snapshotTrackedMutations(parent).dirtyFiles, ["b.txt"]);
+		samePath(captureWatchdogDiffBaseline(parent)?.root, parent);
+		samePath(captureWatchdogDiffBaseline(child)?.root, child);
+	});
+
+	it("keeps the index a Git hook passes for the same repository", () => {
+		const index = path.join(root, "commit-index");
+		fs.copyFileSync(cleanGit(child, "rev-parse", "--path-format=absolute", "--git-path", "index"), index);
+		process.env = { ...omitGitRoutingEnv(previous), GIT_INDEX_FILE: index };
+		execFileSync("git", ["add", "a.txt"], { cwd: child, stdio: "ignore" });
+		const committing = execFileSync("git", ["write-tree"], { cwd: child, encoding: "utf-8" }).trim();
+		assert.notEqual(committing, cleanGit(child, "write-tree"));
+		assert.equal(captureStagedIndexBaseline(child), committing);
+	});
 });

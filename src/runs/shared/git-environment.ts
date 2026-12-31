@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import * as path from "node:path";
 
 const GIT_ROUTING_VARIABLES = new Set([
 	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -30,15 +31,28 @@ export function omitGitRoutingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 	return Object.fromEntries(Object.entries(env).filter(([name]) => !isGitRoutingVariable(name)));
 }
 
+function locateCheckout(cwd: string, env: NodeJS.ProcessEnv): { gitDir: string; root: string } | undefined {
+	const result = spawnSync("git", ["-C", cwd, "rev-parse", "--absolute-git-dir", "--show-toplevel"], { env, encoding: "utf-8", windowsHide: true });
+	const [gitDir, root] = result.status === 0 ? result.stdout.split(/\r?\n/) : [];
+	return gitDir && root ? { gitDir, root } : undefined;
+}
+
 /**
- * Environment for Git calls that inspect `cwd`. Drops the inherited routing values when Git
- * finds a repository from `cwd` without them, so a child's checkout is read instead of the one
- * they name. Keeps them otherwise: a checkout whose `.git` names an unreachable path is only
- * reachable through them.
+ * Environment for Git calls that inspect `cwd`. Drops the inherited routing values when `cwd` has
+ * a checkout of its own, so a child's checkout is read instead of the one they name. Keeps them
+ * when Git finds, without them:
+ * - nothing: a checkout whose `.git` names an unreachable path is only reachable through them;
+ * - the same repository: a Git hook's GIT_INDEX_FILE names the index being committed;
+ * - a repository around the checkout they name, such as one in the home directory.
  */
 export function gitEnvForCwd(cwd: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
 	if (!Object.keys(env).some(isGitRoutingVariable)) return env;
 	const filtered = omitGitRoutingEnv(env);
-	const probe = spawnSync("git", ["-C", cwd, "rev-parse", "--git-dir"], { env: filtered, stdio: "ignore", windowsHide: true });
-	return probe.status === 0 ? filtered : env;
+	const own = locateCheckout(cwd, filtered);
+	if (!own) return env;
+	const inherited = locateCheckout(cwd, env);
+	if (!inherited) return filtered;
+	const inner = path.relative(own.root, inherited.root);
+	const surrounds = inner !== "" && inner !== ".." && !inner.startsWith(`..${path.sep}`) && !path.isAbsolute(inner);
+	return own.gitDir === inherited.gitDir || surrounds ? env : filtered;
 }
