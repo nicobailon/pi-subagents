@@ -814,7 +814,8 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					}
 					listener(event as ChildSessionEvent);
 				}),
-				prompt: (text) => session.prompt(text),
+				// Literal like the placed bridge's sendUserMessage: a leading "/" must not run a child command or skill.
+				prompt: (text) => session.prompt(text, { expandPromptTemplates: false }),
 				...(commands ? { finishCommands: () => commands.finish() } : {}),
 				steer: async (text) => { assertAcceptsGuidance(); await session.steer(text); },
 				followUp: async (text) => { assertAcceptsGuidance(); await session.followUp(text); },

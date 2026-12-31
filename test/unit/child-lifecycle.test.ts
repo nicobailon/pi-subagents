@@ -12,6 +12,20 @@ describe("child lifecycle final drain", () => {
 		});
 	}
 
+	it("keeps only the terminal overflow recovery error until work resumes", () => {
+		const state: ChildLifecycleState = { compactionRetryActive: false };
+		const failure = { type: "compaction_end", reason: "overflow", willRetry: false, aborted: false, errorMessage: "summary truncated" };
+		for (const event of [{ ...failure, reason: "threshold" }, { ...failure, aborted: true }, { ...failure, willRetry: true }]) {
+			projectChildLifecycle(event, false, state);
+			assert.equal(state.overflowRecoveryError, undefined);
+		}
+		projectChildLifecycle(failure, false, state);
+		projectChildLifecycle({ type: "agent_settled" }, false, state);
+		assert.equal(state.overflowRecoveryError, failure.errorMessage);
+		projectChildLifecycle({ type: "turn_start" }, false, state);
+		assert.equal(state.overflowRecoveryError, undefined);
+	});
+
 	it("does not drain compaction settlement before its retry starts", () => {
 		const state: ChildLifecycleState = { compactionRetryActive: false };
 		assert.equal(projectChildLifecycle({ type: "compaction_end", willRetry: true }, false, state), "cancel-drain");

@@ -93,7 +93,7 @@ import {
 	resolveSubagentResultStatus,
 	stripDetailsOutputsForIntercomReceipt,
 } from "../../intercom/result-intercom.ts";
-import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, buildRevivedAsyncTask, readAsyncRecoveryDescriptor, resolveAsyncResumeTarget, resolveAsyncRunLocation, resolveResumeCwd } from "../background/async-resume.ts";
+import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, readAsyncRecoveryDescriptor, resolveAsyncResumeTarget, resolveAsyncRunLocation, resolveResumeCwd } from "../background/async-resume.ts";
 import { closeSteerInbox, consumeSteerRequests, deliverInterruptRequest, readRevivalBriefs, requestAsyncSteer, watchAsyncControlInbox, type SteerDeliveryMode, type SteerRequest } from "../background/control-channel.ts";
 import { createSteeringStatus, recordSteeringRequest, steeringStatus, updateSteeringTarget, waitForSteeringAction } from "../background/steering.ts";
 import { canQueueRetainedAsyncFollowUp, steerAsyncRun } from "./async-steering-action.ts";
@@ -146,7 +146,7 @@ import { buildWorkflowReceipt, readWorkflowReceipt, workflowReceiptPath, resolve
 import { formatWorkflowKeyRevival, recordWorkflowRevival, withWorkflowRevivals } from "../../workflows/workflow-revival.ts";
 import { upsertHostStep, validHostStepNodes } from "../shared/host-step-status.ts";
 import { assertWorkflowLaneKey, normalizeWorkflowLaneMetadata } from "../shared/lane-metadata.ts";
-import { parseWorkflowChildSummary, workflowChildProgress, workflowChildSummary } from "../../workflows/workflow-child-summary.ts";
+import { isSafeWorkflowChildRunId, parseWorkflowChildSummary, workflowChildProgress, workflowChildSummary } from "../../workflows/workflow-child-summary.ts";
 import { resolveWorkflowChatProgress, type WorkflowChatProgressProjection } from "../../workflows/chat-progress.ts";
 import { annotateWorkflowPreflightTrace, formatWorkflowPreflight, formatWorkflowPreflightWarnings, normalizeWorkflowPreflight, workflowPreflightWarnings } from "../../workflows/workflow-preflight.ts";
 import {
@@ -2486,8 +2486,7 @@ async function resumeAsyncRun(input: {
 		machine: input.params.machine,
 		// Keep the child's name: its session, status row and pane title, instead of an excerpt of the revival prompt.
 		label: input.params.label ?? revivedChildLabel(target),
-		task: buildRevivedAsyncTask(target as Parameters<typeof buildRevivedAsyncTask>[0], effectiveFollowUp),
-		goal: effectiveFollowUp,
+		task: effectiveFollowUp,
 		agentConfig,
 		recoveryAgentConfig,
 		carriedRequiredLauncher: recoveryDescriptor?.requiredLauncher,
@@ -4902,7 +4901,7 @@ function duplicateSubagentCallResult(params: SubagentParamsLike): AgentToolResul
 	return {
 		content: [{
 			type: "text",
-			text: "Rejected: a subagent call is already in progress. Issue exactly ONE subagent call per turn.",
+			text: "Rejected: a foreground subagent launch is already in progress. Resend only the rejected calls, together in one subagent({ tasks: [...], async: false }) call, or in the background with async:true.",
 		}],
 		isError: true,
 		details: { mode: inferExecutionMode(params), results: [] },
@@ -5152,22 +5151,8 @@ function workflowSteerReceipt(key: string, result: AgentToolResult<Details>): Wo
 const CHILD_SESSION_NOT_RUNNING_YET = "Child session is not running yet.";
 const RUNTIME_REPLACED_STOP_ERROR = "Subagent stopped because the pi-subagents runtime that ran it was replaced (reload or session switch).";
 const MAX_WORKFLOW_RESUME_HINT_BYTES = 1024;
-const MAX_WORKFLOW_CHILD_RUN_ID_BYTES = 256;
 const WORKFLOW_RESUME_HINT_PARENT_STATES = new Set(["complete", "failed", "partial"]);
 const WORKFLOW_STEP_STATES = new Set(["pending", "running", "complete", "completed", "failed", "partial", "paused", "stopped", "rejected"]);
-
-function isSafeWorkflowChildRunId(value: unknown): value is string {
-	if (typeof value !== "string") return false;
-	const runId = value.trim();
-	return value === runId
-		&& Boolean(runId)
-		&& Buffer.byteLength(runId, "utf8") <= MAX_WORKFLOW_CHILD_RUN_ID_BYTES
-		&& path.basename(runId) === runId
-		&& path.win32.basename(runId) === runId
-		&& !/[\\/]/.test(runId)
-		&& !runId.includes("..")
-		&& !/[\u0000-\u001f\u007f]/.test(runId);
-}
 
 function isMissingWorkflowReceiptDiagnostic(error: unknown, workflowRunId: string): error is Error {
 	return error instanceof Error

@@ -73,7 +73,8 @@ function captureCommand(command: string, cwd: string): Promise<string> {
 }
 
 function writeCaptureOrca(dir: string): string {
-	return writeNodeCommand(dir, "orca", "require('fs').writeFileSync(process.env.ORCA_TEST_CAPTURE, JSON.stringify(process.argv.slice(2)))");
+	// Renamed into place, so a test that waits for the file never reads half of it.
+	return writeNodeCommand(dir, "orca", "const fs = require('fs'), file = process.env.ORCA_TEST_CAPTURE; fs.writeFileSync(file + '.tmp', JSON.stringify(process.argv.slice(2))); fs.renameSync(file + '.tmp', file)");
 }
 
 function shellQuote(value: string): string {
