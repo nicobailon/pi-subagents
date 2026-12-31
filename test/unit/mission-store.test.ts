@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import fsModule from "node:fs";
 import * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
@@ -45,6 +47,24 @@ async function waitForFile(filePath: string, timeoutMs = 10_000): Promise<void> 
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	}
 	throw new Error(`Timed out waiting for ${filePath} after ${timeoutMs} ms`);
+}
+
+// Runs `change` once, just before `method` first reads `target` or renames a file onto it.
+function interleaveAt(method: "readFileSync" | "renameSync", target: string, change: () => void): () => void {
+	const original = fsModule[method];
+	let done = false;
+	(fsModule as unknown as Record<string, unknown>)[method] = function (this: unknown, ...args: unknown[]) {
+		if (!done && String(args[method === "renameSync" ? 1 : 0]) === target) {
+			done = true;
+			change();
+		}
+		return (original as (...input: unknown[]) => unknown).apply(this, args);
+	};
+	syncBuiltinESMExports();
+	return () => {
+		(fsModule as unknown as Record<string, unknown>)[method] = original;
+		syncBuiltinESMExports();
+	};
 }
 
 describe("mission store", () => {
@@ -760,6 +780,69 @@ describe("mission store", () => {
 			assert.equal(shown.details?.mission?.runs[0]?.status, "running");
 			assert.match(shown.content[0]?.type === "text" ? shown.content[0].text : "", /Warning: Failed to read linked run status/);
 			assert.equal(shown.details?.missions?.warnings?.length, 1);
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
+	it("fails a mission update that overlaps another writer instead of losing it", () => {
+		const test = fixture();
+		try {
+			const ctx = { cwd: test.projectRoot, agentDir: test.agentDir };
+			const mission = createMission(test.location, { title: "Two writers", objective: "Keep both updates", status: "active" });
+			updateMission(test.location, mission.id, { upsertWorkflowChildren: [{ workflowRunId: "wf-1", key: "build", status: "running" }] });
+			const recordPath = path.join(test.location.missionDir, `${mission.id}.json`);
+			let concurrent: unknown;
+			// Another writer updates the mission after this one read it and before its write lands.
+			const restore = interleaveAt("renameSync", recordPath, () => {
+				try {
+					concurrent = handleMissionAction("mission.update", { missionId: mission.id, missionUpdate: { decisions: [{ title: "Ship it?" }] } }, ctx);
+				} catch (error) {
+					concurrent = error;
+				}
+			});
+			try {
+				updateMission(test.location, mission.id, { upsertWorkflowChildren: [{ workflowRunId: "wf-1", key: "build", status: "completed" }] });
+			} finally {
+				restore();
+			}
+
+			assert.ok(concurrent instanceof Error, "an update that overlaps another write must fail rather than report success");
+			assert.match(concurrent.message, /Timed out waiting for another process to finish updating/);
+			handleMissionAction("mission.update", { missionId: mission.id, missionUpdate: { decisions: [{ title: "Ship it?" }] } }, ctx);
+			const final = readMission(test.location, mission.id);
+			assert.equal(final.workflowChildren[0]?.status, "completed");
+			assert.deepEqual(final.decisions.map((decision) => decision.title), ["Ship it?"]);
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps a close made while mission.show reads a linked run's status", () => {
+		const test = fixture();
+		try {
+			const ctx = { cwd: test.projectRoot, agentDir: test.agentDir };
+			const mission = createMission(test.location, { title: "Nightly sweep", objective: "Sweep", status: "active" });
+			const asyncDir = path.join(test.root, "async", "run-1");
+			fs.mkdirSync(asyncDir, { recursive: true });
+			const statusPath = path.join(asyncDir, "status.json");
+			fs.writeFileSync(statusPath, JSON.stringify({ runId: "run-1", mode: "workflow", state: "complete", steps: [] }), "utf-8");
+			handleMissionAction("mission.attach-run", { missionId: mission.id, runId: "run-1", runMode: "workflow", runStatus: "running", dir: asyncDir }, ctx);
+			const restore = interleaveAt("readFileSync", statusPath, () => {
+				handleMissionAction("mission.close", { missionId: mission.id, missionStatus: "cancelled", summary: "Cancelled by the user" }, ctx);
+			});
+			let shown: ReturnType<typeof handleMissionAction>;
+			try {
+				shown = handleMissionAction("mission.show", { missionId: mission.id }, ctx);
+			} finally {
+				restore();
+			}
+
+			assert.equal(shown.details?.mission?.status, "cancelled");
+			assert.equal(shown.details?.mission?.runs[0]?.status, "complete");
+			const final = readMission(test.location, mission.id);
+			assert.equal(final.status, "cancelled");
+			assert.equal(final.summary, "Cancelled by the user");
 		} finally {
 			fs.rmSync(test.root, { recursive: true, force: true });
 		}

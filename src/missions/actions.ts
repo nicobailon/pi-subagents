@@ -300,18 +300,25 @@ function refreshLinkedRunStatus(location: MissionStoreLocation, record: MissionR
 	const warnings: string[] = [];
 	const runAcceptance: Array<{ runId: string; status: string | undefined }> = [];
 	const statuses = new Map<string, Record<string, unknown>>();
-	const updates = record.runs.flatMap((run) => {
-		if (!run.asyncDir) return [];
+	// Status files are read before the mission lease is taken; the record they change is reread inside it.
+	const observedStates = new Map<string, string>();
+	for (const run of record.runs) {
+		if (!run.asyncDir) continue;
 		const statusPath = path.join(run.asyncDir, "status.json");
 		const status = readLinkedStatus(statusPath, warnings);
-		if (!status) return [];
+		if (!status) continue;
 		if (!statuses.has(run.runId)) statuses.set(run.runId, status);
 		const state = status.state;
 		if (typeof state !== "string" || !state.trim()) {
 			warnings.push(`Linked run status '${statusPath}' is missing state`);
-			return [];
+			continue;
 		}
 		runAcceptance.push({ runId: run.runId, status: missionAcceptanceStatus(status.steps) });
+		observedStates.set(run.asyncDir, state);
+	}
+	const runUpdates = (current: MissionRecord) => current.runs.flatMap((run) => {
+		const state = run.asyncDir ? observedStates.get(run.asyncDir) : undefined;
+		if (state === undefined) return [];
 		if (state === run.status) return [];
 		return [{
 			...run,
@@ -320,31 +327,32 @@ function refreshLinkedRunStatus(location: MissionStoreLocation, record: MissionR
 		}];
 	});
 	const workflowChildUpdates = refreshWorkflowChildActivity(record, statuses, warnings);
-	if (updates.length === 0 && workflowChildUpdates.length === 0) return { record, warnings };
-	const merged = record.runs.map((run) => updates.find((update) => update.runId === run.runId && update.childIndex === run.childIndex) ?? run);
-	const states = merged.map((run) => run.status);
-	const status: MissionStatus = updates.length === 0
-		? record.status
-		: record.status === "completed" || record.status === "failed" || record.status === "cancelled"
-		? record.status
-		: record.goal && !states.some((state) => state === "queued" || state === "running" || state === "active")
-		? "active"
-		: states.some((state) => state === "queued" || state === "running" || state === "active")
-		? "active"
-		: states.some((state) => state === "paused")
-			? "waiting"
-			: states.some((state) => state === "failed")
-				? "failed"
-				: states.some((state) => state === "stopped" || state === "rejected" || state === "cancelled")
-					? "cancelled"
-					: states.length > 0 && states.every((state) => state === "complete" || state === "completed")
-						// A run without a binding counts as auto-created.
-						? finishedMissionStatus(record, !merged.some((run) => run.asyncDir && readMissionBinding(run.asyncDir)?.autoCreated === false), runAcceptance)
-						: record.status;
+	if (runUpdates(record).length === 0 && workflowChildUpdates.length === 0) return { record, warnings };
 	return {
-		record: updateMission(location, record.id, {
-			...(updates.length > 0 ? { status, addRuns: updates } : {}),
-			...(workflowChildUpdates.length > 0 ? { upsertWorkflowChildren: workflowChildUpdates } : {}),
+		record: updateMission(location, record.id, (current) => {
+			const updates = runUpdates(current);
+			const merged = current.runs.map((run) => updates.find((update) => update.runId === run.runId && update.childIndex === run.childIndex) ?? run);
+			const states = merged.map((run) => run.status);
+			const status: MissionStatus = current.status === "completed" || current.status === "failed" || current.status === "cancelled"
+				? current.status
+				: current.goal && !states.some((state) => state === "queued" || state === "running" || state === "active")
+				? "active"
+				: states.some((state) => state === "queued" || state === "running" || state === "active")
+				? "active"
+				: states.some((state) => state === "paused")
+					? "waiting"
+					: states.some((state) => state === "failed")
+						? "failed"
+						: states.some((state) => state === "stopped" || state === "rejected" || state === "cancelled")
+							? "cancelled"
+							: states.length > 0 && states.every((state) => state === "complete" || state === "completed")
+								// A run without a binding counts as auto-created.
+								? finishedMissionStatus(current, !merged.some((run) => run.asyncDir && readMissionBinding(run.asyncDir)?.autoCreated === false), runAcceptance)
+								: current.status;
+			return {
+				...(updates.length > 0 ? { status, addRuns: updates } : {}),
+				...(workflowChildUpdates.length > 0 ? { upsertWorkflowChildren: workflowChildUpdates } : {}),
+			};
 		}),
 		warnings,
 	};

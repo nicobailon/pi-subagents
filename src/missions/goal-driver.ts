@@ -56,13 +56,16 @@ function readLinkedRun(run: MissionRunLink): MissionRunLink {
 }
 
 function refreshGoalMission(location: MissionStoreLocation, record: MissionRecord): MissionRecord {
-	const runs = record.runs.map(readLinkedRun);
-	const changed = runs.some((run, index) => JSON.stringify(run) !== JSON.stringify(record.runs[index]));
-	if (!changed) return record;
-	const active = runs.some((run) => run.status && ACTIVE_RUN_STATUSES.has(run.status));
-	return updateMission(location, record.id, {
-		status: active ? "active" : record.goal ? "active" : record.status,
-		addRuns: runs,
+	const changed = record.runs.map(readLinkedRun).filter((run, index) => JSON.stringify(run) !== JSON.stringify(record.runs[index]));
+	if (changed.length === 0) return record;
+	return updateMission(location, record.id, (current) => {
+		const runs = current.runs.map((run) => changed.find((update) => update.runId === run.runId && update.childIndex === run.childIndex) ?? run);
+		const active = runs.some((run) => run.status && ACTIVE_RUN_STATUSES.has(run.status));
+		return {
+			// A mission closed since it was listed stays closed.
+			status: TERMINAL_MISSION_STATUSES.has(current.status) ? current.status : active || current.goal ? "active" : current.status,
+			addRuns: changed,
+		};
 	});
 }
 

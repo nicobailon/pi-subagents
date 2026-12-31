@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { writePrivateAtomicJson } from "../shared/atomic-json.ts";
+import { withFileLease } from "../shared/file-lease.ts";
 import { getAgentDir } from "../shared/utils.ts";
 import {
 	ACTIVE_WORKFLOW_CHILD_STATUSES,
@@ -462,8 +463,23 @@ export function listMissions(location: MissionStoreLocation): MissionListResult 
 	return { records, warnings };
 }
 
-export function updateMission(location: MissionStoreLocation, missionId: string, update: MissionUpdateInput, now = new Date(), retainTerminal = location.retainTerminal ?? DEFAULT_TERMINAL_MISSION_RETENTION): MissionRecord {
-	const current = readMission(location, missionId);
+/**
+ * Read, change and write one mission under its record lease, so writers in other Pi processes cannot lose
+ * each other's changes. Pass a function when the update depends on the record: it runs on the latest record
+ * inside the lease, so it must not call updateMission itself.
+ */
+export function updateMission(location: MissionStoreLocation, missionId: string, update: MissionUpdateInput | ((current: MissionRecord) => MissionUpdateInput), now = new Date(), retainTerminal = location.retainTerminal ?? DEFAULT_TERMINAL_MISSION_RETENTION): MissionRecord {
+	if (!fs.existsSync(location.missionDir)) throw new MissionNotFoundError(missionId, location);
+	const updated = withFileLease(missionRecordPath(location, missionId), () => {
+		const current = readMission(location, missionId);
+		return writeMission(location, applyMissionUpdate(current, typeof update === "function" ? update(current) : update, now));
+	});
+	if (TERMINAL_MISSION_STATUSES.has(updated.status)) pruneTerminalMissions(location, retainTerminal);
+	return updated;
+}
+
+function applyMissionUpdate(current: MissionRecord, update: MissionUpdateInput, now: Date): MissionRecord {
+	const missionId = current.id;
 	const runs = [...current.runs];
 	for (const candidate of update.addRuns ?? []) {
 		const run = parseRunLink(candidate, "mission.update.addRuns[]");
@@ -588,9 +604,7 @@ export function updateMission(location: MissionStoreLocation, missionId: string,
 		...(update.acceptance !== undefined ? { acceptance: update.acceptance } : {}),
 	};
 	if (!goal) delete next.goal;
-	const updated = writeMission(location, next);
-	if (TERMINAL_MISSION_STATUSES.has(updated.status)) pruneTerminalMissions(location, retainTerminal);
-	return updated;
+	return next;
 }
 
 export function listGlobalMissions(globalIndexDir: string): GlobalMissionListResult {
