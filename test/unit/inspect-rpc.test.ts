@@ -105,7 +105,7 @@ function writeSession(file: string, ...messages: unknown[]): string {
 }
 
 function rememberForeground(state: SubagentState, runId: string, child: Partial<ForegroundResumeChild>, sessionId = SESSION_ID): void {
-	state.foregroundRuns!.set(runId, { runId, mode: "single", cwd: "/", sessionId, updatedAt: 200, children: [{ agent: "worker", index: 0, status: "completed", ...child }] });
+	state.foregroundRuns!.set(runId, { runId, mode: "single", cwd: state.trustedSessionRoots![0]!, sessionId, updatedAt: 200, children: [{ agent: "worker", index: 0, status: "completed", ...child }] });
 }
 
 function addControl(state: SubagentState, runId: string, control: Partial<ForegroundRunControl>): void {

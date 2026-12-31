@@ -2380,6 +2380,8 @@ describe("async job tracker", { skip: !available ? "pi packages not available" :
 			fs.writeFileSync(eventsPath, [
 				record({ type: "needs_attention", reason: "idle" }),
 				record({ type: "active_long_running", reason: "check_in" }),
+				// A notice without a child index is judged by the run's own state.
+				JSON.stringify({ type: "subagent.control", channels: ["event"], event: { type: "needs_attention", to: "needs_attention", ts: 123, runId, agent: "worker", message: "worker notice", reason: "idle" } }),
 				record({ type: "needs_attention", reason: "supervisor_request", currentTool: "intercom", toolCallId: "external-call" }),
 			].map((line) => `${line}\n`).join(""), "utf-8");
 
