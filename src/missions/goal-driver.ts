@@ -142,7 +142,8 @@ export function collectGoalContinuationNotices(input: {
 		if (listed.ownerSessionId !== input.ownerSessionId || !listed.goal || TERMINAL_MISSION_STATUSES.has(listed.status)) continue;
 		try {
 			let record = refreshGoalMission(input.location, readMission(input.location, listed.id));
-			if (!record.goal || record.goal.status !== "active" || !record.budget) continue;
+			// The mission may have been closed since it was listed.
+			if (TERMINAL_MISSION_STATUSES.has(record.status) || !record.goal || record.goal.status !== "active" || !record.budget) continue;
 			if ((record.usage?.tokens ?? 0) >= record.budget.tokens) {
 				record = updateMission(input.location, record.id, { usage: record.usage ?? { tokens: 0 } });
 				if (record.goal?.status === "budget-exhausted") continue;
