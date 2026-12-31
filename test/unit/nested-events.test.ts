@@ -295,6 +295,28 @@ describe("nested event parsing and projection", () => {
 		assert.equal(hasLiveNestedDescendants(registry.children), true);
 	});
 
+	it("ignores a nested run whose id is '.', which would name its parent directory", () => {
+		const route = trackRoute();
+		fs.writeFileSync(path.join(route.eventSink, "0000000000100-dot.json"), `${JSON.stringify({
+			type: "subagent.nested.started",
+			ts: 100,
+			rootRunId: route.rootRunId,
+			parentRunId: "root-run",
+			parentStepIndex: 1,
+			capabilityToken: route.capabilityToken,
+			child: child(".", "running", 100),
+		})}\n`, "utf-8");
+
+		assert.deepEqual(projectNestedEvents(route).children.map((item) => item.id), []);
+		assert.throws(() => writeNestedEvent(route, {
+			type: "subagent.nested.started",
+			ts: 200,
+			parentRunId: "root-run",
+			parentStepIndex: 1,
+			child: child(".", "running", 200),
+		}), /failed validation/);
+	});
+
 	it("detects live descendants attached to terminal step children", () => {
 		assert.equal(hasLiveNestedDescendants([{
 			...child("terminal-parent", "complete", 300),

@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { THINKING_LEVELS, type ThinkingLevel } from "../shared/model-info.ts";
 import { getAgentDir, getProjectConfigDir } from "../shared/utils.ts";
-import { readSettingsFileStrict, withSettingsFileLease } from "../shared/settings-file-lease.ts";
+import { readSettingsFileStrict, withSettingsFileLease, writeSettingsFile } from "../shared/settings-file-lease.ts";
 import { isRecord } from "../shared/is-record.ts";
 import {
 	WATCHDOG_WARNING_SEVERITIES,
@@ -427,12 +427,6 @@ function targetSettingsObject(watchdog: Record<string, unknown>, target: Watchdo
 	return ensureObjectField(overrides, target.agent.trim(), `subagents.watchdog.children.overrides.${target.agent.trim()}`, meta);
 }
 
-function writeSettingsFile(settingsPath: string, settings: Record<string, unknown>): string {
-	fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-	fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf-8");
-	return settingsPath;
-}
-
 export function writeUserWatchdogEnabled(enabled: boolean): string {
 	const settingsPath = getUserSettingsPath();
 	const meta: ParseMeta = { scope: "user", path: settingsPath };
@@ -441,7 +435,8 @@ export function writeUserWatchdogEnabled(enabled: boolean): string {
 		const watchdog = ensureWatchdogSettings(settings, meta);
 		watchdog.enabled = enabled;
 		targetSettingsObject(watchdog, { kind: "main" }, meta).enabled = enabled;
-		return writeSettingsFile(settingsPath, settings);
+		writeSettingsFile(settingsPath, settings);
+		return settingsPath;
 	});
 }
 
@@ -456,7 +451,8 @@ export function writeWatchdogModelSettings(input: WatchdogModelSettingsWrite): s
 		else if (input.model !== undefined) target.model = input.model;
 		if (input.thinking === null) delete target.thinking;
 		else if (input.thinking !== undefined) target.thinking = input.thinking;
-		return writeSettingsFile(settingsPath, settings);
+		writeSettingsFile(settingsPath, settings);
+		return settingsPath;
 	});
 }
 

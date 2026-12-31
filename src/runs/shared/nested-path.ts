@@ -9,6 +9,7 @@ export function isSafeNestedPathId(value: unknown): value is string {
 	return typeof value === "string"
 		&& value.length > 0
 		&& value.length <= MAX_NESTED_ID_LENGTH
+		&& value !== "."
 		&& !path.isAbsolute(value)
 		&& !value.includes("/")
 		&& !value.includes("\\")
