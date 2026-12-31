@@ -108,7 +108,7 @@ function readWorkflowReuseChain(asyncDirRoot: string, headRunId: string, headSta
 		} catch {
 			break;
 		}
-		if (status?.mode !== "workflow" || status.workflow?.scriptDigest !== headStatus.workflow?.scriptDigest) break;
+		if (status?.mode !== "workflow" || status.cwd !== headStatus.cwd || status.workflow?.scriptDigest !== headStatus.workflow?.scriptDigest) break;
 		const link = readWorkflowChildJournal(next, asyncDir);
 		for (const key of new Set([...link.started.keys(), ...link.settled.keys()])) {
 			if (source.started.has(key) || source.settled.has(key)) continue;
@@ -137,11 +137,11 @@ function assertWorkflowRunNotClaimed(asyncDir: string, runId: string, named: boo
 }
 
 /**
- * The newest terminal workflow of this session with the same script and args,
+ * The newest terminal workflow of this session with the same cwd, script and args,
  * when that run stopped because its runtime was replaced or its Pi process exited.
  * Throws when another relaunch already continues that run.
  */
-export function findWorkflowReuseSource(asyncDirRoot: string, sessionId: string, scriptDigest: string, argsDigest: string | undefined): WorkflowReuseSource | undefined {
+export function findWorkflowReuseSource(asyncDirRoot: string, sessionId: string, scriptDigest: string, argsDigest: string | undefined, cwd: string): WorkflowReuseSource | undefined {
 	let runIds: string[];
 	try {
 		runIds = readRecentTerminalRunIndex(asyncDirRoot, { sessionId });
@@ -156,7 +156,7 @@ export function findWorkflowReuseSource(asyncDirRoot: string, sessionId: string,
 		} catch {
 			continue;
 		}
-		if (status?.mode !== "workflow" || status.workflow?.scriptDigest !== scriptDigest || status.workflow.argsDigest !== argsDigest) continue;
+		if (status?.mode !== "workflow" || status.cwd !== cwd || status.workflow?.scriptDigest !== scriptDigest || status.workflow.argsDigest !== argsDigest) continue;
 		if (!isReusableWorkflowStopCause(status.workflow.stopCause)) return undefined;
 		assertWorkflowRunNotClaimed(asyncDir, runId, false);
 		return readWorkflowReuseChain(asyncDirRoot, runId, status);

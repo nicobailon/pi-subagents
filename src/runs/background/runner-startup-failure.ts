@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { writePrivateAtomicJson } from "../../shared/atomic-json.ts";
 import type { AsyncStatus } from "../../shared/types.ts";
 import { readProcessTerminalCandidate, type ProcessTerminalCandidate } from "./process-terminal-candidate.ts";
+import { resultPayloadPathForSessionRun, withResultRunLease, writeAsyncResultFile } from "./result-files.ts";
 
 interface RunnerStartupFailureInput {
 	asyncDir: string;
@@ -11,7 +12,58 @@ interface RunnerStartupFailureInput {
 	message: string;
 	sessionId?: string;
 	completionOwnerId?: string;
+	/** When set, publish the parent completion result for a run that already started. */
+	resultPath?: string;
 	candidate?: Partial<Pick<ProcessTerminalCandidate, "sessionFile" | "revivalLeaseToken">>;
+}
+
+function publishedStartupResultExists(resultPath: string, sessionId: string, runId: string): boolean {
+	try {
+		if (fs.statSync(resultPath).isFile()) return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	return resultPayloadPathForSessionRun(path.dirname(resultPath), sessionId, runId) !== undefined;
+}
+
+function publishStartupFailureResult(input: RunnerStartupFailureInput, status: Partial<AsyncStatus>, now: number): void {
+	const resultPath = input.resultPath;
+	const sessionId = input.sessionId ?? (typeof status.sessionId === "string" ? status.sessionId : undefined);
+	if (!resultPath || !sessionId) return;
+	const resultsDir = path.dirname(resultPath);
+	withResultRunLease(resultsDir, input.runId, () => {
+		if (publishedStartupResultExists(resultPath, sessionId, input.runId)) return;
+		const startedAt = typeof status.startedAt === "number" ? status.startedAt : now;
+		const steps = status.steps?.length ? status.steps : [{ agent: "subagent" }];
+		const agent = steps[status.currentStep ?? 0]?.agent ?? steps[0]?.agent ?? "subagent";
+		const completionOwnerId = input.completionOwnerId ?? status.completionOwnerId;
+		writeAsyncResultFile(resultPath, {
+			id: input.runId,
+			runId: input.runId,
+			agent,
+			mode: status.mode,
+			...(completionOwnerId ? { completionOwnerId } : {}),
+			...(status.completionOwnerProcess ? { completionOwnerProcess: status.completionOwnerProcess } : {}),
+			...(status.parentWorkflowRunId ? { parentWorkflowRunId: status.parentWorkflowRunId } : {}),
+			...(status.workflowKey ? { workflowKey: status.workflowKey } : {}),
+			...(status.toolCallId ? { toolCallId: status.toolCallId } : {}),
+			success: false,
+			state: "failed",
+			summary: input.message,
+			results: steps.map((step) => ({
+				agent: step.agent,
+				output: input.message,
+				error: input.message,
+				success: false,
+			})),
+			exitCode: 1,
+			timestamp: now,
+			durationMs: Math.max(0, now - startedAt),
+			asyncDir: input.asyncDir,
+			sessionId,
+			...(status.sessionFile ? { sessionFile: status.sessionFile } : {}),
+		});
+	});
 }
 
 /** Persist a runner failure that occurred before any child writer could start. */
@@ -53,4 +105,5 @@ export function persistRunnerStartupFailure(input: RunnerStartupFailureInput): v
 		...(input.candidate?.sessionFile ? { sessionFile: input.candidate.sessionFile } : {}),
 		...(input.candidate?.revivalLeaseToken ? { revivalLeaseToken: input.candidate.revivalLeaseToken } : {}),
 	});
+	publishStartupFailureResult(input, status, now);
 }

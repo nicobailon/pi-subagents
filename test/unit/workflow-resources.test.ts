@@ -5,7 +5,7 @@ import {
 	authorizeWorkflowResourceHost,
 	consumeWorkflowResourcePermit,
 } from "../../src/shared/workflow-child-permit.ts";
-import { resolveWorkflowResource } from "../../src/workflows/workflow-resources.ts";
+import { isWorkflowResourceLookupError, MAX_TASK_ARGS_BYTES, resolveWorkflowResource } from "../../src/workflows/workflow-resources.ts";
 import { runWorkflowScript, WorkflowScriptError } from "../../src/workflows/scripted-workflow.ts";
 
 describe("named workflow resources", () => {
@@ -274,6 +274,46 @@ describe("named workflow resources", () => {
 		try {
 			assert.deepEqual(resolveWorkflowResource("check-args", { get task() { throw new Error(""); } }, "invalid-args"), { ok: false, error: "" });
 		} finally { registration.dispose(); }
+	});
+
+	it("allows task prompts larger than 16 KiB for parallel while still bounding oversized payloads", () => {
+		const largeTask = "x".repeat(27_000);
+		const resolved = resolveWorkflowResource("parallel", { tasks: [{ agent: "a", task: largeTask }] });
+		assert.equal(resolved.ok, true);
+
+		const overStringLimit = resolveWorkflowResource("parallel", { tasks: [{ agent: "a", task: "x".repeat(1024 * 1024 + 1) }] });
+		assert.equal(overStringLimit.ok, false);
+		if (!overStringLimit.ok) {
+			assert.match(overStringLimit.error, /exceeds \d+ bytes/);
+			assert.equal(isWorkflowResourceLookupError(overStringLimit.error), false);
+		}
+
+		const overTotalLimit = resolveWorkflowResource("parallel", {
+			tasks: [
+				{ agent: "a", task: "x".repeat(900_000) },
+				{ agent: "b", task: "y".repeat(900_000) },
+				{ agent: "c", task: "z".repeat(400_000) },
+			],
+		});
+		assert.equal(overTotalLimit.ok, false);
+		if (!overTotalLimit.ok) {
+			assert.match(overTotalLimit.error, new RegExp(`exceed ${MAX_TASK_ARGS_BYTES} bytes`));
+			assert.equal(isWorkflowResourceLookupError(overTotalLimit.error), false);
+		}
+	});
+
+	it("classifies workflow resource lookup failures separately from argument errors", () => {
+		const badName = resolveWorkflowResource("return 1", {});
+		assert.equal(badName.ok, false);
+		if (!badName.ok) assert.equal(isWorkflowResourceLookupError(badName.error), true);
+
+		const unknown = resolveWorkflowResource("nonexistent-resource", {});
+		assert.equal(unknown.ok, false);
+		if (!unknown.ok) assert.equal(isWorkflowResourceLookupError(unknown.error), true);
+
+		const badArgs = resolveWorkflowResource("review", { task: "x".repeat(16 * 1024 + 1) });
+		assert.equal(badArgs.ok, false);
+		if (!badArgs.ok) assert.equal(isWorkflowResourceLookupError(badArgs.error), false);
 	});
 
 	it("reports unauthorized raw host execution through the workflow primitive when no host is supplied", async () => {
