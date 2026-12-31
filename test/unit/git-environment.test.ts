@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { captureStagedIndexBaseline, evaluateAcceptance, resolveEffectiveAcceptance } from "../../src/runs/shared/acceptance.ts";
 import { omitGitRoutingEnv } from "../../src/runs/shared/git-environment.ts";
+import { collectTrackedMutationEvidence, snapshotTrackedMutations } from "../../src/runs/shared/mutation-evidence.ts";
+import { computeWatchdogRepoChangeSignature } from "../../src/watchdog/change-signature.ts";
+import { captureWatchdogDiffBaseline, createWatchdogDiffTool, startWatchdogDiffBaselineCapture } from "../../src/watchdog/diff-tool.ts";
 
 const GIT_ROUTING_ENV = {
 	GIT_ALTERNATE_OBJECT_DIRECTORIES: "/repo/objects",
@@ -34,5 +42,97 @@ describe("omitGitRoutingEnv", () => {
 
 	it("matches names case-insensitively, as Windows and Git for Windows do", () => {
 		assert.deepEqual(omitGitRoutingEnv({ git_dir: "/repo/.git", Git_Work_Tree: "/repo", git_config_key_0: "core.bare", KEEP_ME: "yes" }), { KEEP_ME: "yes" });
+	});
+});
+
+describe("Git evidence when Pi inherits GIT_DIR for its own checkout", () => {
+	let root = "";
+	let parent = "";
+	let child = "";
+	let previous: NodeJS.ProcessEnv = process.env;
+	const cleanGit = (cwd: string, ...args: string[]): string => execFileSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", ...args], {
+		cwd,
+		encoding: "utf-8",
+		env: omitGitRoutingEnv(previous),
+		stdio: ["ignore", "pipe", "ignore"],
+	}).trim();
+	const samePath = (actual: string | undefined, expected: string): void => {
+		assert.ok(actual);
+		assert.equal(fs.realpathSync.native(actual), fs.realpathSync.native(expected));
+	};
+	const noStagedFilesCheck = async (cwd: string): Promise<string | undefined> => {
+		const acceptance = resolveEffectiveAcceptance({ agentName: "worker", task: "edit", explicit: { level: "checked", evidence: ["no-staged-files"] } });
+		const output = ["done", "```acceptance-report", JSON.stringify({ criteriaSatisfied: [], noStagedFiles: true }), "```"].join("\n");
+		const ledger = await evaluateAcceptance({ acceptance, output, cwd });
+		return ledger.runtimeChecks.find((check) => check.id === "no-staged-files")?.status;
+	};
+
+	beforeEach(() => {
+		previous = process.env;
+		root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-git-evidence-")));
+		parent = path.join(root, "parent");
+		child = path.join(root, "child");
+		const gitDir = path.join(root, "parent.git");
+		cleanGit(root, "init", "-q", `--separate-git-dir=${gitDir}`, parent);
+		fs.writeFileSync(path.join(parent, "a.txt"), "base\n");
+		cleanGit(parent, "add", "a.txt");
+		cleanGit(parent, "commit", "-q", "-m", "base");
+		cleanGit(parent, "worktree", "add", "-q", "-b", "child", child);
+		// As in a container: the parent's `.git` names a path Pi cannot see, so only GIT_DIR reaches it.
+		fs.writeFileSync(path.join(parent, ".git"), `gitdir: ${path.join(root, "missing")}\n`);
+		process.env = { ...previous, GIT_DIR: gitDir, GIT_WORK_TREE: parent };
+		fs.writeFileSync(path.join(parent, "b.txt"), "parent staged\n");
+		execFileSync("git", ["add", "b.txt"], { cwd: parent, stdio: "ignore" });
+		fs.writeFileSync(path.join(child, "a.txt"), "child edit\n");
+	});
+
+	afterEach(() => {
+		process.env = previous;
+		fs.rmSync(root, { recursive: true, force: true });
+	});
+
+	it("reads the child's own checkout when its cwd is a different checkout", async () => {
+		assert.equal(captureStagedIndexBaseline(child), cleanGit(child, "rev-parse", "HEAD^{tree}"));
+		assert.equal(await noStagedFilesCheck(child), "passed");
+
+		const snapshot = snapshotTrackedMutations(child);
+		assert.deepEqual(snapshot.dirtyFiles, ["a.txt"]);
+		fs.writeFileSync(path.join(child, "a.txt"), "child edit again\n");
+		assert.deepEqual((await collectTrackedMutationEvidence(snapshot)).changedFiles, ["a.txt"]);
+
+		const baseline = await startWatchdogDiffBaselineCapture(child);
+		samePath(baseline?.root, child);
+		samePath(captureWatchdogDiffBaseline(child)?.root, child);
+		const diff = await createWatchdogDiffTool(baseline).execute("call", { stat: true }, undefined as never, undefined as never, undefined as never);
+		assert.match(diff.content.map((part) => (part as { text?: string }).text ?? "").join("\n"), /a\.txt/);
+
+		const signature = computeWatchdogRepoChangeSignature(child);
+		samePath(signature?.root, child);
+		assert.deepEqual(signature?.changedPaths, ["a.txt"]);
+	});
+
+	it("reruns host verification after the child changes a tracked file in its own checkout", async () => {
+		const acceptance = resolveEffectiveAcceptance({
+			agentName: "worker",
+			task: "run gate",
+			explicit: { level: "verified", verify: [{ id: "gate", command: `${process.execPath} -e "0"` }] },
+			agentContract: { version: 1 },
+		});
+		const evaluate = () => evaluateAcceptance({ acceptance, output: "done", cwd: child, reportOptional: true, artifactsDir: path.join(root, "artifacts"), runId: "gitenv" });
+		assert.equal((await evaluate()).verifyRuns[0]?.memoized, false);
+		assert.equal((await evaluate()).verifyRuns[0]?.memoized, true);
+		fs.writeFileSync(path.join(child, "a.txt"), "child edit again\n");
+		assert.equal((await evaluate()).verifyRuns[0]?.memoized, false);
+	});
+
+	it("keeps reading the inherited checkout when only GIT_DIR reaches it", async () => {
+		assert.equal(captureStagedIndexBaseline(parent), execFileSync("git", ["write-tree"], { cwd: parent, encoding: "utf-8" }).trim());
+		assert.equal(await noStagedFilesCheck(parent), "failed");
+		assert.deepEqual(snapshotTrackedMutations(parent).dirtyFiles, ["b.txt"]);
+		samePath((await startWatchdogDiffBaselineCapture(parent))?.root, parent);
+		samePath(captureWatchdogDiffBaseline(parent)?.root, parent);
+		const signature = computeWatchdogRepoChangeSignature(parent);
+		samePath(signature?.root, parent);
+		assert.deepEqual(signature?.changedPaths, ["b.txt"]);
 	});
 });

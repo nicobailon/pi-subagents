@@ -2,6 +2,7 @@ import { execFile, spawnSync } from "node:child_process";
 import * as path from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type, type Static } from "typebox";
+import { gitEnvForCwd } from "../runs/shared/git-environment.ts";
 
 export const WATCHDOG_DIFF_TOOL_NAME = "watchdog_diff";
 export const WATCHDOG_DIFF_MAX_CHARS = 24_000;
@@ -21,7 +22,7 @@ const WatchdogDiffParams = Type.Object({
 type WatchdogDiffParams = Static<typeof WatchdogDiffParams>;
 
 function runGit(root: string, args: string[]): { ok: boolean; stdout: string; stderr: string } {
-	const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+	const result = spawnSync("git", ["-C", root, ...args], { env: gitEnvForCwd(root), encoding: "utf-8", maxBuffer: 16 * 1024 * 1024, windowsHide: true });
 	return { ok: result.status === 0, stdout: result.stdout ?? "", stderr: (result.stderr ?? "").trim() };
 }
 
@@ -46,7 +47,7 @@ export function startWatchdogDiffBaselineCapture(cwd: string): Promise<WatchdogD
 	return new Promise((resolve) => {
 		// Node throws spawn errors such as EPERM synchronously instead of passing them to the callback.
 		try {
-			execFile("git", ["-C", cwd, ...BASELINE_ARGS], { encoding: "utf-8", windowsHide: true }, (error, stdout) => {
+			execFile("git", ["-C", cwd, ...BASELINE_ARGS], { env: gitEnvForCwd(cwd), encoding: "utf-8", windowsHide: true }, (error, stdout) => {
 				resolve(error ? undefined : parseBaseline(stdout));
 			});
 		} catch {

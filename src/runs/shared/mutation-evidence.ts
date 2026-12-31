@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import type { ArtifactPaths, HerdrRemoteGitStatus, TimeoutRecoveryProjection, TimeoutRecoverySummary, TrackedMutationEvidence, TrackedMutationFingerprint, TrackedMutationSnapshot } from "../../shared/types.ts";
+import { gitEnvForCwd } from "./git-environment.ts";
 
 const MAX_TRACKED_PATHS = 500;
 const MAX_HASH_BYTES = 1024 * 1024;
@@ -15,15 +16,15 @@ function gitArguments(args: string[]): string[] {
 	return ["-c", "core.fsmonitor=false", ...args];
 }
 
-function gitOutput(cwd: string, args: string[], maxBuffer = MAX_HASH_BYTES): string {
-	return execFileSync("git", gitArguments(args), { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], maxBuffer, windowsHide: true });
+function gitOutput(cwd: string, env: NodeJS.ProcessEnv, args: string[], maxBuffer = MAX_HASH_BYTES): string {
+	return execFileSync("git", gitArguments(args), { cwd, env, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], maxBuffer, windowsHide: true });
 }
 
 const execFileAsync = promisify(execFile);
 
 /** The collection path runs while sibling children settle, so git runs off the event loop. */
-async function gitOutputAsync(cwd: string, args: string[]): Promise<string> {
-	return (await execFileAsync("git", gitArguments(args), { cwd, encoding: "utf-8", maxBuffer: MAX_HASH_BYTES, windowsHide: true })).stdout;
+async function gitOutputAsync(cwd: string, env: NodeJS.ProcessEnv, args: string[]): Promise<string> {
+	return (await execFileAsync("git", gitArguments(args), { cwd, env, encoding: "utf-8", maxBuffer: MAX_HASH_BYTES, windowsHide: true })).stdout;
 }
 
 /** Yields to the event loop every 2 MiB so hashing a large diff does not stall other work. */
@@ -57,11 +58,11 @@ function gitFailureReason(error: unknown): string {
 	return firstLine?.trim() ?? "git failed";
 }
 
-function hashLargeDiff(cwd: string, relativePath: string): string {
+function hashLargeDiff(cwd: string, env: NodeJS.ProcessEnv, relativePath: string): string {
 	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-tracked-diff-"));
 	const diffPath = path.join(tempDir, "diff.patch");
 	try {
-		execFileSync("git", gitArguments(["diff", "--no-ext-diff", "--binary", `--output=${diffPath}`, "HEAD", "--", relativePath]), { cwd, stdio: "ignore", windowsHide: true });
+		execFileSync("git", gitArguments(["diff", "--no-ext-diff", "--binary", `--output=${diffPath}`, "HEAD", "--", relativePath]), { cwd, env, stdio: "ignore", windowsHide: true });
 		const hash = createHash("sha256");
 		const buffer = Buffer.allocUnsafe(64 * 1024);
 		const fd = fs.openSync(diffPath, "r");
@@ -87,12 +88,12 @@ function changedTrackedFiles(nameOnlyOutput: string): { paths: string[]; truncat
 	return { paths: paths.slice(0, MAX_TRACKED_PATHS), truncated: paths.length > MAX_TRACKED_PATHS };
 }
 
-function fingerprintPath(cwd: string, relativePath: string): TrackedMutationFingerprint {
+function fingerprintPath(cwd: string, env: NodeJS.ProcessEnv, relativePath: string): TrackedMutationFingerprint {
 	try {
-		const diff = gitOutput(cwd, ["diff", "--no-ext-diff", "--binary", "HEAD", "--", relativePath], MAX_HASH_BYTES);
+		const diff = gitOutput(cwd, env, ["diff", "--no-ext-diff", "--binary", "HEAD", "--", relativePath], MAX_HASH_BYTES);
 		return { kind: "diff", digest: createHash("sha256").update(diff).digest("hex") };
 	} catch {
-		return { kind: "diff", digest: hashLargeDiff(cwd, relativePath) };
+		return { kind: "diff", digest: hashLargeDiff(cwd, env, relativePath) };
 	}
 }
 
@@ -103,24 +104,25 @@ function sameFingerprint(left: TrackedMutationFingerprint | undefined, right: Tr
 
 export function snapshotTrackedMutations(cwd: string): TrackedMutationSnapshot {
 	try {
-		const changed = changedTrackedFiles(gitOutput(cwd, CHANGED_FILES_ARGS));
+		const env = gitEnvForCwd(cwd);
+		const changed = changedTrackedFiles(gitOutput(cwd, env, CHANGED_FILES_ARGS));
 		const fingerprints: Record<string, TrackedMutationFingerprint> = {};
-		for (const file of changed.paths) fingerprints[file] = fingerprintPath(cwd, file);
+		for (const file of changed.paths) fingerprints[file] = fingerprintPath(cwd, env, file);
 		return { source: "tracked-files", trackedOnly: true, cwd, dirtyFiles: changed.paths, fingerprints, truncated: changed.truncated };
 	} catch (error) {
 		return { source: "tracked-files", trackedOnly: true, cwd, dirtyFiles: [], fingerprints: {}, unavailable: gitFailureReason(error) };
 	}
 }
 
-async function fingerprintPathAsync(cwd: string, relativePath: string): Promise<TrackedMutationFingerprint> {
+async function fingerprintPathAsync(cwd: string, env: NodeJS.ProcessEnv, relativePath: string): Promise<TrackedMutationFingerprint> {
 	try {
-		const diff = await gitOutputAsync(cwd, ["diff", "--no-ext-diff", "--binary", "HEAD", "--", relativePath]);
+		const diff = await gitOutputAsync(cwd, env, ["diff", "--no-ext-diff", "--binary", "HEAD", "--", relativePath]);
 		return { kind: "diff", digest: createHash("sha256").update(diff).digest("hex") };
 	} catch {
 		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-mutation-evidence-"));
 		try {
 			const diffPath = path.join(tempDir, "diff.bin");
-			await gitOutputAsync(cwd, ["diff", "--no-ext-diff", "--binary", `--output=${diffPath}`, "HEAD", "--", relativePath]);
+			await gitOutputAsync(cwd, env, ["diff", "--no-ext-diff", "--binary", `--output=${diffPath}`, "HEAD", "--", relativePath]);
 			return { kind: "diff", digest: await hashFileAsync(diffPath) };
 		} finally {
 			fs.rmSync(tempDir, { recursive: true, force: true });
@@ -143,7 +145,8 @@ export async function collectTrackedMutationEvidence(snapshot: TrackedMutationSn
 		return { source: "tracked-files", trackedOnly: true, changedFiles: [], attemptedMutation: false, unavailable: snapshot.unavailable };
 	}
 	try {
-		const current = changedTrackedFiles(await gitOutputAsync(cwd, CHANGED_FILES_ARGS));
+		const env = gitEnvForCwd(cwd);
+		const current = changedTrackedFiles(await gitOutputAsync(cwd, env, CHANGED_FILES_ARGS));
 		const startDirty = new Set(snapshot.dirtyFiles);
 		const candidates = new Set([...snapshot.dirtyFiles, ...current.paths]);
 		const changedFiles: string[] = [];
@@ -152,7 +155,7 @@ export async function collectTrackedMutationEvidence(snapshot: TrackedMutationSn
 				if (!snapshot.truncated) changedFiles.push(file);
 				continue;
 			}
-			if (!sameFingerprint(snapshot.fingerprints[file], await fingerprintPathAsync(cwd, file))) changedFiles.push(file);
+			if (!sameFingerprint(snapshot.fingerprints[file], await fingerprintPathAsync(cwd, env, file))) changedFiles.push(file);
 		}
 		changedFiles.sort();
 		return {
