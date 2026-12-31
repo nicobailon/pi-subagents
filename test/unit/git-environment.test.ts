@@ -9,6 +9,7 @@ import { omitGitRoutingEnv } from "../../src/runs/shared/git-environment.ts";
 import { collectTrackedMutationEvidence, snapshotTrackedMutations } from "../../src/runs/shared/mutation-evidence.ts";
 import { computeWatchdogRepoChangeSignature } from "../../src/watchdog/change-signature.ts";
 import { captureWatchdogDiffBaseline, createWatchdogDiffTool, startWatchdogDiffBaselineCapture } from "../../src/watchdog/diff-tool.ts";
+import { executeWorkflowHostCommand } from "../../src/workflows/host-command.ts";
 
 const GIT_ROUTING_ENV = {
 	GIT_ALTERNATE_OBJECT_DIRECTORIES: "/repo/objects",
@@ -125,6 +126,31 @@ describe("Git evidence when Pi inherits GIT_DIR for its own checkout", () => {
 		assert.equal((await evaluate()).verifyRuns[0]?.memoized, true);
 		fs.writeFileSync(path.join(child, "a.txt"), "child edit again\n");
 		assert.equal((await evaluate()).verifyRuns[0]?.memoized, false);
+	});
+
+	it("runs a host verification command against the child's checkout, unless the command sets Git's variables itself", async () => {
+		const run = async (env?: Record<string, string>) => {
+			const acceptance = resolveEffectiveAcceptance({
+				agentName: "worker",
+				task: "run gate",
+				explicit: { level: "verified", verify: [{ id: "gate", command: "git rev-parse --show-toplevel", ...(env ? { env } : {}) }] },
+				agentContract: { version: 1 },
+			});
+			return (await evaluateAcceptance({ acceptance, output: "done", cwd: child, reportOptional: true })).verifyRuns[0]?.stdout?.trim();
+		};
+		samePath(await run(), child);
+		samePath(await run({ GIT_DIR: process.env.GIT_DIR!, GIT_WORK_TREE: parent }), parent);
+	});
+
+	it("runs a workflow's host command against the checkout in its cwd", async () => {
+		const result = await executeWorkflowHostCommand({
+			key: "root",
+			params: { kind: "command", command: "git rev-parse --show-toplevel", timeoutMs: 10_000 },
+			cwd: child,
+			defaultOutputPath: path.join(root, "host.log"),
+			signal: new AbortController().signal,
+		});
+		samePath(result.stdout.trim(), child);
 	});
 
 	it("keeps reading the inherited checkout when only GIT_DIR reaches it", async () => {

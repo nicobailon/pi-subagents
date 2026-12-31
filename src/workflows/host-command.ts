@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { quoteExecutableForShell } from "../runs/shared/acceptance.ts";
+import { gitEnvForCwd } from "../runs/shared/git-environment.ts";
 import { createOwnedProcessTreeController, type OwnedProcessTreeController } from "../runs/background/owned-process-tree.ts";
 import { resolveSingleOutputClaimPath } from "../runs/shared/single-output.ts";
 import { DEFAULT_FILE_SYSTEM_RETRY_DELAYS_MS, runFileSystemOperationWithRetry } from "../shared/file-system-retry.ts";
@@ -174,7 +175,7 @@ export async function executeWorkflowHostCommand(input: {
 	return new Promise((resolve, reject) => {
 		const child = spawn(quoteExecutableForShell(input.params.command), {
 			cwd: input.cwd,
-			env: process.env,
+			env: gitEnvForCwd(input.cwd),
 			shell: true,
 			stdio: ["ignore", "pipe", "pipe"],
 			windowsHide: true,

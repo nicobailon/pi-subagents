@@ -1148,8 +1148,9 @@ function trimOutput(value: string): string | undefined {
 
 const SENSITIVE_ENV_KEY_PATTERN = /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASS|AUTH|CREDENTIAL|COOKIE|SESSION|PRIVATE|API_KEY|ACCESS_KEY)(?:_|$)/i;
 
-function effectiveVerifyEnv(env: Record<string, string> | undefined): Record<string, string> {
-	const inherited = Object.fromEntries(Object.entries(process.env).flatMap(([key, value]) => {
+/** With `cwd`, the environment a command runs with there: a Git command then sees that checkout, unless its own `env` says otherwise. */
+function effectiveVerifyEnv(env: Record<string, string> | undefined, cwd?: string): Record<string, string> {
+	const inherited = Object.fromEntries(Object.entries(cwd === undefined ? process.env : gitEnvForCwd(cwd)).flatMap(([key, value]) => {
 		return typeof value === "string" ? [[key, value]] : [];
 	}));
 	return { ...inherited, ...env };
@@ -1345,7 +1346,7 @@ async function runMemoizedVerifyCommand(command: AcceptanceVerifyCommand, defaul
 		return (await runVerifyCommand(command, defaultCwd, options)).run;
 	}
 	const envKeys = Object.keys(command.env ?? {}).sort();
-	const envHash = hash(JSON.stringify(Object.fromEntries(Object.entries(effectiveVerifyEnv(command.env)).sort(([left], [right]) => left.localeCompare(right)))));
+	const envHash = hash(JSON.stringify(Object.fromEntries(Object.entries(effectiveVerifyEnv(command.env, cwd)).sort(([left], [right]) => left.localeCompare(right)))));
 	const timeoutMs = command.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS;
 	const cacheKey = hash(JSON.stringify({
 		version: 1,
@@ -1445,7 +1446,7 @@ function runVerifyCommand(command: AcceptanceVerifyCommand, defaultCwd: string, 
 		let hardKill: NodeJS.Timeout | undefined;
 		const child = spawn(quoteExecutableForShell(command.command), {
 			cwd,
-			env: effectiveVerifyEnv(command.env),
+			env: effectiveVerifyEnv(command.env, cwd),
 			shell: true,
 			stdio: ["ignore", "pipe", "pipe"],
 			windowsHide: true,
