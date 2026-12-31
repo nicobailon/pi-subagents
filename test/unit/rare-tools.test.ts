@@ -201,17 +201,19 @@ describe("rare tools", () => {
 		assert.deepEqual(declared(requests[1]!), ["subagent_status"]);
 	});
 
-	it("keeps search and a previously loaded tool on resume with codemode", async () => {
-		const extensions = [createCodemodeExtension({ models: false }), createToolSearchExtension()];
-		const first = await runSession({ tools: ["+codemode", "+tool_search"], extensions, steps: [["tool_search", { query: "refine", limit: 1 }]] });
-		assert.ok(declared(first.requests[0]!).includes("tool_search"));
-		assert.ok(declared(first.requests[1]!).includes("subagent_refine"));
-		const resumed = await runSession({
-			tools: ["+codemode"], extensions, steps: [],
-			sessionManager: SessionManager.inMemory(cwd, undefined, structuredClone(first.sessionManager.getEntries())),
+	for (const pinToolDeclarations of [true, false]) {
+		it(`keeps search and a previously loaded tool on resume with codemode (pinToolDeclarations: ${pinToolDeclarations})`, async () => {
+			const extensions = [createCodemodeExtension({ models: false }), createToolSearchExtension()], config = { pinToolDeclarations };
+			const first = await runSession({ config, tools: ["+codemode", "+tool_search"], extensions, steps: [["tool_search", { query: "refine", limit: 1 }]] });
+			assert.ok(declared(first.requests[0]!).includes("tool_search"));
+			assert.ok(declared(first.requests[1]!).includes("subagent_refine"));
+			const resumed = await runSession({
+				config, tools: ["+codemode"], extensions, steps: [],
+				sessionManager: SessionManager.inMemory(cwd, undefined, structuredClone(first.sessionManager.getEntries())),
+			});
+			assert.deepEqual(getCurrentTools(resumed.requests[0]!), getCurrentTools(first.requests[1]!));
 		});
-		assert.deepEqual(getCurrentTools(resumed.requests[0]!), getCurrentTools(first.requests[1]!));
-	});
+	}
 
 	it("respects a later startup hook that disables tool search but keeps management", async () => {
 		const { requests } = await runSession({

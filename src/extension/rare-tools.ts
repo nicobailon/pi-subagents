@@ -1,7 +1,7 @@
 import { Type, type TSchema } from "typebox";
 import type { ExtensionAPI, ToolNamespace } from "@earendil-works/pi-coding-agent";
 import type { DisabledFeatureSurface, SubagentSurfaceFeature } from "../shared/disabled-features.ts";
-import { pinnedDeclarations } from "./declaration-pinning.ts";
+import { recordedTools } from "./declaration-pinning.ts";
 import { SubagentFlatParams } from "./schemas.ts";
 import { managementRegistry, registerFronts, scriptPath, str, strict, type Front, type FrontDeps } from "./typed-tools.ts";
 
@@ -196,8 +196,8 @@ export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: D
 	const addDiscovery = (active: string[], resume = false): string[] => {
 		const registered = managementRegistry(pi, active);
 		if (!registered) return [];
-		const previous = resume ? pinnedDeclarations(pi) : undefined;
-		const wanted = previous ? [...previous.keys()].filter((name) => name === "tool_search" || names.includes(name)) : [];
+		const previous = resume ? recordedTools(pi) : undefined;
+		const wanted = previous ? [...previous].filter((name) => name === "tool_search" || names.includes(name)) : [];
 		if (!active.includes("codemode")) wanted.push(...(registered.has("tool_search") ? ["tool_search"] : names));
 		const added = [...new Set(wanted)].filter((name) => !active.includes(name) && registered.has(name));
 		if (added.length) pi.setActiveTools([...active, ...added]);
