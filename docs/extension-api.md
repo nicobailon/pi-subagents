@@ -526,7 +526,7 @@ The async runner process does not import provider internals. It writes operation
 
 ## Inspect integration
 
-Inspect is the portable command and action surface for an existing async run. The model reaches it through `subagent_inspector`, which it finds with tool search:
+Inspect is the portable command and action surface for an existing async run. The model reaches it through `subagent_inspector`, which it finds with tool search, or with `searchTools()` in codemode:
 
 ```ts
 subagent_inspector({ op: "command", id: "<run-id>", index: 0 })
