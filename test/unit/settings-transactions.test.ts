@@ -116,6 +116,12 @@ it("keeps an agent override saved while Pi core saves the same symlinked setting
 	assert.equal(saved.subagents.agentOverrides.second.disabled, true);
 });
 
+it("keeps an agent override saved through a symlink while Pi core saves the file it points to", { skip: process.platform === "win32" }, async () => {
+	const saved = await race({ first: "pi", second: "save", fileAlias: "second", watchedLock: "lock" });
+	assert.equal(saved.defaultThinkingLevel, "high");
+	assert.equal(saved.subagents.agentOverrides.second.disabled, true);
+});
+
 it("waits out Pi core's live settings lock and takes over one a killed process left behind", () => {
 	const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "settings-pi-lock-"));
 	const settingsPath = path.join(agentDir, "settings.json");
@@ -137,5 +143,32 @@ it("waits out Pi core's live settings lock and takes over one a killed process l
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;
 		fs.rmSync(agentDir, { recursive: true, force: true });
+	}
+});
+
+it("saves a settings file whose stored name differs in letter case from the path asked for", () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "settings-case-"));
+	fs.mkdirSync(path.join(root, "Agent"));
+	fs.writeFileSync(path.join(root, "Agent", "Settings.json"), JSON.stringify({ unrelated: true }));
+	const agentDir = path.join(root, "agent");
+	// On a case-insensitive disk (the macOS and Windows default) both spellings name one file; elsewhere they are two files.
+	const caseInsensitive = fs.existsSync(path.join(agentDir, "settings.json"));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	try {
+		writeUserWatchdogEnabled(true);
+		const saved = JSON.parse(fs.readFileSync(path.join(agentDir, "settings.json"), "utf-8"));
+		assert.equal(saved.subagents.watchdog.enabled, true);
+		if (caseInsensitive) {
+			assert.equal(saved.unrelated, true);
+			assert.deepEqual(fs.readdirSync(path.join(root, "Agent")), ["Settings.json"]);
+		} else {
+			assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, "Agent", "Settings.json"), "utf-8")), { unrelated: true });
+		}
+		assert.deepEqual(fs.readdirSync(agentDir).filter((name) => name.endsWith(".lock")), []);
+	} finally {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		fs.rmSync(root, { recursive: true, force: true });
 	}
 });

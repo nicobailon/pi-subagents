@@ -107,9 +107,19 @@ export function withSettingsFileLease<T>(filePath: string, action: () => T): T {
 	const requested = path.resolve(filePath);
 	fs.mkdirSync(path.dirname(requested), { recursive: true });
 	const target = resolveSettingsWriteTarget(requested);
-	const link = path.join(fs.realpathSync.native(path.dirname(requested)), path.basename(requested));
-	const lockPaths = [...new Set([link, target])].map((file) => `${file}.lock`);
+	// Compare entries, not spellings: a case-insensitive disk gives one file several names. A symlink is a different
+	// entry from the file it resolves to, so its two locks are never one folder; any other path takes one lock.
+	const lockPaths = [`${requested}.lock`, ...(isSymlink(requested) ? [`${target}.lock`] : [])];
 	return withFileLease(target, () => lockPaths.reduceRight<() => T>((inner, lockPath) => () => withPiSettingsLock(lockPath, inner), action)());
+}
+
+function isSymlink(filePath: string): boolean {
+	try {
+		return fs.lstatSync(filePath).isSymbolicLink();
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
+	}
 }
 
 /** Replace the settings file's physical target in one rename, so a reader never sees it empty or half written. */
