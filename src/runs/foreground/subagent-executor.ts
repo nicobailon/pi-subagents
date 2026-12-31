@@ -4952,7 +4952,7 @@ function duplicateSubagentCallResult(params: SubagentParamsLike): AgentToolResul
 	return {
 		content: [{
 			type: "text",
-			text: "Rejected: a foreground subagent launch is already in progress. Send parallel foreground children in one subagent({ tasks: [...], async: false }) call, or run in the background with async:true.",
+			text: "Rejected: a foreground subagent launch is already in progress. Resend only the rejected calls, together in one subagent({ tasks: [...], async: false }) call, or in the background with async:true.",
 		}],
 		isError: true,
 		details: { mode: inferExecutionMode(params), results: [] },

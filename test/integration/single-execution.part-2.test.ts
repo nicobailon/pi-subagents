@@ -809,6 +809,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(firstResult.isError, undefined);
 		assert.equal(second.isError, true);
 		assert.match(second.content[0]?.text ?? "", /a foreground subagent launch is already in progress/);
+		assert.match(second.content[0]?.text ?? "", /Resend only the rejected calls/);
 		assert.match(second.content[0]?.text ?? "", /subagent\(\{ tasks: \[\.\.\.\], async: false \}\)/);
 		assert.match(second.content[0]?.text ?? "", /async:true/);
 		assert.equal(mockPi.callCount(), 1);

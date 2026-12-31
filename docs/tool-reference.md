@@ -33,7 +33,7 @@ Every session declares these, plus `contact_supervisor`, except one that starts 
 
 Starts children: one with `agent` and `task`, or several in parallel with `tasks`. Without `async`, the run goes to the background and its completion wakes the session. With `async: false`, the call waits and returns the result.
 
-Foreground launches can't overlap. For parallel foreground children, use one `subagent({ tasks: [...], async: false })` call. Several background calls can share a reply.
+Foreground launches can't overlap. For parallel foreground children, use one `subagent({ tasks: [...], async: false })` call. If separate calls overlap, the first one keeps running and only the others are rejected, so resend just those. Several background calls can share a reply.
 
 ```ts
 subagent({ agent: "scout", task: "Map the login flow in src/auth and list its entry points" })
