@@ -993,6 +993,52 @@ describe("async interrupt action", () => {
 		}
 	});
 
+	it("keeps a delivered stopped result and sends no second notice when a paused run's status outlived its seal", async () => {
+		const state = createState();
+		state.currentSessionId = "session";
+		state.completionOwnerId = "owner";
+		const runId = `stop-paused-sealed-${Date.now().toString(36)}`;
+		const asyncDir = createPausedAsync(state, runId);
+		const resultPath = resultFilePath(RESULTS_DIR, runId);
+		const notices: unknown[] = [];
+		try {
+			writeJson(path.join(asyncDir, "process-terminal.json"), observedProof(runId, "runner-a"));
+			writeJson(path.join(asyncDir, "control", "stop-inbox-closed.json"), { version: 1, closedAt: Date.now() });
+			// An earlier stop published its stopped result, whose notice went out, and crashed before writing status.
+			const paused = JSON.parse(fs.readFileSync(resultPath, "utf-8"));
+			writeAsyncResultFile(resultPath, {
+				...paused,
+				completionOwnerId: "owner",
+				state: "stopped",
+				stopped: true,
+				summary: "Subagent stopped.",
+				error: "Subagent stopped.",
+				exitCode: 1,
+				timestamp: 300,
+				notificationDeliveredAt: 400,
+			});
+			const sealedResult = fs.readFileSync(resultPath, "utf-8");
+
+			const result = await executorWithKill(state, () => true)
+				.execute("stop-paused-sealed", { action: "stop", id: runId }, new AbortController().signal, undefined, ctx());
+			assert.match(text(result), /Stopped paused async run/);
+			assert.equal(fs.readFileSync(resultPath, "utf-8"), sealedResult);
+			assert.equal(JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf-8")).state, "stopped");
+
+			const watcher = createResultWatcher({ events: { emit() {}, on() { return () => {}; } } }, state, RESULTS_DIR, 60_000, {
+				notifier: { async deliver(notice) { notices.push(notice.state); return true; } },
+			});
+			try {
+				await watcher.deliverPendingResults();
+			} finally {
+				watcher.stopResultWatcher();
+			}
+			assert.deepEqual(notices, []);
+		} finally {
+			cleanup(runId, asyncDir);
+		}
+	});
+
 	it("refuses to stop a paused run while another process holds its result lease, then stops it once released", () => {
 		const state = createState();
 		state.currentSessionId = "session";
