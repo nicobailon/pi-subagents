@@ -2414,6 +2414,88 @@ describe("async job tracker", { skip: !available ? "pi packages not available" :
 		}
 	});
 
+	it("drops watchdog notices read after their run finished but keeps supervisor requests", async () => {
+		const asyncRoot = createTempDir("pi-async-job-tracker-");
+		try {
+			const runId = "run-finished-notices";
+			const runDir = path.join(asyncRoot, runId);
+			fs.mkdirSync(runDir, { recursive: true });
+			fs.writeFileSync(path.join(runDir, "status.json"), JSON.stringify({
+				runId,
+				mode: "single",
+				state: "complete",
+				startedAt: Date.now() - 1000,
+				lastUpdate: Date.now(),
+				steps: [{ agent: "worker", status: "complete" }],
+			}), "utf-8");
+			const record = (event: Partial<ControlEvent>) => JSON.stringify({
+				type: "subagent.control",
+				channels: ["event", "intercom"],
+				event: { to: event.type, ts: 123, runId, agent: "worker", index: 0, message: "worker notice", ...event },
+				intercom: { to: "main", message: `SUBAGENT ${event.reason}: worker` },
+			});
+			const eventsPath = path.join(runDir, "events.jsonl");
+			fs.writeFileSync(eventsPath, [
+				record({ type: "needs_attention", reason: "idle" }),
+				record({ type: "active_long_running", reason: "check_in" }),
+				record({ type: "needs_attention", reason: "supervisor_request", currentTool: "intercom", toolCallId: "external-call" }),
+			].map((line) => `${line}\n`).join(""), "utf-8");
+
+			const state = createState();
+			const recorder = createEventRecorder();
+			createTracker(recorder.pi, state as never, asyncRoot, { pollIntervalMs: 10 })
+				.handleStarted({ id: runId, asyncDir: runDir, agent: "worker" });
+			const size = fs.statSync(eventsPath).size;
+			await waitForCondition(() => (state.asyncJobs.get(runId)?.controlEventCursor ?? 0) >= size, "control event cursor past every record");
+
+			const delivered = recorder.events
+				.filter((entry) => entry.channel === SUBAGENT_CONTROL_EVENT || entry.channel === SUBAGENT_CONTROL_INTERCOM_EVENT)
+				.map((entry) => [entry.channel, (entry.data as { event: ControlEvent }).event.reason]);
+			assert.deepEqual(delivered, [[SUBAGENT_CONTROL_EVENT, "supervisor_request"], [SUBAGENT_CONTROL_INTERCOM_EVENT, "supervisor_request"]]);
+		} finally {
+			removeTempDir(asyncRoot);
+		}
+	});
+
+	it("drops a watchdog notice for a finished chain step while later steps run", async () => {
+		const asyncRoot = createTempDir("pi-async-job-tracker-");
+		try {
+			const runId = "run-finished-step";
+			const runDir = path.join(asyncRoot, runId);
+			fs.mkdirSync(runDir, { recursive: true });
+			fs.writeFileSync(path.join(runDir, "status.json"), JSON.stringify({
+				runId,
+				mode: "chain",
+				state: "running",
+				currentStep: 1,
+				startedAt: Date.now() - 1000,
+				lastUpdate: Date.now(),
+				steps: [{ agent: "scout", status: "complete" }, { agent: "worker", status: "running" }],
+			}), "utf-8");
+			const record = (agent: string, index: number) => `${JSON.stringify({
+				type: "subagent.control",
+				channels: ["event"],
+				event: { type: "needs_attention", to: "needs_attention", reason: "idle", ts: 123, runId, agent, index, message: `${agent} needs attention` },
+			})}\n`;
+			const eventsPath = path.join(runDir, "events.jsonl");
+			fs.writeFileSync(eventsPath, record("scout", 0) + record("worker", 1), "utf-8");
+
+			const state = createState();
+			const recorder = createEventRecorder();
+			createTracker(recorder.pi, state as never, asyncRoot, { pollIntervalMs: 10 })
+				.handleStarted({ id: runId, asyncDir: runDir, agent: "scout", chain: ["scout", "worker"] });
+			const size = fs.statSync(eventsPath).size;
+			await waitForCondition(() => (state.asyncJobs.get(runId)?.controlEventCursor ?? 0) >= size, "control event cursor past both records");
+
+			const delivered = recorder.events
+				.filter((entry) => entry.channel === SUBAGENT_CONTROL_EVENT)
+				.map((entry) => (entry.data as { event: ControlEvent }).event.agent);
+			assert.deepEqual(delivered, ["worker"]);
+		} finally {
+			removeTempDir(asyncRoot);
+		}
+	});
+
 	it("honors async control notification channels", async () => {
 		const asyncRoot = createTempDir("pi-async-job-tracker-");
 		try {
