@@ -463,6 +463,27 @@ it("holds the results of a parent the user stopped after pi-subagents' agent_end
 	});
 });
 
+it("keeps a parent the user stopped from being restarted after /reload", { timeout: 30_000 }, async () => {
+	await withSdkParent("esc-then-reload", {
+		responses: [() => fauxAssistantMessage(fauxToolCall("stop_tool", {}), { stopReason: "toolUse" }), answer, answer],
+		probe(api, parent) {
+			api.registerTool({ name: "stop_tool", label: "Stop", description: "The user presses Esc while it runs", parameters: Type.Object({}), async execute() {
+				parent.escape();
+				return { content: [{ type: "text", text: "stopped" }], details: {} };
+			} });
+		},
+	}, async (parent) => {
+		parent.started("still-running");
+		await parent.session.prompt("Start.");
+		await parent.session.reload();
+		parent.complete("after-reload");
+		assert.equal(parent.session.isIdle, true, "a result after the stop and a reload must not restart the parent");
+		assert.deepEqual(parent.wording("after-reload"), ["held"]);
+		await parent.session.prompt("Continue.");
+		assert.deepEqual(parent.prompts, ["Start.", "Continue."]);
+	});
+});
+
 it("composes prior drafts, unresolved supervisor and empty completion safeguards through real SDK", { timeout: 30_000 }, async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-settle-compose-"));
 	const agentDir = path.join(root, "agent");
