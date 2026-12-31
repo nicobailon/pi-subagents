@@ -37,7 +37,7 @@ export interface ParentWake {
 	isPending(): boolean;
 	bindSession(ctx: Pick<ExtensionContext, "isIdle" | "sessionManager"> & Partial<Pick<ExtensionContext, "hasUI" | "signal">>): void;
 	agentStarted(): void;
-	/** At agent_end the run's signal still tells a user stop (Esc) apart from a finished run; it is gone after agent_end. */
+	/** At agent_end, keeps a user stop (Esc) that the run's signal shows: the signal is gone after agent_end. */
 	agentEnded(): void;
 	/**
 	 * At agent_settled: a run that ends aborted in a session with a UI, by anything but a manual compaction, was stopped
@@ -46,6 +46,7 @@ export interface ParentWake {
 	agentSettled(aborted: boolean): boolean;
 	/** The user stopped the parent run: hold wakes until the next run starts. */
 	userAborted(): void;
+	/** True from the user's stop, which a run's aborted signal shows at once, until the next run starts. */
 	isHeld(): boolean;
 	/** True once if a wake was only appended because a manual compaction was in progress. */
 	takeDeferredWake(): boolean;
@@ -57,9 +58,12 @@ export function createParentWake(pi: Pick<ExtensionAPI, "sendMessage">, now: () 
 	// Captured at bind: Pi's ctx throws once stale, which it can be by session_shutdown.
 	let session: { manager: object; id: string } | undefined;
 	let deferred = false;
-	const isHeld = () => session !== undefined && heldSessions.get(session.manager) === session.id;
+	const held = () => session !== undefined && heldSessions.get(session.manager) === session.id;
 	const hold = () => { if (session) heldSessions.set(session.manager, session.id); };
-	const release = () => { if (isHeld()) heldSessions.delete(session!.manager); };
+	const release = () => { if (held()) heldSessions.delete(session!.manager); };
+	// The run's signal shows the user's stop at once, until agent_end; a manual compaction aborts the run it interrupts and decides at agent_settled.
+	const stoppedRun = () => session !== undefined && ctx.hasUI === true && ctx.signal?.aborted === true && !compactionInProgress(session.manager);
+	const isHeld = () => held() || stoppedRun();
 	// Look the reservation up on every access: another extension may have created this session's entry.
 	const reservation = (): WakeReservation => {
 		// Pi can shut an extension down before session_start binds it; an unbound wake reserved nothing.
@@ -107,8 +111,7 @@ export function createParentWake(pi: Pick<ExtensionAPI, "sendMessage">, now: () 
 			deferred = false;
 		},
 		agentEnded() {
-			// A manual compaction aborts the run it interrupts and decides at agent_settled.
-			if (ctx.hasUI === true && ctx.signal?.aborted === true && !(session && compactionInProgress(session.manager))) hold();
+			if (stoppedRun()) hold();
 		},
 		agentSettled(aborted) {
 			if (aborted && ctx.hasUI === true && !(session && takeCompactionAbort(session.manager))) hold();

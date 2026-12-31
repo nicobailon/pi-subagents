@@ -181,7 +181,7 @@ export interface CompletionNotifier {
 	messageStarted(message: AgentMessage): void;
 	/** After the user stopped the parent: appends, without a wake, the notices of wakes that have not started. Esc drops those with Pi's queue. */
 	appendQueuedWakes(): void;
-	/** Replaces a notice that Pi kept in its queue and delivers although appendQueuedWakes() has added it to the context. */
+	/** Replaces a notice that Pi kept in its queue and delivers although appendQueuedWakes() has added it to the context, and gives one Pi delivers while wakes are held the held wording. */
 	messageEnded(message: AgentMessage): { message: AgentMessage } | undefined;
 	/** Adopts wakes a reloaded notifier left queued for the same session manager and session UUID. */
 	bindSession(sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId"> & Partial<Pick<ExtensionContext["sessionManager"], "getBranch" | "getEntries" | "buildContextEntries">>): void;
@@ -1180,10 +1180,17 @@ export default function registerSubagentNotify(
 			if (message.role !== "custom" || message.customType !== "subagent-notify" || typeof message.content !== "string") return;
 			// Read from the session, not remembered: Pi's queue outlives a reload, and /tree or a compaction can take the appended notice out of the context.
 			const held = swapAction(message.content, COMPLETION_ACTION, HELD_COMPLETION_ACTION);
+			if (held === message.content) return;
 			const context = (boundSession?.buildContextEntries?.() ?? []) as NotifyEntry[];
 			// A run that finished after the stop can have the same text; its notice is newer than the appended one.
-			if (held === message.content || !context.some((entry) => isNotice(entry) && entry.content === held && !(message.timestamp > Date.parse(entry.timestamp ?? "")))) return;
-			return { message: { ...message, content: ALREADY_ADDED, display: false, details: { runs: [] } } };
+			if (context.some((entry) => isNotice(entry) && entry.content === held && !(message.timestamp > Date.parse(entry.timestamp ?? "")))) {
+				return { message: { ...message, content: ALREADY_ADDED, display: false, details: { runs: [] } } };
+			}
+			// Pi can still deliver a wake it queued before the stop into the stopped run, for example one queued while the run was starting.
+			if (!pi.isHeld()) return;
+			unansweredCompletions.delete(message.content);
+			updateSettleSubscription();
+			return { message: { ...message, content: held } };
 		},
 		bindSession(sessionManager) {
 			if (disposed) return;

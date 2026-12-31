@@ -484,6 +484,31 @@ it("keeps a parent the user stopped from being restarted after /reload", { timeo
 	});
 });
 
+it("gives a result that enters the run the user stopped the held wording", { timeout: 30_000 }, async () => {
+	let first = true;
+	await withSdkParent("esc-while-starting", {
+		responses: [answer, answer],
+		probe(api, parent) {
+			// Esc while the run is still starting, then a result: Pi queues its wake and delivers it into the aborted run.
+			api.on("before_agent_start", () => {
+				if (!first) return;
+				first = false;
+				parent.escape();
+				parent.complete("late-child");
+			});
+		},
+	}, async (parent) => {
+		parent.started("still-running");
+		await parent.session.prompt("Start.");
+		assert.deepEqual(parent.wording("late-child"), ["held"], "the stopped run must not be told to resume its task");
+		parent.complete("after-stop");
+		assert.equal(parent.session.isIdle, true);
+		await parent.session.prompt("Continue.");
+		assert.deepEqual(parent.prompts, ["Start.", "Continue."]);
+		assert.deepEqual(parent.wording("late-child"), ["held"]);
+	});
+});
+
 it("composes prior drafts, unresolved supervisor and empty completion safeguards through real SDK", { timeout: 30_000 }, async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-settle-compose-"));
 	const agentDir = path.join(root, "agent");
