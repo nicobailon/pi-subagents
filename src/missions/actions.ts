@@ -27,6 +27,7 @@ import {
 	createMission,
 	listGlobalMissions,
 	listMissions,
+	mergeRunLink,
 	missionRecordPath,
 	readMission,
 	resolveMissionStoreLocation,
@@ -319,12 +320,13 @@ function refreshLinkedRunStatus(location: MissionStoreLocation, record: MissionR
 	const runUpdates = (current: MissionRecord) => current.runs.flatMap((run) => {
 		const state = run.asyncDir ? observedStates.get(run.asyncDir) : undefined;
 		if (state === undefined) return [];
-		if (state === run.status) return [];
-		return [{
+		// A run whose completion was recorded after its status.json was read stays finished.
+		const next = mergeRunLink(run, {
 			...run,
 			status: state,
 			...(!["queued", "running"].includes(state) && !run.completedAt ? { completedAt: new Date().toISOString() } : {}),
-		}];
+		});
+		return next.status === run.status ? [] : [next];
 	});
 	const workflowChildUpdates = refreshWorkflowChildActivity(record, statuses, warnings);
 	if (runUpdates(record).length === 0 && workflowChildUpdates.length === 0) return { record, warnings };

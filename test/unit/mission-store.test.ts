@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { handleMissionAction } from "../../src/missions/actions.ts";
-import { prepareMissionLaunch } from "../../src/missions/lifecycle.ts";
+import { prepareMissionLaunch, syncMissionFromAsyncCompletion, writeMissionAsyncBinding } from "../../src/missions/lifecycle.ts";
 import {
 	createMission,
 	listGlobalMissions,
@@ -813,6 +813,37 @@ describe("mission store", () => {
 			const final = readMission(test.location, mission.id);
 			assert.equal(final.workflowChildren[0]?.status, "completed");
 			assert.deepEqual(final.decisions.map((decision) => decision.title), ["Ship it?"]);
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps a completion recorded while mission.show reads a linked run's status", () => {
+		const test = fixture();
+		try {
+			const ctx = { cwd: test.projectRoot, agentDir: test.agentDir };
+			const mission = createMission(test.location, { title: "Finishing run", objective: "Keep its completion", status: "active" });
+			const asyncDir = path.join(test.root, "async", "run-1");
+			fs.mkdirSync(asyncDir, { recursive: true });
+			const statusPath = path.join(asyncDir, "status.json");
+			// The runner publishes its result before its final status, so status.json can still say running.
+			fs.writeFileSync(statusPath, JSON.stringify({ runId: "run-1", mode: "single", state: "running", steps: [] }), "utf-8");
+			writeMissionAsyncBinding(asyncDir, { missionId: mission.id, location: test.location, autoCreated: true });
+			handleMissionAction("mission.attach-run", { missionId: mission.id, runId: "run-1", runMode: "single", runStatus: "active", dir: asyncDir }, ctx);
+			const restore = interleaveAt("readFileSync", statusPath, () => {
+				syncMissionFromAsyncCompletion({ runId: "run-1", asyncDir, mode: "single", state: "complete", success: true, totalTokens: { total: 40 } });
+			});
+			let shown: ReturnType<typeof handleMissionAction>;
+			try {
+				shown = handleMissionAction("mission.show", { missionId: mission.id }, ctx);
+			} finally {
+				restore();
+			}
+
+			const final = readMission(test.location, mission.id);
+			assert.deepEqual(final.runs.map((run) => [run.status, run.usage?.tokens]), [["complete", 40]]);
+			assert.equal(final.status, "completed");
+			assert.equal(shown.details?.mission?.status, "completed");
 		} finally {
 			fs.rmSync(test.root, { recursive: true, force: true });
 		}

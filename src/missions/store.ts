@@ -463,6 +463,25 @@ export function listMissions(location: MissionStoreLocation): MissionListResult 
 	return { records, warnings };
 }
 
+const FINISHED_RUN_STATUSES = new Set(["complete", "completed", "partial", "failed", "stopped", "rejected", "cancelled"]);
+
+/**
+ * The link `update` makes of a stored run link. Writers read a run's status.json before taking the record lease,
+ * so a finished run keeps its finished status, completion time and larger usage over a later update that saw it
+ * unfinished. Every run id belongs to one launch (a resume starts a new run), and one finished status may still
+ * replace another, as a real completion does after a stale-run repair marked the run failed.
+ */
+export function mergeRunLink(existing: MissionRunLink, update: MissionRunLink): MissionRunLink {
+	const merged = { ...existing, ...update };
+	if (!existing.status || !FINISHED_RUN_STATUSES.has(existing.status)) return merged;
+	if (!update.status || !FINISHED_RUN_STATUSES.has(update.status)) {
+		merged.status = existing.status;
+		if (existing.completedAt) merged.completedAt = existing.completedAt;
+	}
+	if ((existing.usage?.tokens ?? 0) > (update.usage?.tokens ?? 0)) merged.usage = existing.usage;
+	return merged;
+}
+
 /** How long an update Pi makes by itself after a launch waits for another process's update; actions wait 200 ms. */
 export const AUTOMATIC_MISSION_UPDATE_WAIT_MS = 2_000;
 
@@ -489,7 +508,7 @@ function applyMissionUpdate(current: MissionRecord, update: MissionUpdateInput, 
 		const run = parseRunLink(candidate, "mission.update.addRuns[]");
 		const existingIndex = runs.findIndex((item) => item.runId === run.runId && item.childIndex === run.childIndex);
 		if (existingIndex === -1) runs.push(run);
-		else runs[existingIndex] = { ...runs[existingIndex]!, ...run };
+		else runs[existingIndex] = mergeRunLink(runs[existingIndex]!, run);
 	}
 	const workflowChildren = [...current.workflowChildren];
 	for (const candidate of update.upsertWorkflowChildren ?? []) {

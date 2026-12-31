@@ -9,7 +9,7 @@ import type { AcceptanceLedgerStatus, Details, SubagentRunMode } from "../shared
 import { validateMissionLaunch } from "./actions.ts";
 import { ACTIVE_WORKFLOW_CHILD_STATUSES } from "./types.ts";
 import type { MissionArtifact, MissionRecord, MissionRunLink, MissionRunMode, MissionStatus, MissionStoreConfig, MissionStoreLocation } from "./types.ts";
-import { AUTOMATIC_MISSION_UPDATE_WAIT_MS, createMission, MissionNotFoundError, missionRecordPath, readMission, resolveMissionStoreLocation, updateMission, validateMissionId } from "./store.ts";
+import { AUTOMATIC_MISSION_UPDATE_WAIT_MS, createMission, mergeRunLink, MissionNotFoundError, missionRecordPath, readMission, resolveMissionStoreLocation, updateMission, validateMissionId } from "./store.ts";
 
 export const MISSION_BINDING_FILE = "mission.json";
 
@@ -125,6 +125,12 @@ export function finishedMissionStatus(record: MissionRecord, autoCreated: boolea
 	// A run reported here supersedes its older workflow child record.
 	const reported = new Set<string | undefined>(runAcceptance.map((run) => run.runId));
 	return record.workflowChildren.some((child) => !reported.has(child.runId) && UNACCEPTED_ACCEPTANCE_STATUSES.has(child.acceptanceStatus)) ? "waiting" : "completed";
+}
+
+/** The status `run` has once updateMission merges it into `current`: a run that already finished stays finished. */
+function storedRunStatus(current: MissionRecord, run: MissionRunLink): string {
+	const existing = current.runs.find((item) => item.runId === run.runId && item.childIndex === run.childIndex);
+	return (existing ? mergeRunLink(existing, run) : run).status ?? "";
 }
 
 function missionStatusForRun(record: MissionRecord, runId: string, runStatus: string, acceptanceStatus: string | undefined, autoCreated: boolean): MissionStatus {
@@ -248,7 +254,7 @@ export function attachMissionToLaunchResult(input: {
 	let mission: MissionRecord;
 	try {
 		mission = updateMission(input.binding.location, input.binding.missionId, (current) => ({
-			status: missionStatusForRun(current, runId, runStatus, missionAcceptanceStatus(input.result.details.results), input.binding.autoCreated),
+			status: missionStatusForRun(current, runId, storedRunStatus(current, run), missionAcceptanceStatus(input.result.details.results), input.binding.autoCreated),
 			addRuns: [run],
 			addArtifacts: artifactsForResult(input.result),
 			...(firstText(input.result) && runStatus !== "active" ? { summary: firstText(input.result)! } : {}),
@@ -388,7 +394,7 @@ export function syncMissionFromAsyncCompletion(value: unknown): MissionRecord | 
 	const run: MissionRunLink = { runId, mode: typeof event.mode === "string" && ["single", "parallel", "chain", "workflow"].includes(event.mode) ? event.mode as SubagentRunMode : "external", asyncDir: event.asyncDir, status: runStatus, completedAt, ...(usage && usage.tokens > 0 ? { usage } : {}) };
 	try {
 		return updateMission(binding.location, binding.missionId, (current) => ({
-			status: missionStatusForRun(current, runId, runStatus, acceptanceStatus, binding.autoCreated),
+			status: missionStatusForRun(current, runId, storedRunStatus(current, run), acceptanceStatus, binding.autoCreated),
 			addRuns: [run],
 			addArtifacts: artifacts,
 			...(workflowRunId && workflowKey ? { upsertWorkflowChildren: [{
