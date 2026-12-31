@@ -1252,7 +1252,8 @@ function cleanupSingleWorktree(
 			errors.push(`synthetic path cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		const env = omitGitRoutingEnv(process.env);
-		const status = runGit(worktree.path, ["status", "--porcelain"], env);
+		// The flag overrides status.showUntrackedFiles, which can otherwise hide a child's new files.
+		const status = runGit(worktree.path, ["status", "--porcelain=v1", "--untracked-files=all"], env);
 		const baseDiff = runGit(worktree.path, ["diff", "--quiet", ...MACHINE_DIFF_OPTIONS, setup.baseCommit, "--"], env);
 		if (status.status !== 0 || (baseDiff.status !== 0 && baseDiff.status !== 1)) {
 			const reason = status.status !== 0

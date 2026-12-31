@@ -1012,6 +1012,26 @@ process.stdout.write("corrupt external diff output\\n");
 		}
 	});
 
+	it("preserves a child's new files when status.showUntrackedFiles=no hides them from git status", async () => {
+		const repoDir = createRepo("pi-worktree-hidden-untracked-");
+		let setup: WorktreeSetup | undefined;
+		try {
+			git(repoDir, ["config", "status.showUntrackedFiles", "no"]);
+			setup = await createWorktrees(repoDir, "hidden-untracked", 1, { provider: "native" });
+			const result = path.join(setup.worktrees[0]!.path, "result.txt");
+			fs.writeFileSync(result, "the child's only copy of its work\n", "utf-8");
+
+			const cleanup = cleanupWorktrees(setup);
+			assert.equal(cleanup.state, "partial");
+			assert.equal(cleanup.tasks[0]?.worktreeRemoved, false);
+			assert.match(cleanup.tasks[0]?.reason ?? "", /not represented by a captured handoff patch/);
+			assert.equal(fs.readFileSync(result, "utf-8"), "the child's only copy of its work\n");
+		} finally {
+			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
+			cleanupRepo(repoDir);
+		}
+	});
+
 	it("checks and captures the child worktree when Git points at the parent checkout", async () => {
 		const repoDir = createRepo("pi-worktree-parent-env-");
 		const previous = process.env;
