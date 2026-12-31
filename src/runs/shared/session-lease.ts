@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createAtomicJsonWriter } from "../../shared/atomic-json.ts";
+import { DEFAULT_FILE_SYSTEM_RETRY_DELAYS_MS, runFileSystemOperationWithRetry } from "../../shared/file-system-retry.ts";
 import { TEMP_ROOT_DIR } from "../../shared/types.ts";
 
 export const SESSION_LEASES_DIR = path.join(TEMP_ROOT_DIR, "session-leases");
@@ -123,17 +124,57 @@ export function inspectSessionLease(sessionFile: string, rootDir = SESSION_LEASE
  * Undefined when no lease is held, when its owner is demonstrably gone (acquire reclaims it), or when the file does not exist.
  */
 export function sessionLeaseConflict(sessionFile: string, options: SessionLeaseOptions = {}): string | undefined {
-	if (!fs.existsSync(sessionFile)) return undefined;
+	try {
+		assertSessionLeaseFree(sessionFile, options);
+		return undefined;
+	} catch (error) {
+		if (error instanceof SessionLeaseConflictError) return error.message;
+		throw error;
+	}
+}
+
+/** Throws the SessionLeaseConflictError acquireSessionLease would throw now, without taking the lease. */
+export function assertSessionLeaseFree(sessionFile: string, options: SessionLeaseOptions = {}): void {
+	if (!fs.existsSync(sessionFile)) return;
 	const canonicalSessionFile = canonicalSessionFilePath(sessionFile);
 	const leaseDir = sessionLeaseDir(canonicalSessionFile, options.rootDir ?? SESSION_LEASES_DIR);
-	if (!fs.existsSync(leaseDir)) return undefined;
+	if (!fs.existsSync(leaseDir)) return;
 	const owner = readLeaseOwner(leaseDir);
 	if (owner && demonstrablyStale(owner, {
 		hostname: options.hostname ?? os.hostname(),
 		isProcessAlive: options.isProcessAlive ?? processIsAlive,
 		getProcessStartIdentity: options.getProcessStartIdentity ?? getProcessStartIdentity,
-	})) return undefined;
-	return conflictMessage(canonicalSessionFile, owner);
+	})) return;
+	throw new SessionLeaseConflictError(conflictMessage(canonicalSessionFile, owner), owner);
+}
+
+// Above the child's 5 s session_shutdown bound, below Pi's 10 s runner startup timeout.
+const RESUMED_RUN_LEASE_WAIT_MS = 7_000;
+
+/**
+ * Runs a lease step of a resume of `sourceRunId`, such as taking the lease. The run being resumed publishes its result
+ * before it shuts its child down and releases the lease, so a conflict with that run is retried for a few seconds;
+ * any other owner is a concurrent revival of this session, refused at once. An aborted `signal` ends the wait with its reason.
+ */
+export async function waitForResumedRunLease<T>(sourceRunId: string, step: () => T, signal?: AbortSignal): Promise<T> {
+	const deadline = Date.now() + RESUMED_RUN_LEASE_WAIT_MS;
+	for (;;) {
+		signal?.throwIfAborted();
+		try {
+			return step();
+		} catch (error) {
+			if (!(error instanceof SessionLeaseConflictError) || error.owner?.runId !== sourceRunId || Date.now() >= deadline) throw error;
+		}
+		await new Promise<void>((resolve) => {
+			const done = (): void => {
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", done);
+				resolve();
+			};
+			const timer = setTimeout(done, 50);
+			signal?.addEventListener("abort", done, { once: true });
+		});
+	}
 }
 
 function parseOwner(value: unknown): SessionLeaseOwner | undefined {
@@ -283,8 +324,17 @@ export function acquireSessionLease(request: SessionLeaseRequest, options: Sessi
 				release() {
 					const currentOwner = readLeaseOwner(leaseDir);
 					if (!currentOwner || currentOwner.token !== owner.token) return false;
-					fs.rmSync(leaseDir, { recursive: true, force: true });
-					return !fs.existsSync(leaseDir);
+					// A successor can take the path as soon as it is free, so move this lease away in one rename and
+					// delete it there: deleting in place could fail on, or strip, the successor's owner.json. Windows
+					// refuses the rename while another process reads owner.json, such as a resume waiting for this lease.
+					const releasedDir = `${leaseDir}.released-${owner.token.replace(/[^A-Za-z0-9._-]/g, "-")}`;
+					runFileSystemOperationWithRetry(() => fs.renameSync(leaseDir, releasedDir), { retryDelaysMs: process.platform === "win32" ? DEFAULT_FILE_SYSTEM_RETRY_DELAYS_MS : [] });
+					try {
+						fs.rmSync(releasedDir, { recursive: true, force: true });
+					} catch {
+						// The lease is already released; a leftover directory under the temp root holds nothing.
+					}
+					return true;
 				},
 			};
 		}

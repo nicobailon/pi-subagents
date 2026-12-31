@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import * as fs from "node:fs";
+import fsDefault, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
-import { acquireSessionLease, canonicalSessionFilePath, SessionLeaseConflictError, sessionLeaseDir } from "../../src/runs/shared/session-lease.ts";
+import { acquireSessionLease, canonicalSessionFilePath, inspectSessionLease, SessionLeaseConflictError, sessionLeaseDir, type SessionLeaseHandle } from "../../src/runs/shared/session-lease.ts";
 
 function fixture(prefix: string): { root: string; leases: string; sessionFile: string } {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -108,6 +109,79 @@ describe("session revival leases", () => {
 			assert.equal(first.release(), true);
 			const second = acquireSessionLease(request(sessionFile, "revive-b"), { rootDir: leases, token: () => "token-b" });
 			assert.equal(second.release(), true);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("acknowledges a release while the next owner takes the lease during the delete", (t) => {
+		for (const contenderArrives of ["between deleting owner.json and the directory", "right after the delete"] as const) {
+			const { root, leases, sessionFile } = fixture("pi-session-lease-release-race-");
+			const realRmSync = fsDefault.rmSync;
+			try {
+				const first = acquireSessionLease(request(sessionFile, "first"), { rootDir: leases });
+				let second: SessionLeaseHandle | undefined;
+				let racing = false;
+				// Another process acquires between the file system calls of first's release.
+				t.mock.method(fsDefault, "rmSync", (target: fs.PathLike, options?: fs.RmOptions) => {
+					if (racing || second) return realRmSync(target, options);
+					racing = true;
+					try {
+						if (contenderArrives === "right after the delete") {
+							realRmSync(target, options);
+							second = acquireSessionLease(request(sessionFile, "second"), { rootDir: leases });
+						} else {
+							for (const entry of fsDefault.readdirSync(target)) fsDefault.unlinkSync(path.join(String(target), entry));
+							second = acquireSessionLease(request(sessionFile, "second"), { rootDir: leases });
+							fsDefault.rmdirSync(target);
+						}
+					} finally {
+						racing = false;
+					}
+				});
+				syncBuiltinESMExports();
+				let released: boolean;
+				try {
+					released = first.release();
+				} finally {
+					t.mock.restoreAll();
+					syncBuiltinESMExports();
+				}
+				assert.equal(released, true, contenderArrives);
+				assert.equal(second?.owner.runId, "second", contenderArrives);
+				const state = inspectSessionLease(sessionFile, leases);
+				assert.equal(state.state === "owned" ? state.owner.runId : state.state, "second", contenderArrives);
+				assert.equal(second?.release(), true, contenderArrives);
+			} finally {
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		}
+	});
+
+	it("retries the release on Windows while another process reads the lease", { skip: process.platform !== "win32" ? "Windows-only rename lock" : undefined }, (t) => {
+		const { root, leases, sessionFile } = fixture("pi-session-lease-release-locked-");
+		const realRenameSync = fsDefault.renameSync;
+		try {
+			const lease = acquireSessionLease(request(sessionFile, "locked"), { rootDir: leases });
+			let refused = false;
+			t.mock.method(fsDefault, "renameSync", (source: fs.PathLike, target: fs.PathLike) => {
+				if (!refused && source === lease.leaseDir) {
+					refused = true;
+					throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+				}
+				return realRenameSync(source, target);
+			});
+			syncBuiltinESMExports();
+			let released: boolean;
+			try {
+				released = lease.release();
+			} finally {
+				t.mock.restoreAll();
+				syncBuiltinESMExports();
+			}
+			assert.equal(refused, true);
+			assert.equal(released, true);
+			assert.equal(inspectSessionLease(sessionFile, leases).state, "free");
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}

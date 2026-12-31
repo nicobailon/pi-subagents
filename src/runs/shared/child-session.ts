@@ -537,7 +537,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 		});
 		return runtime;
 	};
-	const disposeMatching = async (matches: (parent: string | undefined) => boolean) => {
+	const disposeMatching = async (matches: (parent: string | undefined) => boolean, factoryEnds = false) => {
 		for (const [cancel, wait] of mcpWaits) if (matches(wait.parent)) cancel.abort();
 		const children = [...live.keys()].filter((child) => !child.detached && matches(live.get(child)));
 		for (const child of children) child.shutDown = true;
@@ -549,7 +549,9 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			...shutdowns,
 			...[...mcpWaits.values()].filter((wait) => matches(wait.parent)).map((wait) => wait.ready),
 		]);
-		if (live.size === 0 && sharedRuntimeUsers === 0) {
+		// The factory's own end is the runner's last chance before it exits to release the runtime and finish a sign-in
+		// token save, so a child still starting (it is never prompted after this) does not keep the runtime then.
+		if (live.size === 0 && (sharedRuntimeUsers === 0 || factoryEnds)) {
 			const retired = runtime;
 			runtime = undefined;
 			if (retired) await retired.then((resolved) => disposeModelRuntime(resolved), () => {});
@@ -842,7 +844,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 		},
 		async dispose() {
 			globalDisposals += 1;
-			await disposeMatching(() => true);
+			await disposeMatching(() => true, true);
 		},
 		async disposeForParent(parentSessionFile) {
 			parentDisposals.set(parentSessionFile, parentDisposalEpoch(parentSessionFile) + 1);
