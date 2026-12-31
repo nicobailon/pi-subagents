@@ -65,10 +65,13 @@ describe("restricted Node workflow process", { skip: Boolean(process.versions.bu
 			try { console.log(JSON.stringify((await runWorkflowScript({ ...host, script: "return 7;" })).value)); }
 			catch (error) { console.log(error.message); }
 		`);
+		// A copy, not a hard link: macOS can report a hard link's path to any process starting the real Node, which then breaks.
+		// A Node built with a shared libnode, such as Homebrew's, looks for it in ../lib.
+		fs.symlinkSync(path.resolve(path.dirname(process.execPath), "../lib"), path.join(root, "lib"));
 		const run = (name: string, PATH: string) => {
 			const staleNode = path.join(root, name, "node");
 			fs.mkdirSync(path.dirname(staleNode));
-			try { fs.linkSync(process.execPath, staleNode); } catch { fs.copyFileSync(process.execPath, staleNode); }
+			fs.copyFileSync(process.execPath, staleNode, fs.constants.COPYFILE_FICLONE);
 			const result = spawnSync(staleNode, ["--experimental-strip-types", "--no-warnings", probe], { env: { PATH }, encoding: "utf8", timeout: 20_000 });
 			assert.equal(fs.existsSync(staleNode), false);
 			return { stdout: result.stdout.trim(), staleNode };
