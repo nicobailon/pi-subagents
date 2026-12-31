@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createAtomicJsonWriter } from "../../shared/atomic-json.ts";
+import { DEFAULT_FILE_SYSTEM_RETRY_DELAYS_MS, runFileSystemOperationWithRetry } from "../../shared/file-system-retry.ts";
 import { TEMP_ROOT_DIR } from "../../shared/types.ts";
 
 export const SESSION_LEASES_DIR = path.join(TEMP_ROOT_DIR, "session-leases");
@@ -284,9 +285,10 @@ export function acquireSessionLease(request: SessionLeaseRequest, options: Sessi
 					const currentOwner = readLeaseOwner(leaseDir);
 					if (!currentOwner || currentOwner.token !== owner.token) return false;
 					// A successor can take the path as soon as it is free, so move this lease away in one rename and
-					// delete it there: deleting in place could fail on, or strip, the successor's owner.json.
+					// delete it there: deleting in place could fail on, or strip, the successor's owner.json. Windows
+					// refuses the rename while another process reads owner.json, such as a resume waiting for this lease.
 					const releasedDir = `${leaseDir}.released-${owner.token.replace(/[^A-Za-z0-9._-]/g, "-")}`;
-					fs.renameSync(leaseDir, releasedDir);
+					runFileSystemOperationWithRetry(() => fs.renameSync(leaseDir, releasedDir), { retryDelaysMs: process.platform === "win32" ? DEFAULT_FILE_SYSTEM_RETRY_DELAYS_MS : [] });
 					try {
 						fs.rmSync(releasedDir, { recursive: true, force: true });
 					} catch {

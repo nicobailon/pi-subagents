@@ -158,6 +158,35 @@ describe("session revival leases", () => {
 		}
 	});
 
+	it("retries the release on Windows while another process reads the lease", { skip: process.platform !== "win32" ? "Windows-only rename lock" : undefined }, (t) => {
+		const { root, leases, sessionFile } = fixture("pi-session-lease-release-locked-");
+		const realRenameSync = fsDefault.renameSync;
+		try {
+			const lease = acquireSessionLease(request(sessionFile, "locked"), { rootDir: leases });
+			let refused = false;
+			t.mock.method(fsDefault, "renameSync", (source: fs.PathLike, target: fs.PathLike) => {
+				if (!refused && source === lease.leaseDir) {
+					refused = true;
+					throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+				}
+				return realRenameSync(source, target);
+			});
+			syncBuiltinESMExports();
+			let released: boolean;
+			try {
+				released = lease.release();
+			} finally {
+				t.mock.restoreAll();
+				syncBuiltinESMExports();
+			}
+			assert.equal(refused, true);
+			assert.equal(released, true);
+			assert.equal(inspectSessionLease(sessionFile, leases).state, "free");
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("acquires a lease without a ps start probe when the platform has none", {
 		skip: process.platform === "linux" || process.platform === "win32" ? "platform has a native start probe" : undefined,
 	}, () => {
