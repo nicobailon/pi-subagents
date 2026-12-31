@@ -902,6 +902,33 @@ describe("completion formatting helpers", () => {
 		assert.equal(formatSingleCompletion(parsed!), content);
 	});
 
+	it("lists the Git-ignored files worktree cleanup deleted under the parallel handoff line", () => {
+		const tip = "0123456789abcdef0123456789abcdef01234567";
+		const oddName = "notes\n\"] and 9 more.log";
+		const details = buildCompletionDetails({
+			id: "run",
+			agent: "worker",
+			success: true,
+			summary: "Done",
+			parallelHandoff: {
+				path: "/tmp/run/handoff.json",
+				keptBranches: [{ branch: "pi-subagents/run-0", tip }],
+				deletedIgnoredFiles: [{ worktree: "/tmp/wt/run-0", paths: ["node_modules/", oddName], more: 3 }],
+			},
+		});
+		const content = formatSingleCompletion(details);
+		assert.ok(content.includes([
+			"Parallel handoff: /tmp/run/handoff.json",
+			"Kept branch pi-subagents/run-0 at 0123456789ab: its commits are on no other branch.",
+			"Cleanup deleted Git-ignored files with worktree \"/tmp/wt/run-0\": [\"node_modules/\",\"notes\\n\\\"] and 9 more.log\"] and 3 more.",
+		].join("\n")), content);
+		const parsed = parseSubagentNotifyContent(content);
+		assert.equal(parsed?.resultPreview, "Done");
+		assert.deepEqual(parsed?.deletedIgnoredFiles, [{ worktree: "/tmp/wt/run-0", paths: ["node_modules/", oddName], more: 3 }]);
+		assert.equal(formatSingleCompletion(parsed!), content);
+		assert.equal(formatSingleCompletion(buildCompletionDetails({ id: "run", agent: "worker", success: true, summary: "Done", parallelHandoff: { path: "/tmp/run/handoff.json" } })).includes("Git-ignored"), false);
+	});
+
 	it("formatSingleCompletion mirrors the in-handler single message shape", () => {
 		const content = formatSingleCompletion({
 			agent: "worker",

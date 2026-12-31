@@ -406,6 +406,14 @@ Package skill content.
 		assert.throws(() => loadConfig(), /config\.scheduledRuns\.enabled must be a boolean/);
 	});
 
+	it("loads worktreeKeepIgnoredFiles and fails config load when it is not a boolean", () => {
+		const configPath = path.join(agentDir, "extensions", "subagent", "config.json");
+		writeFile(configPath, JSON.stringify({ worktreeKeepIgnoredFiles: true }));
+		assert.equal(loadConfig().worktreeKeepIgnoredFiles, true);
+		writeFile(configPath, JSON.stringify({ worktreeKeepIgnoredFiles: "yes" }));
+		assert.throws(() => loadConfig(), /config\.worktreeKeepIgnoredFiles must be a boolean/);
+	});
+
 	it("loads exact model response aliases and preserves them during config updates", () => {
 		const configPath = path.join(agentDir, "extensions", "subagent", "config.json");
 		const modelResponseAliases = {
