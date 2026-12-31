@@ -35,6 +35,7 @@ export async function steerAsyncRun(input: {
 	state: SubagentState;
 	runId: string;
 	message: string;
+	source?: "fleet" | "steer-action";
 	mode?: SteerDeliveryMode;
 	index?: number;
 	findPendingAsks?: (target: { runId: string; agent: string; childIndex: number }) => string[];
@@ -89,6 +90,7 @@ export async function steerAsyncRun(input: {
 			details: { mode: "management", results: [] },
 		};
 	}
+	const source = input.source ?? "steer-action";
 	const steps = status.steps ?? [];
 	if (status.state !== "running" && status.state !== "queued") {
 		const followUpEligible = canQueueRetainedAsyncFollowUp(status, input.index);
@@ -115,7 +117,7 @@ export async function steerAsyncRun(input: {
 				details: { mode: "management", results: [] },
 			};
 		}
-		const request: SteerRequest = { type: "steer", id: randomUUID(), ts: Date.now(), message: input.message.trim(), mode: "follow_up", targetIndex: 0, source: "steer-action" };
+		const request: SteerRequest = { type: "steer", id: randomUUID(), ts: Date.now(), message: input.message.trim(), mode: "follow_up", targetIndex: 0, source };
 		try {
 			queueRevivalBrief(asyncDir, request);
 		} catch (error) {
@@ -172,7 +174,7 @@ export async function steerAsyncRun(input: {
 			message: input.message,
 			mode: input.mode,
 			...(effectiveTargetIndex !== undefined ? { targetIndex: effectiveTargetIndex } : { targetIndexes }),
-			source: "steer-action",
+			source,
 			id: requestId,
 		});
 	} catch (error) {

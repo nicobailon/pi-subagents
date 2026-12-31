@@ -295,10 +295,14 @@ export function findBlockingAgentDiagnostic(name: string, agent: AgentConfig | r
 	const agents = Array.isArray(agent) ? agent : agent ? [agent] : [];
 	let match: AgentDiscoveryDiagnostic | undefined;
 	for (const diagnostic of diagnostics ?? []) {
-		if ((diagnostic.runtimeName === normalizedName
-			|| (diagnostic.name === normalizedName && (!diagnostic.packageSpecified
+		const sameRuntimeName = diagnostic.runtimeName === normalizedName
+			|| agents.some((agent) => agent.name === diagnostic.runtimeName);
+		const sameLocalName = (diagnostic.name === normalizedName
+			|| agents.some((agent) => agent.name === diagnostic.name))
+			&& (!diagnostic.packageSpecified
 				|| diagnostic.runtimeName === undefined
-				|| agents.some((agent) => agent.name === diagnostic.runtimeName && agent.localName === diagnostic.name))))
+				|| agents.some((agent) => agent.name === diagnostic.runtimeName && agent.localName === diagnostic.name));
+		if ((sameRuntimeName || sameLocalName)
 			&& (!match || agentDefinitionPriority(diagnostic) > agentDefinitionPriority(match))) {
 			match = diagnostic;
 		}
@@ -777,6 +781,20 @@ export function resolveAgentName(name: string, agents: AgentConfig[]): { agent?:
 		return { error: `Ambiguous agent alias '${name}': ${aliases.map((agent) => agent.name).join(", ")}` };
 	}
 	return {};
+}
+
+/**
+ * Resolve a name against one discovery result. A blocking higher-priority
+ * definition diagnostic prevents selecting a lower-priority fallback or
+ * reporting ambiguity.
+ */
+export function resolveDiscoveredAgent(name: string, discovered: Pick<AgentDiscoveryResult, "agents" | "agentDiagnostics">): { agent?: AgentConfig; error?: string; diagnostic?: AgentDiscoveryDiagnostic } {
+	const resolved = resolveAgentName(name, discovered.agents);
+	const candidates = resolved.error
+		? discovered.agents.filter((agent) => resolveAgentName(name, [agent]).agent)
+		: resolved.agent;
+	const diagnostic = findBlockingAgentDiagnostic(name, candidates, discovered.agentDiagnostics);
+	return diagnostic ? { diagnostic } : resolved;
 }
 
 function splitToolList(rawTools: string[] | undefined): { tools?: string[]; mcpDirectTools?: string[] } {
@@ -1275,10 +1293,10 @@ function parseBuiltinOverrideEntry(
 	if (allowedAgents !== undefined) override.allowedAgents = allowedAgents === false ? false : normalizeCapabilityCeilingAllowedAgents(allowedAgents);
 
 	const extensions = parseOverrideStringArrayOrFalse(input.extensions, { filePath, name, field: "extensions" });
-	if (extensions !== undefined) override.extensions = extensions;
+	if (extensions !== undefined) override.extensions = extensions && resolveDeclaredExtensionPaths(extensions, filePath);
 
 	const subagentOnlyExtensions = parseOverrideStringArrayOrFalse(input.subagentOnlyExtensions, { filePath, name, field: "subagentOnlyExtensions" });
-	if (subagentOnlyExtensions !== undefined) override.subagentOnlyExtensions = subagentOnlyExtensions;
+	if (subagentOnlyExtensions !== undefined) override.subagentOnlyExtensions = subagentOnlyExtensions && resolveDeclaredExtensionPaths(subagentOnlyExtensions, filePath);
 
 	const mutationTools = parseOverrideStringArrayOrFalse(input.mutationTools, { filePath, name, field: "mutationTools" });
 	if (mutationTools !== undefined) override.mutationTools = mutationTools;
@@ -1326,11 +1344,11 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 	}
 	let defaultThinking: string | undefined;
 	if ("defaultThinking" in subagentsObject) {
-		if (typeof subagentsObject.defaultThinking === "string" && subagentsObject.defaultThinking.trim()) {
-			defaultThinking = subagentsObject.defaultThinking.trim();
-		} else {
-			throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected a non-empty string.`);
-		}
+		const value = typeof subagentsObject.defaultThinking === "string" ? subagentsObject.defaultThinking.trim() : "";
+		if (!value) throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected a non-empty string.`);
+		const level = THINKING_LEVELS.find((candidate) => candidate === value);
+		if (level === undefined) throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected one of ${THINKING_LEVELS.join(", ")}.`);
+		defaultThinking = level;
 	}
 	let maxThinking: ThinkingLevel | undefined;
 	if ("maxThinking" in subagentsObject) {
@@ -1346,7 +1364,7 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 			|| subagentsObject.defaultExtensions.some((item) => typeof item !== "string" || !item.trim())) {
 			throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultExtensions'; expected an array of non-empty strings.`);
 		}
-		defaultExtensions = subagentsObject.defaultExtensions.map((item) => item.trim());
+		defaultExtensions = resolveDeclaredExtensionPaths(subagentsObject.defaultExtensions.map((item) => item.trim()), filePath);
 	}
 	let defaultSubagentOnlyExtensions: string[] | undefined;
 	if ("defaultSubagentOnlyExtensions" in subagentsObject) {
@@ -1354,7 +1372,7 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 			|| subagentsObject.defaultSubagentOnlyExtensions.some((item) => typeof item !== "string" || !item.trim())) {
 			throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultSubagentOnlyExtensions'; expected an array of non-empty strings.`);
 		}
-		defaultSubagentOnlyExtensions = subagentsObject.defaultSubagentOnlyExtensions.map((item) => item.trim());
+		defaultSubagentOnlyExtensions = resolveDeclaredExtensionPaths(subagentsObject.defaultSubagentOnlyExtensions.map((item) => item.trim()), filePath);
 	}
 	let agentScanDirs: string[] | undefined;
 	if ("agentScanDirs" in subagentsObject) {
@@ -2282,9 +2300,10 @@ function readAgentDefinitionFiles(dir: string, inspection = inspectAgentDefiniti
 	return files;
 }
 
-function resolveAgentRelativeExtensionPaths(paths: string[] | undefined, agentFilePath: string): string[] | undefined {
+// Explicit ./ and ../ entries are relative to the file that declares them, not the launch cwd.
+function resolveDeclaredExtensionPaths(paths: string[] | undefined, declaringFilePath: string): string[] | undefined {
 	if (paths === undefined) return undefined;
-	const baseDir = path.dirname(agentFilePath);
+	const baseDir = path.dirname(declaringFilePath);
 	return paths.map((entry) => {
 		const trimmed = entry.trim();
 		if (trimmed === "." || trimmed === ".." || trimmed.startsWith("./") || trimmed.startsWith("../")) {
@@ -2388,9 +2407,18 @@ function loadAgentsFromDefinitionFiles(files: AgentDefinitionFile[], source: Age
 			if (frontmatter.acceptanceRole === "read-only" || frontmatter.acceptanceRole === "writer") acceptanceRole = frontmatter.acceptanceRole;
 			else throw new Error(`Agent '${localName}' has invalid acceptanceRole frontmatter; expected 'read-only' or 'writer'.`);
 		}
+		let thinking: string | false | undefined;
+		if (frontmatter.thinking !== undefined) {
+			if (frontmatter.thinking === "false") thinking = false;
+			else {
+				const level = THINKING_LEVELS.find((candidate) => candidate === frontmatter.thinking);
+				if (level === undefined) throw new Error(`Agent '${localName}' has invalid thinking frontmatter; expected one of ${THINKING_LEVELS.join(", ")}, or false.`);
+				thinking = level;
+			}
+		}
 
-		const extensions = resolveAgentRelativeExtensionPaths(parseUnquotedList(frontmatter.extensions), filePath);
-		const subagentOnlyExtensions = resolveAgentRelativeExtensionPaths(parseUnquotedList(frontmatter.subagentOnlyExtensions), filePath);
+		const extensions = resolveDeclaredExtensionPaths(parseUnquotedList(frontmatter.extensions), filePath);
+		const subagentOnlyExtensions = resolveDeclaredExtensionPaths(parseUnquotedList(frontmatter.subagentOnlyExtensions), filePath);
 		const mutationTools = parseUnquotedList(frontmatter.mutationTools);
 		let fast: boolean | undefined;
 		if (frontmatter.fast !== undefined) {
@@ -2462,7 +2490,7 @@ function loadAgentsFromDefinitionFiles(files: AgentDefinitionFile[], source: Age
 			...(mcpDirectTools.length > 0 ? { mcpDirectTools } : {}),
 			...(frontmatter.model !== undefined ? { model: frontmatter.model } : {}),
 			...(fast !== undefined ? { fast } : {}),
-			...(frontmatter.thinking !== undefined ? { thinking: frontmatter.thinking === "false" ? false : frontmatter.thinking } : {}),
+			...(thinking !== undefined ? { thinking } : {}),
 			systemPromptMode,
 			inheritProjectContext,
 			inheritGlobalContext,
@@ -2882,7 +2910,7 @@ function buildAgentDiscoverySources(cwd: string, preferredModelProvider: string 
 	const projectInspections = new Map(projectCandidateDirs.filter((dir) => !isExcluded(dir)).map((dir) => [dir, inspectAgentDefinitionDirectory(dir, undefined, isExcluded)]));
 	const projectLoaded = [...projectScanDirs.dirs, ...projectAgentDirs].filter((dir) => !isExcluded(dir)).map((dir, discoveryPriority): LoadedAgentDirectory => {
 		const inspection = projectInspections.get(dir) ?? inspectAgentDefinitionDirectory(dir, undefined, isExcluded);
-		return { dir, inspection, loaded: loadAgentsFromDir(dir, "project", dir === projectAgentsDir ? 1 : discoveryPriority, undefined, inspection) };
+		return { dir, inspection, loaded: loadAgentsFromDir(dir, "project", discoveryPriority, undefined, inspection) };
 	});
 	const packageLoaded = packageSubagentPaths.agents.filter((entry) => !isExcluded(entry.dir)).map((entry, index): LoadedAgentDirectory => {
 		const inspection = inspectAgentDefinitionDirectory(entry.dir, undefined, isExcluded);
@@ -3197,7 +3225,7 @@ function discoverAgentsUncached(cwd: string, scope: AgentScope, preferredModelPr
 	const projectLoaded = scope === "user" ? [] : [...projectScanDirs.dirs, ...projectAgentDirs].filter((dir) => !isExcluded(dir)).map((dir, discoveryPriority) => {
 		const inspection = projectInspections.get(dir) ?? inspectAgentDefinitionDirectory(dir, undefined, isExcluded);
 		if (!projectInspections.has(dir)) directories.push(reportAgentDefinitionDirectory("project", dir, inspection));
-		return loadAgentsFromDir(dir, "project", dir === projectAgentsDir ? 1 : discoveryPriority, undefined, inspection);
+		return loadAgentsFromDir(dir, "project", discoveryPriority, undefined, inspection);
 	});
 	const projectAgents = applyCustomAgentOverrides(applyDefaults(projectLoaded.flatMap((loaded) => loaded.agents)), userSettings, projectSettings, userSettingsPath, projectSettingsPath);
 	const packageLoaded = packageSubagentPaths.agents.filter((entry) => !isExcluded(entry.dir)).map((entry, index) => {
