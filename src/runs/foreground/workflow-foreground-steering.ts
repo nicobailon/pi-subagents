@@ -6,6 +6,7 @@ import { readStatus } from "../../shared/utils.ts";
 import { steeringReceipt, waitForSteeringAction } from "../background/steering.ts";
 import { requestAsyncSteer, type SteerDeliveryMode } from "../background/control-channel.ts";
 import { currentCompletionOwnerId } from "../../shared/completion-owner.ts";
+import { toolCall } from "../../shared/tool-call.ts";
 import { workflowAsyncChildSteeringGuidance } from "../shared/workflow-async-child-guidance.ts";
 
 export interface WorkflowForegroundSteeringTarget {
@@ -35,6 +36,17 @@ function controlIsLiveInWorkflow(control: ForegroundRunControl, workflowRunId: s
 		&& (control.activeChildren?.size ?? 0) > 0;
 }
 
+export function formatBoundedWorkflowSteeringTargets(
+	targets: readonly string[],
+	overflowHint: string,
+): string {
+	const shown = targets.slice(0, 5);
+	const omitted = targets.length - shown.length;
+	return omitted > 0
+		? `${shown.join(", ")} (+${omitted} more; ${overflowHint})`
+		: shown.join(", ");
+}
+
 export function resolveWorkflowForegroundSteeringTarget(input: {
 	state: SubagentState;
 	childRunId?: string;
@@ -60,7 +72,16 @@ export function resolveWorkflowForegroundSteeringTarget(input: {
 	if (workflowError) return { ok: false, message: workflowError };
 	const controls = [...state.foregroundControls.values()].filter((control) => controlIsLiveInWorkflow(control, workflowRunId, state.currentSessionId!));
 	if (controls.length === 0) return { ok: false, message: `Workflow '${workflowRunId}' has no live foreground child.` };
-	if (controls.length > 1) return { ok: false, message: `Workflow '${workflowRunId}' has ${controls.length} live foreground children; steer a child run id instead.` };
+	if (controls.length > 1) {
+		const ids = formatBoundedWorkflowSteeringTargets(
+			controls.map((control) => control.runId),
+			`run ${toolCall("subagent_status", { id: workflowRunId })} to see every "Steer live foreground child" ID`,
+		);
+		return {
+			ok: false,
+			message: `Workflow '${workflowRunId}' has ${controls.length} live foreground children; steer one child run ID instead: ${ids}.`,
+		};
+	}
 	return { ok: true, target: { control: controls[0]!, workflowRunId, sourceRunId: workflowRunId } };
 }
 
@@ -113,8 +134,12 @@ export async function steerWorkflowRun(input: {
 	const steering = await waitForSteeringAction({ asyncDir, sourceRunId: runId, requestId, timeoutMs: input.ackTimeoutMs ?? 3_000, signal: input.signal })
 		?? { requestId, state: "pending" as const, deliveryStatus: "queued" as const, sourceRunId: runId, targets: input.index === undefined ? [] : [{ index: input.index, state: "pending" as const }] };
 	const failed = steering.state === "failed" || steering.state === "partial";
+	const failureReasons = [...new Set(steering.targets.flatMap((target) => target.reason ? [target.reason] : []))];
+	const summary = failed
+		? `Steering ${steering.state} for workflow ${runId} (request ${requestId})${failureReasons.length > 0 ? `: ${failureReasons.join("; ")}` : "."}`
+		: `Steering ${steering.deliveryStatus === "delivered" ? "delivered" : "queued"} for workflow ${runId} (request ${requestId}).`;
 	return {
-		content: [{ type: "text", text: steeringReceipt(input.message, `Steering ${failed ? steering.state : steering.deliveryStatus === "delivered" ? "delivered" : "queued"} for workflow ${runId} (request ${requestId}).`) }],
+		content: [{ type: "text", text: steeringReceipt(input.message, summary) }],
 		...(failed ? { isError: true } : {}),
 		details: { mode: "management", results: [], steering },
 	};

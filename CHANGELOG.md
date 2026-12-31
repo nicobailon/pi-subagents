@@ -2,13 +2,20 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Reopening a session no longer rechecks the status files of finished non-workflow runs when looking for interrupted workflows to resume. Workflow recovery still rechecks eligible runs before claiming them. Thanks to [@Coder-Sang](https://github.com/Coder-Sang) for #3598.
+
 ### Fixed
 
+- The bundled `undici`, the HTTP client that background runs use, is now 8.14.1, a release that fixes thirteen published vulnerabilities. Thanks to [@dzervas](https://github.com/dzervas) for the report (#3591).
 - A `./` or `../` extension path in Pi settings (`agentOverrides`, `agentOverridesByProvider`, `defaultExtensions` and `defaultSubagentOnlyExtensions`) was resolved from the launch directory, so a child could fail to start. It is now resolved from the directory of the settings file that declares it, as agent frontmatter paths are resolved from the agent file. If you wrote such a path relative to the project root in `.pi/settings.json`, add one `../` level; otherwise the extension is not loaded, and the child reports it only when its `tools` list names a tool from it. Thanks to [@argium](https://github.com/argium) for the report (#3582) and [@kolinabir](https://github.com/kolinabir) for the fix (#3596).
 - A background run that started and then failed before any child session ran, for example while loading the runner, now writes the completion result the parent session waits on. The run was already recorded as failed, but the parent never received the completion notice. A launch that fails before the runner is allowed to proceed still returns that error on the start call and does not publish a second result. Thanks to [@xz-dev](https://github.com/xz-dev) for #3603.
 - Worktree cleanup and patch capture now inspect the child's checkout even when Pi inherits Git settings pointing at the parent. This prevents cleanup from discarding uncommitted child work. Thanks to [@raony](https://github.com/raony) for the report (#3588) and [@qinruizhang001-hash](https://github.com/qinruizhang001-hash) for the fix (#3592).
 - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).
 - With an enforced `subagents.modelScope`, `/subagents-models` suggested every registry model for an explicit override, so a model outside the scope was only rejected at launch. It now also lists the registry models an explicit override may use under the enforced scope and names the agents with their own `modelScope.agents` restriction; `/subagents-models <agent>` shows what that agent may use. Output without an enforced scope is unchanged. Thanks to [@webneers](https://github.com/webneers) for the report (#3607).
+- A background single, parallel or chain run in which nothing happened for 24 hours, such as one waiting for a weekly usage limit to reset, was reported as failed while it was still running, and then as completed when it finished. The runner now updates the run's status at least once an hour. Thanks to [@tuschla](https://github.com/tuschla) (#3615).
+- On Pi 1.11 and later, a required child extension that failed to load from a path with a non-ASCII space, such as a no-break space, was reported without the real error, and an ordinary broken extension in such a folder could block a child whose required extension was fine. Thanks to [@socaseinpoint](https://github.com/socaseinpoint) for the fix (#3584).
 
 ## [0.91.0] - 2026-12-20
 
