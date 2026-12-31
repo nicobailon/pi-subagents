@@ -35,6 +35,8 @@ export interface ParentWake {
 	sendMessage(...args: Parameters<ExtensionAPI["sendMessage"]>): boolean;
 	/** True from an idle wake until its run starts or the session shuts down. Past the deadline it holds only while the parent is busy, which may still be the wake's preflight (for example compacting). */
 	isPending(): boolean;
+	/** Pi's ctx.isIdle(): false while a run or a compaction is active. */
+	isIdle(): boolean;
 	bindSession(ctx: Pick<ExtensionContext, "isIdle" | "sessionManager"> & Partial<Pick<ExtensionContext, "hasUI" | "signal">>): void;
 	agentStarted(): void;
 	/** At agent_end, keeps a user stop (Esc) that the run's signal shows: the signal is gone after agent_end. */
@@ -100,6 +102,7 @@ export function createParentWake(pi: Pick<ExtensionAPI, "sendMessage">, now: () 
 			return false;
 		},
 		isPending: () => reservation().sentAt !== undefined && (reserved() || !ctx.isIdle()),
+		isIdle: () => ctx.isIdle(),
 		bindSession(context) {
 			ctx = context;
 			session = { manager: context.sessionManager, id: context.sessionManager.getSessionId() };

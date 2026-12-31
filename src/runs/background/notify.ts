@@ -181,6 +181,8 @@ export interface CompletionNotifier {
 	messageStarted(message: AgentMessage): void;
 	/** After the user stopped the parent: appends, without a wake, the notices of wakes that have not started. Esc drops those with Pi's queue. */
 	appendQueuedWakes(): void;
+	/** At the end of a run that was not aborted: sends again the wakes Pi queued in the run and dropped with its queue, which it otherwise runs before the run ends. */
+	resendDroppedWakes(): void;
 	/** Replaces a notice that Pi kept in its queue and delivers although appendQueuedWakes() has added it to the context, and gives one Pi delivers while wakes are held the held wording. */
 	messageEnded(message: AgentMessage): { message: AgentMessage } | undefined;
 	/** Adopts wakes a reloaded notifier left queued for the same session manager and session UUID. */
@@ -705,7 +707,7 @@ const swapAction = (content: string, from: string, to: string): string => conten
 // A notice appended after a stop ends with the held action, but was recorded with the usual one.
 const recordedContent = (notice: { content: string }): string => swapAction(notice.content, HELD_COMPLETION_ACTION, COMPLETION_ACTION);
 
-function sendCompletion(pi: Pick<ParentWake, "sendMessage" | "isHeld">, items: PendingCompletion[], unstartedWakes: string[], unansweredCompletions: Map<string, { reminded: boolean }>, updateSettleSubscription: () => void, queuedNotices: Map<string, SubagentNotifyMessage>, recordQueuedNotice: (message: SubagentNotifyMessage) => void, action: CompletionActionText): boolean {
+function sendCompletion(pi: Pick<ParentWake, "sendMessage" | "isHeld"> & Partial<Pick<ParentWake, "isIdle">>, items: PendingCompletion[], unstartedWakes: string[], unansweredCompletions: Map<string, { reminded: boolean }>, updateSettleSubscription: () => void, queuedNotices: Map<string, SubagentNotifyMessage>, recordQueuedNotice: (message: SubagentNotifyMessage, queuedInRun: boolean) => void, action: CompletionActionText): boolean {
 	if (items.length === 0) return true;
 	const details = items.map((item) => item.details);
 	const triggerTurn = items.some((item) => item.triggerTurn);
@@ -731,11 +733,12 @@ function sendCompletion(pi: Pick<ParentWake, "sendMessage" | "isHeld">, items: P
 		updateSettleSubscription();
 	}
 	try {
+		const queuedInRun = pi.isIdle?.() === false;
 		const appended = pi.sendMessage(message, { triggerTurn });
 		// A notice only appended (held, or joining another extension's starting wake) gets no message_start.
 		if (appended && tracked) unstartedWakes.splice(unstartedWakes.lastIndexOf(content), 1);
 		if (tracked && !unstartedWakes.includes(content)) queuedNotices.delete(content);
-		else if (tracked) recordQueuedNotice(message);
+		else if (tracked) recordQueuedNotice(message, queuedInRun);
 		return true;
 	} catch {
 		if (tracked) {
@@ -914,7 +917,7 @@ export function buildCompletionDetails(result: CompletionNotification): Subagent
 }
 
 export default function registerSubagentNotify(
-	pi: Pick<ExtensionAPI, "events"> & Partial<Pick<ExtensionAPI, "on" | "appendEntry">> & Pick<ParentWake, "sendMessage" | "isHeld">,
+	pi: Pick<ExtensionAPI, "events"> & Partial<Pick<ExtensionAPI, "on" | "appendEntry">> & Pick<ParentWake, "sendMessage" | "isHeld"> & Partial<Pick<ParentWake, "isIdle">>,
 	state: Pick<SubagentState, "currentSessionId" | "completionOwnerId">,
 	options: RegisterSubagentNotifyOptions = {},
 ): CompletionNotifier {
@@ -927,6 +930,9 @@ export default function registerSubagentNotify(
 	const batchConfig = resolveCompletionBatchConfig(options.batchConfig);
 	const batchers = new Map<string, CompletionBatcher<PendingCompletion>>();
 	let unstartedWakes: string[] = [];
+	// The unstarted wakes Pi queued in a run rather than started a run with. Pi runs its queue before a run settles,
+	// so at a run's end that was not aborted they were dropped with the queue (the dequeue key, or RPC clear_queue).
+	let queuedInRunWakes: string[] = [];
 	// The notice behind each unstarted wake, so shutdown can still put it in the session.
 	let queuedNotices = new Map<string, SubagentNotifyMessage>();
 	let unansweredCompletions = new Map<string, { reminded: boolean }>();
@@ -944,7 +950,8 @@ export default function registerSubagentNotify(
 
 	// The result file is retired once Pi accepts the notice, so a queued wake lives only in Pi's memory until it starts.
 	// Pi appends the notice at message_end; that later subagent-notify message cancels this entry.
-	const recordQueuedNotice = (message: SubagentNotifyMessage) => {
+	const recordQueuedNotice = (message: SubagentNotifyMessage, queuedInRun: boolean) => {
+		if (queuedInRun) queuedInRunWakes.push(message.content);
 		if (boundSessionId === undefined) return;
 		try {
 			pi.appendEntry?.(PENDING_NOTICE_ENTRY, { message, owner: currentRecordedPid(), sessionId: boundSessionId } satisfies PendingNoticeEntry);
@@ -1059,7 +1066,7 @@ export default function registerSubagentNotify(
 		return completion;
 	};
 
-	// Resend notices recorded in the session that no Pi delivered (at shutdown, or when queued before a crash); the wake is tracked like any other.
+	// Resend notices that no Pi delivered: recorded in the session (at shutdown, or when queued before a crash), or dropped from Pi's queue. The wake is tracked like any other.
 	const replayNotices = (messages: SubagentNotifyMessage[]) => {
 		for (const message of messages) {
 			if (unstartedWakes.includes(message.content)) continue;
@@ -1076,9 +1083,10 @@ export default function registerSubagentNotify(
 				if (!unstartedWakes.includes(message.content)) queuedNotices.delete(message.content);
 			};
 			try {
+				const queuedInRun = pi.isIdle?.() === false;
 				if (pi.sendMessage(message, { triggerTurn: true }) && tracked) release();
 				// Recorded again under this process, so another process opening the session leaves this wake to it.
-				else if (tracked && unstartedWakes.includes(message.content)) recordQueuedNotice(message);
+				else if (tracked && unstartedWakes.includes(message.content)) recordQueuedNotice(message, queuedInRun);
 			} catch (error) {
 				console.error("Failed to resend an undelivered subagent completion notice recorded in the session; the next start retries it:", error);
 				if (tracked) {
@@ -1164,17 +1172,29 @@ export default function registerSubagentNotify(
 			if (message.role !== "custom" || message.customType !== "subagent-notify") return;
 			const index = unstartedWakes.indexOf(message.content as string);
 			if (index !== -1) unstartedWakes.splice(index, 1);
+			const queuedIndex = queuedInRunWakes.indexOf(message.content as string);
+			if (queuedIndex !== -1) queuedInRunWakes.splice(queuedIndex, 1);
 			if (!unstartedWakes.includes(message.content as string)) queuedNotices.delete(message.content as string);
 		},
 		// Only the parent session calls this and messageEnded, so both use the parent's action text.
 		appendQueuedWakes() {
 			const wakes = unstartedWakes.splice(0);
+			queuedInRunWakes = [];
 			for (const content of wakes) {
 				pi.sendMessage({ ...queuedNotice(content), content: swapAction(content, COMPLETION_ACTION, HELD_COMPLETION_ACTION) }, { triggerTurn: false });
 				unansweredCompletions.delete(content);
 			}
 			for (const content of wakes) queuedNotices.delete(content);
 			updateSettleSubscription();
+		},
+		resendDroppedWakes() {
+			const dropped = queuedInRunWakes.splice(0);
+			const messages = dropped.map(queuedNotice);
+			for (const content of dropped) {
+				unstartedWakes.splice(unstartedWakes.lastIndexOf(content), 1);
+				if (!unstartedWakes.includes(content)) queuedNotices.delete(content);
+			}
+			replayNotices(messages);
 		},
 		messageEnded(message) {
 			if (message.role !== "custom" || message.customType !== "subagent-notify" || typeof message.content !== "string") return;
@@ -1213,6 +1233,8 @@ export default function registerSubagentNotify(
 			boundSessionId = sessionId;
 			boundSession = sessionManager;
 			unstartedWakes = wakes;
+			// Pi reloads or switches sessions only between runs, so no adopted wake is queued in a run.
+			queuedInRunWakes = [];
 			unansweredCompletions = unanswered;
 			queuedNotices = notices;
 			const replay = retained?.sessionId !== sessionId
@@ -1245,6 +1267,7 @@ export default function registerSubagentNotify(
 				}
 				queuedNotices.clear();
 				unstartedWakes.length = 0;
+				queuedInRunWakes = [];
 				unansweredCompletions.clear();
 			}
 			unsubscribeSettle?.();

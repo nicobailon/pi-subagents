@@ -326,7 +326,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	// Every notice that wakes the parent goes through parentWake; the watchdog wakes only inside a run.
 	const parentWake = createParentWake(pi);
-	const wakingPi = { events: pi.events, sendMessage: parentWake.sendMessage, isHeld: parentWake.isHeld, on: pi.on, appendEntry: (customType: string, data?: unknown) => pi.appendEntry(customType, data) };
+	const wakingPi = { events: pi.events, sendMessage: parentWake.sendMessage, isHeld: parentWake.isHeld, isIdle: parentWake.isIdle, on: pi.on, appendEntry: (customType: string, data?: unknown) => pi.appendEntry(customType, data) };
 	const supervisorChannel = createNativeSupervisorChannel(pi, state, {
 		// Owner states are created only by scheduled execution, which loads the executor first.
 		getCurrentOwnerStates: () => executor?.getCurrentSupervisorOwnerStates() ?? [],
@@ -1172,6 +1172,9 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			completionNotifier.appendQueuedWakes();
 			const active = activeAsyncJobCount();
 			if (active > 0) ctx.ui.notify(`${active} background subagent run${active === 1 ? " is" : "s are"} still active${slashCommandsEnabled ? " · /subagents stop" : ""}`, "info");
+		} else if (!event.aborted) {
+			// The dequeue key and RPC clear_queue also empty Pi's queue, without a stop.
+			completionNotifier.resendDroppedWakes();
 		}
 		resumeWidgetsAfterCompaction();
 		programStatus.agentSettled();

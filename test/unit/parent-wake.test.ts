@@ -509,6 +509,26 @@ it("gives a result that enters the run the user stopped the held wording", { tim
 	});
 });
 
+it("wakes the parent again for a result the dequeue key dropped from Pi's queue", { timeout: 30_000 }, async () => {
+	await withSdkParent("dequeue", {
+		responses: [() => fauxAssistantMessage(fauxToolCall("busy_tool", {}), { stopReason: "toolUse" }), answer, answer, answer],
+		probe(api, parent) {
+			api.registerTool({ name: "busy_tool", label: "Busy", description: "The user presses the dequeue key while it runs", parameters: Type.Object({}), async execute() {
+				parent.complete("queued-child");
+				// What the TUI's dequeue key and RPC clear_queue do: empty Pi's queue without a stop.
+				parent.session.clearQueue();
+				return { content: [{ type: "text", text: "done" }], details: {} };
+			} });
+		},
+	}, async (parent) => {
+		await parent.session.prompt("Start.");
+		assert.deepEqual(parent.prompts, ["Start.", "custom:subagent-notify"], "the dropped result wakes the idle parent");
+		assert.deepEqual(parent.wording("queued-child"), ["resume"]);
+		await parent.session.prompt("Continue.");
+		assert.deepEqual(parent.wording("queued-child"), ["resume"], "the result is in the conversation once");
+	});
+});
+
 it("composes prior drafts, unresolved supervisor and empty completion safeguards through real SDK", { timeout: 30_000 }, async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-settle-compose-"));
 	const agentDir = path.join(root, "agent");
