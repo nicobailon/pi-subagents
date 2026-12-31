@@ -72,7 +72,7 @@ export function planWorkflowAutoResumes(input: { asyncDirRoot: string; currentSe
 	}
 	let runIds: readonly string[];
 	try {
-		runIds = readRecentTerminalRunIndex(asyncDirRoot, { sessionId: currentSessionId, limit: AUTO_RESUME_SCAN_LIMIT, endedAfter: now - AUTO_RESUME_MAX_AGE_MS });
+		runIds = readRecentTerminalRunIndex(asyncDirRoot, { sessionId: currentSessionId, limit: AUTO_RESUME_SCAN_LIMIT, endedAfter: now - AUTO_RESUME_MAX_AGE_MS, mode: "workflow" });
 	} catch (error) {
 		console.error("Failed to read interrupted workflows for auto-resume:", error);
 		return [];

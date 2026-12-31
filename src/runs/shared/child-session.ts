@@ -222,8 +222,14 @@ function inheritParentProviders(modelRuntime: ModelRuntimeInstance, parentProvid
 
 const CHILD_PROMPT_RUNTIME_EXTENSION_PATH = "<inline:pi-subagents:prompt-runtime>";
 const CHILD_PROMPT_BOUNDARY_EXTENSION_PATH = "<inline:pi-subagents:prompt-boundary>";
-/** Same class as UNICODE_SPACES in pi-coding-agent dist/utils/paths.js, which resolvePath(..., { normalizeUnicodeSpaces: true }) replaces with a space. */
+/** Pi before 1.11 loads an extension from its path with these replaced by a space; later versions keep the path as written. Same class as UNICODE_SPACES in pi-coding-agent dist/utils/paths.js of those versions. */
 const PI_UNICODE_SPACES = new RegExp("[\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]", "g");
+
+/** The file Pi loads for an extension source path. A host without a version counts as an old one. */
+function piExtensionSourcePath(extensionPath: string, piVersion: string | undefined): string {
+	const [major = 0, minor = 0] = (piVersion ?? "").split(".").map(Number);
+	return major > 1 || (major === 1 && minor >= 11) ? extensionPath : extensionPath.replace(PI_UNICODE_SPACES, " ");
+}
 
 /** The prompt runtime filters parent-only context before ambient extensions inspect
  *  the child prompt, and the boundary hook appends the child boundary after every
@@ -272,6 +278,17 @@ function disposeChildSession(session: { readonly sessionId: string; dispose(): v
 	} finally {
 		unregister();
 		if (!released) cleanupSessionResources(session.sessionId);
+	}
+}
+
+type DisposableModelRuntime = ModelRuntimeInstance & { dispose?: () => Promise<void> | void };
+
+async function disposeModelRuntime(modelRuntime: DisposableModelRuntime | undefined): Promise<void> {
+	if (typeof modelRuntime?.dispose !== "function") return;
+	try {
+		await modelRuntime.dispose();
+	} catch {
+		/* best effort */
 	}
 }
 
@@ -503,6 +520,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 	const loadPiCodingAgent = options.loadPiCodingAgent ?? loadHostPiCodingAgent;
 	const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5_000;
 	let runtime: ReturnType<PiCodingAgentModule["ModelRuntime"]["create"]> | undefined;
+	let sharedRuntimeUsers = 0;
 	const live = new Map<ChildSession, string | undefined>();
 	/** Extension shutdowns still running for disposed children; `dispose()` waits for them. */
 	const shutdowns = new Set<Promise<void>>();
@@ -531,7 +549,11 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			...shutdowns,
 			...[...mcpWaits.values()].filter((wait) => matches(wait.parent)).map((wait) => wait.ready),
 		]);
-		if (live.size === 0) runtime = undefined;
+		if (live.size === 0 && sharedRuntimeUsers === 0) {
+			const retired = runtime;
+			runtime = undefined;
+			if (retired) await retired.then((resolved) => disposeModelRuntime(resolved as DisposableModelRuntime), () => {});
+		}
 	};
 	return {
 		async create(launch) {
@@ -542,9 +564,34 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			const builtinMcpTools = launch.builtinMcpTools ?? [];
 			let readinessTool: ToolDefinition | undefined;
 			const builtinMcp = builtinMcpTools.length ? selectedBuiltinMcpExtension(pi, builtinMcpTools, () => readinessTool) : undefined;
-			const modelRuntime = launch.parentProviderRegistry
-				? await pi.ModelRuntime.create()
-				: await sharedRuntime(pi);
+			const ownsModelRuntime = Boolean(launch.parentProviderRegistry);
+			let holdsSharedRuntime = false;
+			let modelRuntime: ModelRuntimeInstance;
+			if (ownsModelRuntime) {
+				modelRuntime = await pi.ModelRuntime.create();
+			} else {
+				sharedRuntimeUsers += 1;
+				holdsSharedRuntime = true;
+				try {
+					modelRuntime = await sharedRuntime(pi);
+				} catch (error) {
+					sharedRuntimeUsers -= 1;
+					holdsSharedRuntime = false;
+					throw error;
+				}
+			}
+			let runtimeReleased = false;
+			const releaseModelRuntime = async (): Promise<void> => {
+				if (runtimeReleased) return;
+				runtimeReleased = true;
+				if (holdsSharedRuntime) {
+					holdsSharedRuntime = false;
+					sharedRuntimeUsers -= 1;
+					return;
+				}
+				if (ownsModelRuntime) await disposeModelRuntime(modelRuntime as DisposableModelRuntime);
+			};
+			try {
 			const agentDir = getAgentDir();
 			const commands = launch.runtime.runId && launch.runtime.agent && launch.runtime.childIndex !== undefined
 				&& launch.tools?.includes("bash") && launch.tools.includes(CHILD_COMMAND_TOOL)
@@ -580,10 +627,10 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			const requiredExtensionIdentity = createRequiredChildExtensionIdentity(requiredPaths);
 			const resolvedExtensionPaths = new Map<string, string>();
 			// Pi reports failures by source path, without resolvedPath. A source Pi never loaded is classified by the
-			// file it names, after Pi's Unicode-space normalization. A required extension that failed under an
+			// file it names, after the Unicode-space normalization of older Pi versions. A required extension that failed under an
 			// unmatched spelling is still rejected by the missing-identity check after loading.
 			const isRequiredSource = (extensionPath: string) => requiredPaths.size > 0 && requiredExtensionIdentity(
-				resolvedExtensionPaths.get(extensionPath) ?? extensionPath.replace(PI_UNICODE_SPACES, " "),
+				resolvedExtensionPaths.get(extensionPath) ?? piExtensionSourcePath(extensionPath, pi.VERSION),
 			) !== undefined;
 			const loader = new pi.DefaultResourceLoader({
 				cwd: launch.cwd,
@@ -623,7 +670,11 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				} catch (error) {
 					launch.onExtensionError?.({ extensionPath: "<session>", event: "session_shutdown", error });
 				} finally {
-					disposeChildSession(session);
+					try {
+						disposeChildSession(session);
+					} finally {
+						await releaseModelRuntime();
+					}
 				}
 			};
 			let inheritedProviders = new Set<string>();
@@ -775,7 +826,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 						const shutdownDone = shutdown();
 						pending = shutdownDone;
 						shutdowns.add(shutdownDone);
-						void shutdownDone.finally(() => shutdowns.delete(shutdownDone));
+						void shutdownDone.then(() => shutdowns.delete(shutdownDone), () => shutdowns.delete(shutdownDone));
 					}
 					return pending;
 				},
@@ -790,6 +841,10 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			};
 			live.set(child, launch.parentSessionFile);
 			return child;
+			} catch (error) {
+				await releaseModelRuntime();
+				throw error;
+			}
 		},
 		async dispose() {
 			globalDisposals += 1;

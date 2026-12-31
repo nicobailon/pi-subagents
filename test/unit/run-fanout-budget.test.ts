@@ -16,6 +16,9 @@ import {
 import { resolveMaxSubagentSpawnsPerRun, type AsyncStatus } from "../../src/shared/types.ts";
 import { listAsyncRuns, summarizeAsyncStatus } from "../../src/runs/background/async-status.ts";
 import { createNestedRoute, writeNestedEvent } from "../../src/runs/shared/nested-events.ts";
+import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
+import { createChildSafeState } from "../../src/extension/fanout-child.ts";
+import { makeMinimalCtx } from "../support/helpers.ts";
 
 const directories: string[] = [];
 const externalDirectories: string[] = [];
@@ -114,6 +117,44 @@ describe("run fan-out budget", () => {
 		assert.equal(summary?.nestedChildren?.[0]?.id, "nested-child");
 		assert.equal(summary?.steps[0]?.children?.[0]?.id, "nested-child");
 		assert.ok(summary?.nestedWarnings?.some((warning) => warning.includes("Run fan-out status unavailable")));
+	});
+
+	it("does not print a stale run fan-out snapshot for an async workflow dispatch", async () => {
+		const executor = createSubagentExecutor({
+			pi: { events: { emit() {}, on() { return () => {}; } }, getSessionName() { return "parent"; } } as never,
+			state: createChildSafeState(),
+			config: { maxSubagentDepth: 2, control: {}, intercomBridge: {}, missions: false } as never,
+			asyncByDefault: false,
+			tempArtifactsDir: os.tmpdir(),
+			getSubagentSessionRoot: () => os.tmpdir(),
+			expandTilde: (value) => value,
+			discoverAgents: () => ({ agents: [] }),
+		});
+		const result = await executor.execute(
+			"async-fanout-stale",
+			{ workflowScript: "return 1;", async: true, mission: false },
+			new AbortController().signal,
+			undefined,
+			makeMinimalCtx(os.tmpdir()) as never,
+		);
+		assert.notEqual(result.isError, true, result.content[0]?.type === "text" ? result.content[0].text : "async workflow failed");
+		const text = result.content.find((item) => item.type === "text")?.text ?? "";
+		assert.doesNotMatch(text, /Run fan-out: 0\/\d+ used/);
+		assert.equal(result.details.runFanoutBudget, undefined);
+		const asyncDir = result.details.asyncDir;
+		assert.ok(asyncDir);
+		directories.push(asyncDir);
+		const terminalStates = ["complete", "failed", "stopped", "rejected"];
+		let lastState: string | undefined;
+		for (const deadline = Date.now() + 5_000; Date.now() < deadline;) {
+			try {
+				const status = JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf-8")) as { state?: string };
+				lastState = status.state;
+				if (terminalStates.includes(status.state ?? "")) break;
+			} catch {}
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		assert.ok(terminalStates.includes(lastState ?? ""), `expected a terminal workflow state, last saw ${lastState ?? "none"}`);
 	});
 
 	it("persists claims and rejects the responsible next path at the exact cap", () => {
