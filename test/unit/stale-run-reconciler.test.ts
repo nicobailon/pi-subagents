@@ -97,12 +97,16 @@ describe("async stale-run reconciliation", () => {
 			assert.equal(alive.result.repaired, false);
 			assert.equal(alive.status.workflow.stopCause, undefined);
 
-			const staleAlive = reconcile("wf-stale-alive", workflowStatus("wf-stale-alive"), { kill: () => true, staleAlivePidMs: 500 });
+			// A live but stale runner is failed a minute after it was first seen stale.
+			assert.equal(reconcile("wf-stale-alive", workflowStatus("wf-stale-alive"), { kill: () => true, staleAlivePidMs: 500 }).status.state, "running");
+			const staleAlive = reconcile("wf-stale-alive", workflowStatus("wf-stale-alive"), { kill: () => true, staleAlivePidMs: 500, now: () => 62_000 });
 			assert.equal(staleAlive.status.state, "failed");
 			assert.equal(staleAlive.status.workflow.stopCause, undefined);
 			assert.match(staleAlive.result.message ?? "", /^Async runner PID 4242 is still live; status has not updated/);
 
-			const staleUnknown = reconcile("wf-stale-unknown", workflowStatus("wf-stale-unknown", { pidNamespaceScope: "pid:[container]" }), { kill: () => { throw errno("ESRCH"); }, staleAlivePidMs: 500 });
+			const unknownOptions = { kill: () => { throw errno("ESRCH"); }, staleAlivePidMs: 500 };
+			assert.equal(reconcile("wf-stale-unknown", workflowStatus("wf-stale-unknown", { pidNamespaceScope: "pid:[container]" }), unknownOptions).status.state, "running");
+			const staleUnknown = reconcile("wf-stale-unknown", workflowStatus("wf-stale-unknown", { pidNamespaceScope: "pid:[container]" }), { ...unknownOptions, now: () => 62_000 });
 			assert.equal(staleUnknown.status.state, "failed");
 			assert.equal(staleUnknown.status.workflow.stopCause, undefined);
 			assert.match(staleUnknown.result.message ?? "", /cannot be probed from this process/);
@@ -182,10 +186,11 @@ describe("async stale-run reconciliation", () => {
 				const resultPath = path.join(resultsDir, `${runId}.json`);
 				assert.equal(fs.existsSync(resultPath), scenario.immediate, scenario.name);
 				if (!scenario.immediate) {
-					const stale = reconcileAsyncRun(asyncDir, { ...options, staleAlivePidMs: 1000, now: () => now + 2000 });
+					assert.equal(reconcileAsyncRun(asyncDir, { ...options, staleAlivePidMs: 1000, now: () => now + 2000 }).repaired, false, scenario.name);
+					const stale = reconcileAsyncRun(asyncDir, { ...options, staleAlivePidMs: 1000, now: () => now + 62_000 });
 					assert.equal(stale.repaired, true, scenario.name);
 					assert.equal(stale.status?.state, "failed", scenario.name);
-					assert.match(stale.message ?? "", /status has not updated for 2100ms.*PID ownership is unverified/);
+					assert.match(stale.message ?? "", /status has not updated for 62100ms.*PID ownership is unverified/);
 				}
 				const receipt = fs.readFileSync(resultPath, "utf-8");
 				assert.equal(JSON.parse(receipt).state, "failed");
@@ -225,16 +230,18 @@ describe("async stale-run reconciliation", () => {
 			assert.equal(result.status?.state, "running");
 			assert.equal(JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf-8")).state, "running");
 
-			const stale = reconcileAsyncRun(asyncDir, {
+			const staleAt = (now: number) => reconcileAsyncRun(asyncDir, {
 				kill: () => { throw errno("ESRCH"); },
 				pidNamespaceScope: () => "pid:[observer]",
 				staleAlivePidMs: 5000,
-				now: () => 7000,
+				now: () => now,
 			});
+			assert.equal(staleAt(7000).repaired, false);
+			const stale = staleAt(67_000);
 
 			assert.equal(stale.repaired, true);
 			assert.equal(stale.status?.state, "failed");
-			assert.match(stale.message ?? "", /PID 1404 cannot be probed from this process; status has not updated for 6000ms/);
+			assert.match(stale.message ?? "", /PID 1404 cannot be probed from this process; status has not updated for 66000ms/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
@@ -919,12 +926,12 @@ describe("async stale-run reconciliation", () => {
 		}
 	});
 
-	it("fails a stale run when a live pid has not updated beyond the stale threshold", () => {
+	it("gives a live runner whose status went stale a minute to write it before failing the run", () => {
 		const root = tempRoot("pi-stale-live-pid-");
 		try {
 			const asyncDir = path.join(root, "run-reused-pid");
 			const resultsDir = path.join(root, "results");
-			writeStatus(asyncDir, {
+			const status = {
 				runId: "run-reused-pid",
 				mode: "single",
 				state: "running",
@@ -932,18 +939,23 @@ describe("async stale-run reconciliation", () => {
 				startedAt: 1000,
 				lastUpdate: 1000,
 				steps: [{ agent: "worker", status: "running", startedAt: 1000 }],
-			});
+			};
+			writeStatus(asyncDir, status);
+			const reconcileAt = (now: number) => reconcileAsyncRun(asyncDir, { resultsDir, kill: () => true, now: () => now, staleAlivePidMs: 1000 });
 
-			const result = reconcileAsyncRun(asyncDir, {
-				resultsDir,
-				kill: () => true,
-				now: () => 5000,
-				staleAlivePidMs: 1000,
-			});
+			// The machine wakes after a long sleep and a Pi looks before the runner's timer has run again.
+			assert.equal(reconcileAt(5000).status?.state, "running");
+			// The runner writes its status a second later; a later stale sighting starts its own minute.
+			writeStatus(asyncDir, { ...status, lastUpdate: 6000 });
+			assert.equal(reconcileAt(8000).status?.state, "running");
+			assert.equal(reconcileAt(67_999).status?.state, "running");
+			assert.equal(fs.existsSync(path.join(resultsDir, "run-reused-pid.json")), false);
 
+			// A hung or PID-reused runner that never writes is failed a minute after it was first seen stale.
+			const result = reconcileAt(68_000);
 			assert.equal(result.repaired, true);
 			assert.equal(result.status?.state, "failed");
-			assert.match(result.message ?? "", /PID .* is still live; status has not updated/);
+			assert.match(result.message ?? "", /PID 12345 is still live; status has not updated for 62000ms/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
