@@ -126,7 +126,7 @@ describe("Herdr placement on this machine (machine 'local' in Herdr)", { skip: p
 		assert.deepEqual(requests.filter((request) => request.method === "pane.close").map((request) => request.params.pane_id), ["p1"], "cleanup closes only the child's own pane");
 
 		requests.length = 0; results["session.snapshot"] = snapshot([...userTabs, ...ownTabs(HERDR_MAX_OWNED_PANES)]);
-		await assert.rejects(launch("run_parent_ws_02"), /pane limit of 20 is reached/u);
+		await assert.rejects(launch("run_parent_ws_02"), /20 subagent-… tabs are already open in this Herdr workspace; close finished ones with subagent_dismiss/u);
 		results["session.snapshot"] = snapshot([], [{ workspace_id: "w2" }]);
 		await assert.rejects(launch("run_parent_ws_03"), /this Pi's Herdr workspace w1, but the Herdr server no longer lists that workspace/u);
 		assert.deepEqual(requests.filter((request) => request.method === "tab.create" || request.method === "workspace.create"), []);

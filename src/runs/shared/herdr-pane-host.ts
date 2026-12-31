@@ -51,7 +51,9 @@ export async function provisionHerdrPane(client: HerdrRpcClient, cwd: string, ru
 			const cwdWorkspaceIds = new Set(panes.filter((item) => item.cwd === cwd || item.foreground_cwd === cwd).map((item) => item.workspace_id).filter((id): id is string => typeof id === "string")), cwdWorkspaces = workspaces.filter((item) => typeof item.workspace_id === "string" && cwdWorkspaceIds.has(item.workspace_id));
 			const selected = owned[0] ?? (cwdWorkspaces.length === 1 ? cwdWorkspaces[0] : undefined); selectedId = selected ? idOf(selected, "workspace_id") : undefined; actual = selectedId ? panes.filter((pane) => pane.workspace_id === selectedId).length : 0;
 		}
-		if (actual >= HERDR_MAX_OWNED_PANES) throw new Error(`Herdr workspace pane limit of ${HERDR_MAX_OWNED_PANES} is reached; close an existing pane before launching another placed run.`);
+		if (actual >= HERDR_MAX_OWNED_PANES) throw new Error(parentWorkspaceId === undefined
+			? `Herdr workspace pane limit of ${HERDR_MAX_OWNED_PANES} is reached; close an existing pane before launching another placed run.`
+			: `${HERDR_MAX_OWNED_PANES} ${HERDR_TAB_LABEL_PREFIX}… tabs are already open in this Herdr workspace; close finished ones with subagent_dismiss before launching another.`);
 		const env = environment ?? { [HERDR_PI_MODE_ENV]: "1", [HERDR_PI_RUN_ENV]: runId, [HERDR_PI_RUNTIME_DIR_ENV]: runtimeDir };
 		if (selectedId) { const tab = parseHerdrCreated(await client.call("tab.create", { workspace_id: selectedId, cwd, label: `${HERDR_TAB_LABEL_PREFIX}${runId.slice(-8)}`, env, focus: false }), "tab_created"); return { workspaceId: selectedId, tabId: tab.tabId, paneId: tab.paneId }; }
 		const workspace = parseHerdrCreated(await client.call("workspace.create", { cwd, label: ownedLabel, env, focus: false }), "workspace_created"); return { workspaceId: workspace.workspaceId!, tabId: workspace.tabId, paneId: workspace.paneId };
