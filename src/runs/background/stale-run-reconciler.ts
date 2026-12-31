@@ -130,6 +130,12 @@ function regularFileExists(filePath: string): boolean {
 	}
 }
 
+/** A run's published result, if its runner wrote one. A runner publishes it before its final status. */
+export function publishedResultPath(runId: string, sessionId: string | undefined, resultsDir: string = DIRS.results): string | undefined {
+	const resultPath = resultFilePath(resultsDir, runId);
+	return (sessionId ? resultPayloadPathForSessionRun(resultsDir, sessionId, runId) : undefined) ?? (regularFileExists(resultPath) ? resultPath : undefined);
+}
+
 function readResultRepairData(resultPath: string): ResultRepairData | undefined {
 	try {
 		const data = JSON.parse(fs.readFileSync(resultPath, "utf-8")) as { success?: boolean; state?: string; exitCode?: number; error?: unknown; results?: unknown };
@@ -528,9 +534,7 @@ export function reconcileAsyncRun(asyncDir: string, options: ReconcileAsyncRunOp
 	const runId = effectiveStatus.runId || path.basename(asyncDir);
 	const resultsDir = options.resultsDir ?? DIRS.results;
 	const resultPath = resultFilePath(resultsDir, runId);
-	const existingResultPath = effectiveStatus.sessionId
-		? resultPayloadPathForSessionRun(resultsDir, effectiveStatus.sessionId, runId) ?? (regularFileExists(resultPath) ? resultPath : undefined)
-		: regularFileExists(resultPath) ? resultPath : undefined;
+	const existingResultPath = publishedResultPath(runId, effectiveStatus.sessionId, resultsDir);
 	const staleAfterMs = options.staleAlivePidMs ?? 24 * 60 * 60 * 1000;
 	const lastUpdate = effectiveStatus.lastUpdate ?? effectiveStatus.startedAt;
 	const observedScope = options.pidNamespaceScope ? options.pidNamespaceScope() : currentPidNamespaceScope();

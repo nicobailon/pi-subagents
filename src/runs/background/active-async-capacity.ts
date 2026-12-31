@@ -5,7 +5,7 @@ import { writePrivateAtomicJson } from "../../shared/atomic-json.ts";
 import { DEFAULT_FILE_SYSTEM_RETRY_DELAYS_MS, waitForFileSystemRetry } from "../../shared/file-system-retry.ts";
 import { TEMP_ROOT_DIR, type ActiveAsyncCapacitySnapshot, type AsyncStatus } from "../../shared/types.ts";
 import { readStatus } from "../../shared/utils.ts";
-import { checkPidLiveness, checkRecordedPidLiveness, type PidLiveness } from "./stale-run-reconciler.ts";
+import { checkPidLiveness, checkRecordedPidLiveness, publishedResultPath, type PidLiveness } from "./stale-run-reconciler.ts";
 import { currentBootId } from "./boot-id.ts";
 import { currentPidNamespaceScope } from "./pid-namespace.ts";
 import { readProcessTerminal } from "./process-terminal.ts";
@@ -550,7 +550,9 @@ export function transferActiveAsyncCapacity(
 		const claimed = withSlotClaim(dir, () => {
 			const current = matchingOwner(dir, source);
 			const status = readStatus(source.asyncDir);
-			if (!current || !status || status.runId !== input.sourceRunId || status.state === "queued" || status.state === "running") {
+			// A source that published its result is finished even while its status still says running.
+			const sourceLive = status?.state === "queued" || (status?.state === "running" && !publishedResultPath(input.sourceRunId, status.sessionId));
+			if (!current || !status || status.runId !== input.sourceRunId || sourceLive) {
 				throw new Error(`Active async capacity source '${input.sourceRunId}' is not transferable.`);
 			}
 			const next: ActiveAsyncCapacityOwner = {
