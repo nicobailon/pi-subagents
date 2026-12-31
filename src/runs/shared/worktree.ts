@@ -11,6 +11,7 @@ import { PROJECT_SUBAGENTS_RELATIVE_DIR } from "../../shared/artifacts.ts";
 import { getAgentDir } from "../../shared/utils.ts";
 import type { DeletedIgnoredFiles, ManagedWorktreeProvider, ParallelHandoffCleanupTask, WorktreeNaming, WorktreeProvider } from "../../shared/types.ts";
 import { formatIgnoredFileList } from "./kept-branch-text.ts";
+import { formatShellCommand } from "../../inspectors/shell-command.ts";
 
 export const DEFAULT_WORKTREE_PROVIDER: WorktreeProvider = "auto";
 export const DEFAULT_WORKTREE_BASE_REF = "HEAD";
@@ -1311,7 +1312,9 @@ function cleanupSingleWorktree(
 		if ("error" in listed) return { ...preservedWorktreeTask(worktree, "cleanup safety check failed"), errors: [...errors, `cleanup refused: ${listed.error}`] };
 		ignored = listed.paths;
 		if (ignored.length > 0 && intent.kind === "preserve" && setup.keepIgnoredFiles) {
-			const reason = `worktreeKeepIgnoredFiles kept this worktree because it holds Git-ignored files ${formatIgnoredFileList(capIgnoredPaths(ignored))}; copy what you need, then remove it with subagent_worktree op "discard" and this handoff's path`;
+			// Discard would remove every preserved worktree of the handoff, so name the command for this one tree only.
+			const remove = formatShellCommand("git", ["-C", setup.cwd, "worktree", "remove", "--force", worktree.path]);
+			const reason = `worktreeKeepIgnoredFiles kept this worktree because it holds Git-ignored files ${formatIgnoredFileList(capIgnoredPaths(ignored))}; copy what you need, then remove only this worktree with: ${remove} (its branch stays, since it may hold the child's commits)`;
 			return { ...preservedWorktreeTask(worktree, reason), ...(errors.length ? { errors } : {}) };
 		}
 	}

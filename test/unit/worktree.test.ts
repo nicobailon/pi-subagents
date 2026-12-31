@@ -1299,34 +1299,44 @@ process.stdout.write("corrupt external diff output\\n");
 		}
 	});
 
-	it("keeps a worktree holding Git-ignored files when worktreeKeepIgnoredFiles is set, until it is discarded", async () => {
-		const repoDir = createRepo("pi-worktree-keep-ignored-");
+	it("keeps a worktree holding Git-ignored files when worktreeKeepIgnoredFiles is set, with a removal command for that tree only", async () => {
+		const repoDir = createRepo("pi-worktree keep'ignored-");
 		fs.appendFileSync(path.join(repoDir, ".git", "info", "exclude"), "\n*.log\n");
 		let setup: WorktreeSetup | undefined;
 		try {
-			setup = await createWorktrees(repoDir, "keep-ignored", 1, { provider: "native", keepIgnoredFiles: true });
-			const worktree = setup.worktrees[0]!;
-			const notes = path.join(worktree.path, "notes.log");
-			fs.writeFileSync(notes, "the child's notes\n", "utf-8");
-			const diffs = diffWorktrees(setup, ["worker"], path.join(repoDir, "artifacts", "patches"));
+			setup = await createWorktrees(repoDir, "keep-ignored", 2, { provider: "native", keepIgnoredFiles: true });
+			const [first, sibling] = setup.worktrees as [WorktreeSetup["worktrees"][number], WorktreeSetup["worktrees"][number]];
+			for (const worktree of setup.worktrees) fs.writeFileSync(path.join(worktree.path, "notes.log"), "the child's notes\n", "utf-8");
+			const diffs = diffWorktrees(setup, ["worker", "worker"], path.join(repoDir, "artifacts", "patches"));
 			const handoff = {
-				manifestPath: path.join(repoDir, "artifacts", "handoff.json"), runId: "run-keep", mode: "single" as const, source: "async" as const,
-				cwd: repoDir, stepIndex: 0, flatStartIndex: 0, setup, diffs, results: [{ agent: "worker", status: "completed" as const, summary: "done" }],
+				manifestPath: path.join(repoDir, "artifacts", "handoff.json"), runId: "run-keep", mode: "parallel" as const, source: "async" as const,
+				cwd: repoDir, stepIndex: 0, flatStartIndex: 0, setup, diffs,
+				results: [{ agent: "worker", status: "completed" as const, summary: "done" }, { agent: "worker", status: "completed" as const, summary: "done" }],
 			};
 			writeParallelHandoffGroup(handoff);
 
 			const kept = cleanupWorktrees(setup, { kind: "preserve", capturedDiffs: diffs, handoffManifestPath: handoff.manifestPath });
 			assert.equal(kept.state, "partial");
-			assert.equal(kept.tasks[0]?.preserved, true);
-			assert.match(kept.tasks[0]?.reason ?? "", /^worktreeKeepIgnoredFiles kept this worktree because it holds Git-ignored files \["notes\.log"\]; .*subagent_worktree op "discard"/);
-			assert.equal(fs.readFileSync(notes, "utf-8"), "the child's notes\n");
+			assert.ok(kept.tasks.every((task) => task.preserved && !task.worktreeRemoved));
+			const reason = kept.tasks[0]?.reason ?? "";
+			assert.match(reason, /^worktreeKeepIgnoredFiles kept this worktree because it holds Git-ignored files \["notes\.log"\]; copy what you need, then remove only this worktree with: .+ \(its branch stays, since it may hold the child's commits\)$/);
+			assert.doesNotMatch(reason, /discard|branch -D/);
 			writeParallelHandoffGroup({ ...handoff, cleanup: kept });
+
+			if (process.platform !== "win32") {
+				const command = reason.match(/remove only this worktree with: (.+) \(its branch stays/)![1]!;
+				const run = spawnSync("sh", ["-c", command], { encoding: "utf-8" });
+				assert.equal(run.status, 0, run.stderr);
+				assert.equal(fs.existsSync(first.path), false);
+				assert.notEqual(git(repoDir, ["branch", "--list", first.branch]), "");
+				assert.equal(fs.readFileSync(path.join(sibling.path, "notes.log"), "utf-8"), "the child's notes\n");
+			}
 
 			const discarded = discardPreservedWorktrees(handoff.manifestPath, { kind: "confirmed" });
 			setup = undefined;
-			assert.equal(fs.existsSync(worktree.path), false);
-			assert.ok(discarded.text.includes(`Cleanup deleted Git-ignored files with worktree ${JSON.stringify(worktree.path)}: ["notes.log"].`), discarded.text);
-			assert.deepEqual(discarded.manifest.groups[0]?.cleanup.tasks[0]?.deletedIgnoredFiles, { paths: ["notes.log"] });
+			assert.equal(fs.existsSync(sibling.path), false);
+			assert.ok(discarded.text.includes(`Cleanup deleted Git-ignored files with worktree ${JSON.stringify(sibling.path)}: ["notes.log"].`), discarded.text);
+			assert.deepEqual(discarded.manifest.groups[0]?.cleanup.tasks[1]?.deletedIgnoredFiles, { paths: ["notes.log"] });
 		} finally {
 			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
 			cleanupRepo(repoDir);
