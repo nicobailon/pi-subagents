@@ -8,13 +8,14 @@ import { acquireActiveAsyncCapacity, ActiveAsyncCapacityError, getActiveAsyncCap
 import { ACTIVE_RUN_INDEX_DIR, updateActiveRunIndex } from "../../src/runs/background/active-run-index.ts";
 import { resolveAsyncResumeTarget } from "../../src/runs/background/async-resume.ts";
 import { consumeSteerRequests, consumeStopRequestPayload, interruptRequestPath } from "../../src/runs/background/control-channel.ts";
-import { removeResultIndex, resultFilePath, writeAsyncResultFile } from "../../src/runs/background/result-files.ts";
+import { removeResultIndex, resultFilePath, withResultRunLease, writeAsyncResultFile } from "../../src/runs/background/result-files.ts";
 import { TERMINAL_RUN_INDEX_DIR } from "../../src/runs/background/terminal-run-index.ts";
 import { listAsyncRuns } from "../../src/runs/background/async-status.ts";
 import { readProcessTerminal } from "../../src/runs/background/process-terminal.ts";
 import { reconcileAsyncRun } from "../../src/runs/background/stale-run-reconciler.ts";
 import { inspectSubagentStatus } from "../../src/runs/background/run-status.ts";
 import { createSubagentExecutor, steerWorkflowChildByKey } from "../../src/runs/foreground/subagent-executor.ts";
+import { stopAsyncRun } from "../../src/runs/foreground/async-stop-action.ts";
 import { resolveExternalCliRunnerStatus } from "../../src/runs/shared/external-cli-contract.ts";
 import { steerWorkflowForegroundTarget } from "../../src/runs/foreground/workflow-foreground-steering.ts";
 import { ASYNC_DIR, RESULTS_DIR, type ForegroundChildControl, type ForegroundSteerInput, type SubagentState } from "../../src/shared/types.ts";
@@ -957,6 +958,34 @@ describe("async interrupt action", () => {
 			const next = acquireActiveAsyncCapacity({ sessionId: "session", limit: 1, runId: `${runId}-next`, kind: "runner", asyncDir: `${asyncDir}-next` });
 			assert.equal(next.owner.runId, `${runId}-next`);
 			assert.equal(next.rollback(), true);
+		} finally {
+			cleanup(runId, asyncDir);
+		}
+	});
+
+	it("refuses to stop a paused run while another process holds its result lease, then stops it once released", () => {
+		const state = createState();
+		state.currentSessionId = "session";
+		const runId = `stop-paused-leased-${Date.now().toString(36)}`;
+		const asyncDir = createPausedAsync(state, runId);
+		const resultPath = resultFilePath(RESULTS_DIR, runId);
+		const location = { asyncDir, resolvedId: runId };
+		try {
+			writeJson(path.join(asyncDir, "process-terminal.json"), observedProof(runId, "runner-a"));
+			writeJson(path.join(asyncDir, "control", "stop-inbox-closed.json"), { version: 1, closedAt: Date.now() });
+			const pausedResult = fs.readFileSync(resultPath, "utf-8");
+
+			const blocked = withResultRunLease(RESULTS_DIR, runId, () => stopAsyncRun(state, runId, () => true, location));
+			assert.equal(blocked?.isError, true);
+			assert.match(text(blocked!), /Failed to stop async run/);
+			assert.equal(JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf-8")).state, "paused");
+			assert.equal(fs.readFileSync(resultPath, "utf-8"), pausedResult);
+
+			const stopped = stopAsyncRun(state, runId, () => true, location);
+			assert.equal(stopped?.isError, undefined);
+			assert.match(text(stopped!), /Stopped paused async run/);
+			assert.equal(JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf-8")).state, "stopped");
+			assert.equal(JSON.parse(fs.readFileSync(resultPath, "utf-8")).state, "stopped");
 		} finally {
 			cleanup(runId, asyncDir);
 		}
