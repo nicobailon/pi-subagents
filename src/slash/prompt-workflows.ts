@@ -27,8 +27,7 @@ const RESERVED_COMMAND_NAMES = new Set([
 	"chain",
 	"parallel",
 	"run-chain",
-	"subagents-doctor",
-	"subagents-models",
+	"subagents",
 ]);
 
 function readPromptFiles(cwd: string): string[] {

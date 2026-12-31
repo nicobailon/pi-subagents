@@ -221,7 +221,7 @@ function modelWarning(ctx: ManagementContext, model: string | undefined): string
 	if (!model) return undefined;
 	const found = ctx.modelRegistry.getAvailable().some((m) => `${m.provider}/${m.id}` === model || m.id === model);
 	if (found) return undefined;
-	return `Warning: model '${model}' is not in the current model registry. /subagents-models lists valid provider/id selectors; use the exact provider/id form (bare ids resolve only when unique).`;
+	return `Warning: model '${model}' is not in the current model registry. /subagents models lists valid provider/id selectors; use the exact provider/id form (bare ids resolve only when unique).`;
 }
 
 function skillsWarning(cwd: string, agent: Pick<AgentConfig, "skills" | "skillPath" | "filePath">): string | undefined {

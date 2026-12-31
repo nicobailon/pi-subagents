@@ -44,7 +44,7 @@ interface AsyncJobTrackerOptions {
 	widgetEnabled?: boolean;
 	widgetCollapsed?: boolean;
 	widgetLayout?: AsyncWidgetLayout;
-	/** `/subagents-fleet` is registered, so the expanded widget's cut-off line may name it. */
+	/** `/subagents fleet` is registered, so the expanded widget's cut-off line may name it. */
 	fleetCommand?: boolean;
 	platform?: NodeJS.Platform;
 	onJobTerminal?: (job: AsyncJobState) => void;

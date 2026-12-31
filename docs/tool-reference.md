@@ -1,6 +1,6 @@
 # Tool reference
 
-pi-subagents gives the model nine tools to start and manage child agents, and more tools for the rarely used features. Most users ask in plain language or use slash commands; this page is for looking up what a tool takes. Inside Pi, `/subagents-guide tool-reference` shows this page.
+pi-subagents gives the model nine tools to start and manage child agents, and more tools for the rarely used features. Most users ask in plain language or use slash commands; this page is for looking up what a tool takes. Inside Pi, `/subagents guide tool-reference` shows this page.
 
 Rules that hold for every tool:
 
@@ -50,7 +50,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: { 
 | `task` | string | agent default | The child starts cold: goal, paths, what to return. |
 | `tasks` | array of `{ agent, task, cwd?, model?, label? }`, at least 1 | - | Children that run in parallel; their results come back in order. Use `label` inside each item to name that child. Excludes top-level `agent` and `task`. An item without `model` takes the top-level `model`, else falls back as `model` below. With `workflow-scripts` disabled, see [Chain and tasks without workflow scripts](configuration.md#chain-and-tasks-without-workflow-scripts). |
 | `cwd` | string | session cwd | The child's working directory. With `options.machine`, the directory on that machine. |
-| `model` | string | the agent's model, else this session's | The agent's model comes from its frontmatter, `subagents.agentOverrides` or `subagents.defaultModel`; an external CLI agent ignores `subagents.defaultModel` and, without its own model, uses its CLI's default. An exact `provider/id`; bare ids resolve only if unique, and agent names are not model ids. An unknown or ambiguous model fails with up to 5 closest registry ids to copy; `/subagents-models` lists them all. A suffix such as `provider/id:high` (`off/minimal/low/medium/high/xhigh/max`) overrides the agent's thinking level. On the `claude-code` and `claude-code-writer` adapters the model is Claude Code's own alias or id, and the same suffix becomes its `--effort`, bounded by `subagents.maxThinking` and by an enforced `subagents.modelScope`. |
+| `model` | string | the agent's model, else this session's | The agent's model comes from its frontmatter, `subagents.agentOverrides` or `subagents.defaultModel`; an external CLI agent ignores `subagents.defaultModel` and, without its own model, uses its CLI's default. An exact `provider/id`; bare ids resolve only if unique, and agent names are not model ids. An unknown or ambiguous model fails with up to 5 closest registry ids to copy; `/subagents models` lists them all. A suffix such as `provider/id:high` (`off/minimal/low/medium/high/xhigh/max`) overrides the agent's thinking level. On the `claude-code` and `claude-code-writer` adapters the model is Claude Code's own alias or id, and the same suffix becomes its `--effort`, bounded by `subagents.maxThinking` and by an enforced `subagents.modelScope`. |
 | `context` | `fresh \| fork` | config or agent default, else `fresh` | `fork`: the child gets this chat. An explicit value wins. When omitted, [`defaultSubagentContext`](configuration.md#defaultsubagentcontext) wins over the agent's `defaultContext`, and an implicit fork falls back to fresh when the parent has no persisted session and leaf yet. An explicit fork never falls back. The packaged `worker` defaults to `fresh`; `oracle` and `advisor` default to `fork`. See [Fork context details](#fork-context-details). |
 | `worktree` | boolean | `false` | Own git worktree from a clean checkout; one writer per folder. `options.baseRef` picks the commit it starts from. |
 | `output` | string or `false` | agent default | Report file; `false`: none. See [Output mode details](#output-mode-details). |
@@ -186,7 +186,7 @@ The call waits up to three seconds for a receipt and returns a request id with `
 
 Only a top-level single run may interrupt after the acknowledgment deadline and recover after a further 15-second pause and revival; multi-child and nested runs never interrupt on their own. Recovery starts a replacement only after the run is confirmed paused, a saved session exists, and deadline, turn and tool budgets remain; otherwise the run stays paused with an error. The queue of messages kept for a revival holds 20 and returns an error when full. A `follow_up` sent to a finished retained workflow child becomes the first message of its next resume; it does not revive the child by itself. The run's `steering` record keeps the last 20 requests.
 
-`/subagents-steer <run-id> [--child <child-id>] <message>` does the same for non-TUI sessions and RPC hosts. `--child` takes the child id shown in status (workflow key, child run id, or `step:<index>`). The slash command and RPC never use pause-and-revive recovery, so the caller keeps authority over the exact child it addressed.
+`/subagents steer <run-id> [--child <child-id>] <message>` does the same for non-TUI sessions and RPC hosts. `--child` takes the child id shown in status (workflow key, child run id, or `step:<index>`). The slash command and RPC never use pause-and-revive recovery, so the caller keeps authority over the exact child it addressed.
 
 ### `subagent_resume`
 
@@ -236,7 +236,7 @@ subagent_stop({ ids: ["1a2b3c4d"], drain: true })
 
 - A stopped run is not a pause: start a new run instead.
 - Stop works on this session's top-level background runs; foreground and nested runs are refused (interrupt them instead).
-- `/subagents-stop` without an id opens a selector with confirmation in the TUI; with two or more runs, its first row stops them all. `/subagents-stop <run-id> <child-id>` stops one child. Inactive schedules appear there labeled as schedules and are paused, not stopped.
+- `/subagents stop` without an id opens a selector with confirmation in the TUI; with two or more runs, its first row stops them all. `/subagents stop <run-id> <child-id>` stops one child. Inactive schedules appear there labeled as schedules and are paused, not stopped.
 
 ### `subagent_wait`
 
@@ -382,7 +382,7 @@ subagent_agent_edit({ op: "disable", agent: "reviewer" })
 
 ### `subagent_refine`
 
-Manages project-local refinement overlays for one agent. Fields: `agent`, `cwd`. `refine` starts one, `show` shows it, `rollback` undoes it. Refused from codemode scripts, because it waits for a foreground reviewer child to finish; the refusal declares the tool so the model can call it directly. `/subagents-refine <agent>` does the same. See [agents.md](agents.md#refinement-overlays).
+Manages project-local refinement overlays for one agent. Fields: `agent`, `cwd`. `refine` starts one, `show` shows it, `rollback` undoes it. Refused from codemode scripts, because it waits for a foreground reviewer child to finish; the refusal declares the tool so the model can call it directly. `/subagents refine <agent>` does the same. See [agents.md](agents.md#refinement-overlays).
 
 ### `subagent_watchdog`
 

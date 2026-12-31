@@ -17,8 +17,6 @@ import { createWatchdogWarningMessage } from "./warning-format.ts";
 interface RegisterMainWatchdogOptions {
 	runtime?: MainWatchdogRuntime;
 	review?: WatchdogReviewFunction;
-	/** config.enableSlashCommands: false leaves out /subagents-watchdog. */
-	slashCommand?: boolean;
 }
 
 function sendSlashText(pi: ExtensionAPI, text: string): void {
@@ -144,11 +142,11 @@ export function buildWatchdogStatus(snapshot: ReturnType<MainWatchdogRuntime["ge
 		...snapshot.sources.map(sourceLine),
 		"",
 		"Model commands:",
-		"- /subagents-watchdog recommend-model",
-		"- /subagents-watchdog model recommended (saves to user settings, not project settings)",
-		"- /subagents-watchdog model <provider/model[:thinking]>",
-		"- /subagents-watchdog model inherit",
-		"- /subagents-watchdog session model recommended",
+		"- /subagents watchdog recommend-model",
+		"- /subagents watchdog model recommended (saves to user settings, not project settings)",
+		"- /subagents watchdog model <provider/model[:thinking]>",
+		"- /subagents watchdog model inherit",
+		"- /subagents watchdog session model recommended",
 		`Agent action: ${toolCall("subagent_watchdog", { op: "configure", model: "recommended", scope: "session" })}`,
 	);
 	return lines.join("\n");
@@ -168,7 +166,7 @@ function formatThinking(value: ThinkingLevel | false | undefined): string {
 function parseThinkingCommand(raw: string): ThinkingLevel | false | null {
 	const value = raw.trim();
 	if (value === "inherit") return null;
-	return parseWatchdogThinkingInput(value, "/subagents-watchdog thinking") ?? null;
+	return parseWatchdogThinkingInput(value, "/subagents watchdog thinking") ?? null;
 }
 
 function resolveModelCommandValue(runtime: MainWatchdogRuntime, ctx: ExtensionCommandContext, raw: string): { model: string | null; thinking: ThinkingLevel | false | null; description: string } {
@@ -200,10 +198,10 @@ function buildRecommendationText(runtime: MainWatchdogRuntime, ctx: ExtensionCom
 		`Reason: ${recommendation.reason}`,
 		"",
 		"Apply for this session:",
-		"/subagents-watchdog session model recommended",
+		"/subagents watchdog session model recommended",
 		"",
 		"Save as your user default (affects other projects without overrides; does not change project settings):",
-		"/subagents-watchdog model recommended",
+		"/subagents watchdog model recommended",
 	].join("\n");
 }
 
@@ -233,7 +231,7 @@ function createTestWarning(severity: "concern" | "blocker", importance: "low" | 
 		source: "main",
 		state: "displayed",
 		summary: text,
-		evidence: `Manual /subagents-watchdog test ${severity} message from the main session.`,
+		evidence: `Manual /subagents watchdog test ${severity} message from the main session.`,
 		recommendedAction: severity === "blocker"
 			? "Verify the renderer and transcript delivery."
 			: "Verify the renderer and transcript delivery; decide manually whether any action is needed.",
@@ -327,7 +325,7 @@ async function handleWatchdogCommand(
 				`Subagent watchdog model saved to user settings: ${value.description}. Project and session overrides still take precedence.`,
 				`Updated: ${settingsPath}`,
 				`Main now: ${boolLabel(snapshot.enabled)}`,
-				value.model === null ? "The watchdog now inherits the current session model and thinking." : "Run /subagents-watchdog on if the watchdog is still off.",
+				value.model === null ? "The watchdog now inherits the current session model and thinking." : "Run /subagents watchdog on if the watchdog is still off.",
 				"",
 				buildWatchdogStatus(snapshot, ctx),
 			].join("\n"));
@@ -360,17 +358,17 @@ async function handleWatchdogCommand(
 	const test = parseTestCommand(input);
 	if (test) {
 		if (!test.text) {
-			ctx.ui.notify("Usage: /subagents-watchdog test concern|blocker low|medium|high <text>", "error");
+			ctx.ui.notify("Usage: /subagents watchdog test concern|blocker low|medium|high <text>", "error");
 			return;
 		}
 		const warning = createTestWarning(test.severity, test.importance, test.text);
 		runtime.displayRecordedWarning(warning);
 		return;
 	}
-	ctx.ui.notify(`Usage: /subagents-watchdog [status|on|off|session on|session off|recommend-model|model recommended|model <provider/model[:thinking]>|model inherit|thinking ${THINKING_LEVELS.join("|")}|thinking inherit|session model recommended|check|test concern|blocker low|medium|high <text>]`, "error");
+	ctx.ui.notify(`Usage: /subagents watchdog [status|on|off|session on|session off|recommend-model|model recommended|model <provider/model[:thinking]>|model inherit|thinking ${THINKING_LEVELS.join("|")}|thinking inherit|session model recommended|check|test concern|blocker low|medium|high <text>]`, "error");
 }
 
-export function registerMainWatchdog(pi: ExtensionAPI, options: RegisterMainWatchdogOptions = {}): MainWatchdogRuntime {
+export function registerMainWatchdog(pi: ExtensionAPI, options: RegisterMainWatchdogOptions = {}) {
 	let currentContext: ExtensionContext | undefined;
 	let diffBaseline: Promise<WatchdogDiffBaseline | undefined> | undefined;
 	const rememberContext = (ctx: ExtensionContext) => {
@@ -385,13 +383,13 @@ export function registerMainWatchdog(pi: ExtensionAPI, options: RegisterMainWatc
 		displayClarification: (content) => pi.sendMessage({ customType: "subagent_watchdog_clarification", content, display: true }, { deliverAs: "steer", triggerTurn: true }),
 	});
 
-	if (options.slashCommand !== false) pi.registerCommand("subagents-watchdog", {
+	const command = {
 		description: "Show or toggle the default-off subagent watchdog",
-		handler: (args, ctx) => {
+		handler: (args: string, ctx: ExtensionCommandContext) => {
 			rememberContext(ctx);
 			return handleWatchdogCommand(pi, runtime, args, ctx);
 		},
-	});
+	};
 
 	pi.on("session_start", (_event, ctx) => {
 		rememberContext(ctx);
@@ -424,5 +422,5 @@ export function registerMainWatchdog(pi: ExtensionAPI, options: RegisterMainWatc
 		runtime.dispose();
 	});
 
-	return runtime;
+	return { runtime, command };
 }

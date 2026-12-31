@@ -1405,7 +1405,7 @@ export interface WaitCompletionChild {
 	agent?: string;
 	/** Child run identity where the producer records one (workflow children); artifact files are keyed by it. */
 	runId?: string;
-	/** Bounded accounting projection used by /subagent-cost after async completion. */
+	/** Bounded accounting projection used by /subagents cost after async completion. */
 	usage?: Usage;
 	sessionFile?: string;
 	success?: boolean;
@@ -2290,6 +2290,8 @@ export interface ForegroundChildControl {
 	agent: string;
 	/** Human-readable display name for the child's session, when derived at launch. */
 	sessionName?: string;
+	context?: "fresh" | "fork";
+	sessionFile?: string;
 	description?: string;
 	startedAt: number;
 	updatedAt: number;

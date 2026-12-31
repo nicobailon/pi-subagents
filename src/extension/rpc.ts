@@ -812,7 +812,7 @@ async function handleRequest(
 		return executeChecked(options, ctx, request.requestId, request.method, resumeParams(request.params));
 	}
 	if (request.method === "cost") {
-		// The same parent-plus-child accounting `/subagent-cost` renders, as data.
+		// The same parent-plus-child accounting `/subagents cost` renders, as data.
 		// Read-only: it walks the current session branch and existing artifacts,
 		// so callers should request it on their own turn boundaries, not on a timer.
 		if (request.params !== undefined && !isRecord(request.params)) throw new SubagentRpcError("invalid_params", "RPC cost params must be an object when provided.");

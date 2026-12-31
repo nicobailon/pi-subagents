@@ -3095,14 +3095,14 @@ function widgetLineBudget(expanded: boolean): number {
 	return expanded ? Math.max(12, Math.min(24, Math.floor(rows * 0.55))) : collapsedWidgetLineBudget(rows);
 }
 
-/** `fleetCommand`: `/subagents-fleet` is registered, so the expanded cut-off line can point to the full detail there. */
+/** `fleetCommand`: `/subagents fleet` is registered, so the expanded cut-off line can point to the full detail there. */
 function fitWidgetLineBudget(lines: string[], theme: Theme, width: number, expanded: boolean, fleetCommand = false): string[] {
 	const budget = widgetLineBudget(expanded);
 	if (lines.length <= budget) return lines;
 	const visibleLines = Math.max(1, budget - 1);
 	const hiddenCount = lines.length - visibleLines;
 	const hint = expanded
-		? `… ${hiddenCount} live-detail lines hidden${fleetCommand ? " · see /subagents-fleet" : ""}`
+		? `… ${hiddenCount} live-detail lines hidden${fleetCommand ? " · see /subagents fleet" : ""}`
 		: `… ${hiddenCount} lines hidden · ${expandKeyHint("to expand")}`;
 	return [...lines.slice(0, visibleLines), truncLine(theme.fg("dim", hint), width)];
 }
@@ -3713,7 +3713,7 @@ export function buildWidgetLines(jobs: AsyncJobState[], theme: Theme, width = ge
 	return buildWidgetLinesWithProjection(roots, theme, width, expanded, frame, projectionFor);
 }
 
-/** `fleetCommand`: `/subagents-fleet` is registered (slash commands are enabled). */
+/** `fleetCommand`: `/subagents fleet` is registered (slash commands are enabled). */
 export function renderWidget(ctx: ExtensionContext, jobs: AsyncJobState[], initiallyCollapsed = false, layout: AsyncWidgetLayout = "adaptive", fleetCommand = false): void {
 	// Advance round tracking on every widget update, including the empty-jobs
 	// cleanup path below, which never reaches container.render.

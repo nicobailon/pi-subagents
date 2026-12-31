@@ -564,7 +564,7 @@ describe("subagent extension child mode", () => {
 			}
 		};
 		const defaults = register({});
-		assert.ok(defaults.commands.includes("run") && defaults.commands.includes("subagents-watchdog") && defaults.commands.includes("prompt-workflow"));
+		assert.deepEqual(defaults.commands.sort(), ["prompt-workflow", "run", "subagents", "subagents-inspect-rpc"]);
 		assert.deepEqual(defaults.shortcuts, ["ctrl+alt+d"]);
 		const disabled = register({ enableSlashCommands: false });
 		assert.deepEqual(disabled.commands, []);
@@ -1556,7 +1556,7 @@ describe("subagent extension child mode", () => {
 				cwd: process.cwd(), hasUI: false,
 				sessionManager: { getBranch() { return []; } },
 			};
-			await commands.get("subagent-cost").handler("", ctx);
+			await commands.get("subagents").handler("cost", ctx);
 			assert.equal(transcript.length, 1);
 			const report = transcript[0];
 			assert.equal(report.customType, "subagent-slash-text-result");
@@ -1606,13 +1606,13 @@ describe("subagent extension child mode", () => {
 		const script = String.raw`
 			import registerSubagentExtension from "./index.ts";
 			const events = { on() { return () => {}; }, emit() {} };
-			const commands = [];
+			const commands = new Map();
 			const renderers = [];
 			const entryRenderers = [];
 			const fakePi = new Proxy({
 				events,
 				registerTool() {},
-				registerCommand(name) { commands.push(name); },
+				registerCommand(name, spec) { commands.set(name, spec); },
 				registerShortcut() {},
 				registerMessageRenderer(type) { renderers.push(type); },
 				registerEntryRenderer(type) { entryRenderers.push(type); },
@@ -1625,7 +1625,8 @@ describe("subagent extension child mode", () => {
 				},
 			});
 			registerSubagentExtension(fakePi);
-			if (!commands.includes("subagents-watchdog")) throw new Error("watchdog command not registered: " + commands.join(", "));
+			const matches = await commands.get("subagents").getArgumentCompletions("watch");
+			if (!matches.some(item => item.value === "watchdog")) throw new Error("watchdog command not registered");
 			if (!renderers.includes("subagent_watchdog_warning")) throw new Error("watchdog renderer not registered: " + renderers.join(", "));
 			if (!renderers.includes("subagent_supervisor_request")) throw new Error("supervisor request renderer not registered: " + renderers.join(", "));
 			if (!entryRenderers.includes("subagent_supervisor_reply")) throw new Error("supervisor reply entry renderer not registered: " + entryRenderers.join(", "));

@@ -202,8 +202,8 @@ Set `subagents.defaultInheritGlobalContext: true` to give every builtin, package
 To see what `pi-subagents` has actually loaded right now:
 
 ```text
-/subagents-models
-/subagents-models reviewer
+/subagents models
+/subagents models reviewer
 ```
 
 That reports the live runtime mapping, which can differ from settings on disk until you reload Pi.
@@ -276,13 +276,13 @@ Provider model catalogs are cached under:
 The workflow:
 
 ```text
-/subagents-refresh-provider-models openai-codex
-/subagents-generate-profiles openai-codex
-/subagents-load-profile openai-codex.quota
+/subagents refresh-provider-models openai-codex
+/subagents generate-profiles openai-codex
+/subagents load-profile openai-codex.quota
 ```
 
-- `/subagents-refresh-provider-models` writes a serialized provider model catalog with observed registry data, simple role-oriented classification, and live probe results from tiny one-shot `pi -p --model ... --no-tools` checks. The cache refreshes when missing or stale; use `--force` to ignore freshness and probe again immediately.
-- `/subagents-generate-profiles` uses the provider catalog to produce quota and quality profiles.
-- `/subagents-check-profile` re-checks each assigned model in a saved profile against the current registry and a live probe, so you can detect model removals, auth problems, or stale assignments.
+- `/subagents refresh-provider-models` writes a serialized provider model catalog with observed registry data, simple role-oriented classification, and live probe results from tiny one-shot `pi -p --model ... --no-tools` checks. The cache refreshes when missing or stale; use `--force` to ignore freshness and probe again immediately.
+- `/subagents generate-profiles` uses the provider catalog to produce quota and quality profiles.
+- `/subagents check-profile` re-checks each assigned model in a saved profile against the current registry and a live probe, so you can detect model removals, auth problems, or stale assignments.
 
 Hand-authored profile entries can also set `machine` to a non-empty string or `false`. Loading and checking validate the whole saved profile, including machine syntax; malformed values are rejected before loading writes settings or checking probes models. Valid machine strings are trimmed and use the same limits as agent settings. `false` clears a machine pin, while an omitted field preserves an existing string pin when loading. Validation does not query the live machine catalog.
