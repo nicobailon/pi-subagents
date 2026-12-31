@@ -319,7 +319,10 @@ describe("async workflow steer inbox", { skip: !available ? "pi packages not ava
 			await waitForAsyncState(runId, (candidate) => (candidate.steps?.length ?? 0) === 2, 15_000);
 			if (parallel) {
 				const targets = await check("ambiguous", {}, [[0, "failed"]], 0);
-				assert.match(targets[0]!.reason!, /2 live children/);
+				const steps = JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf8")).steps as Array<{ runId?: string }>;
+				assert.ok(steps.every((step) => typeof step.runId === "string"));
+				const expectedTargets = steps.map((step, index) => `${index} (${step.runId})`);
+				assert.equal(targets[0]!.reason, `workflow has 2 live children; steer one by index instead: ${expectedTargets.join(", ")}`);
 			} else {
 				for (const file of fs.readdirSync(steerRequestsDir(heldDir))) fs.renameSync(path.join(steerRequestsDir(heldDir), file), path.join(steerRequestsDir(asyncDir), file));
 				await check("disappeared-A", {}, [[0, "failed"]], 0, true);

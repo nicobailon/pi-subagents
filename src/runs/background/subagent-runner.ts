@@ -1879,6 +1879,8 @@ async function runSingleStepWithTimeout(
 }
 
 const STATUS_LOCK_DRAIN_WINDOW_MS = 60_000;
+// Far below the 24 hours after which the stale-run reconciler fails a live run whose status was not updated.
+const STATUS_HEARTBEAT_MS = 60 * 60_000;
 const writeAtomicJsonWithoutLockWaits = createAtomicJsonWriter({ retryRenameErrors: false });
 
 export async function runSubagent(
@@ -2285,10 +2287,12 @@ export async function runSubagent(
 			sessionFile: statusPayload.sessionFile ?? latestSessionFile,
 		}), (filePath, payload) => publishRunResult(filePath, () => writePendingAsyncResultFile(filePath, payload as Record<string, unknown>)));
 	};
+	let writtenLastUpdate = overallStartTime;
 	const writeStatusPayloadNow = (): void => {
 		if (finalResultPublication) return;
 		refreshWorkflowGraph();
 		writeRecoverableStatusResult();
+		writtenLastUpdate = statusPayload.lastUpdate ?? writtenLastUpdate;
 		runPersistence.write(statusPath, { ...statusPayload });
 		emitNestedSelfEvent(statusPayload.state === "running" || statusPayload.state === "queued" ? "subagent.nested.updated" : "subagent.nested.completed");
 	};
@@ -3429,14 +3433,18 @@ export async function runSubagent(
 		if (changed) writeStatusPayload();
 		return changed;
 	};
-	if (controlConfig.enabled) {
-		activityTimer = setInterval(() => {
-			if (statusPayload.state !== "running") return;
-			const now = Date.now();
-			updateRunnerActivityState(now);
-		}, 1000);
-		activityTimer.unref?.();
-	}
+	const statusHeartbeatMs = controlConfig.statusHeartbeatMs ?? STATUS_HEARTBEAT_MS;
+	activityTimer = setInterval(() => {
+		if (statusPayload.state !== "running") return;
+		const now = Date.now();
+		updateRunnerActivityState(now);
+		// A child can wait for days without changing anything, such as for a weekly usage limit to reset.
+		if (now - writtenLastUpdate >= statusHeartbeatMs) {
+			statusPayload.lastUpdate = now;
+			writeStatusPayload();
+		}
+	}, 1000);
+	activityTimer.unref?.();
 
 	const publishSetupUnknown = (progress: WorktreeSetupProgress): void => {
 		if (!progress.unknown) return;
@@ -5244,6 +5252,7 @@ export async function runConfiguredSubagentExecution(config: SubagentRunConfig, 
 				runId: config.id,
 				runnerProcessInstanceId: config.runnerProcessInstanceId ?? "unknown-runner-instance",
 				message: `Subagent runner startup failed: ${error instanceof Error ? error.message : String(error)}`,
+				resultPath: config.resultPath,
 				...(config.sessionId ? { sessionId: config.sessionId } : {}),
 				...(config.completionOwnerId ? { completionOwnerId: config.completionOwnerId } : {}),
 				candidate: {

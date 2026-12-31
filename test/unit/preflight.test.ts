@@ -781,6 +781,30 @@ Broken prompt.
 		assert.match(missingSkill.message, /missing-skill/);
 	});
 
+	it("blocks an alias when a malformed higher-priority definition shadows the resolved agent", async () => {
+		const cwd = path.join(tempDir, "repo");
+		writeAgent(path.join(process.env.PI_CODING_AGENT_DIR!, "agents", "auditor.md"), `---
+name: auditor
+aliases: audit
+description: User auditor
+---
+User prompt.
+`);
+		writeAgent(path.join(cwd, ".pi", "agents", "auditor.md"), `---
+name: auditor
+aliases: audit
+description: Broken project auditor
+thinking: hgih
+---
+Broken prompt.
+`);
+
+		const result = await resolveSubagentLaunchContract({ agent: "audit", cwd, agentScope: "both" });
+		assert.equal(result.ok, false);
+		assert.equal(result.code, "missing_agent");
+		assert.match(result.message, /Agent 'audit' has invalid configuration: Agent 'auditor' has invalid thinking frontmatter/);
+	});
+
 	it("fails closed for invalid runtime inputs", async () => {
 		const cwd = path.join(tempDir, "repo");
 		fs.mkdirSync(cwd, { recursive: true });
