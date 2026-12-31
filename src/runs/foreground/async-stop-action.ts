@@ -98,7 +98,9 @@ function publishStoppedResult(asyncDir: string, status: AsyncStatus, sessionId: 
 		try {
 			const parsed: unknown = JSON.parse(fs.readFileSync(existingResultPath, "utf-8"));
 			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("result is not an object");
-			existingResult = parsed as Record<string, unknown>;
+			// The paused result's delivered mark is not the stopped result's: a consumer retires a marked result unannounced.
+			const { notificationDeliveredAt: _notificationDeliveredAt, ...result } = parsed as Record<string, unknown>;
+			existingResult = result;
 		} catch (error) {
 			return `paused result is unavailable: ${error instanceof Error ? error.message : String(error)}`;
 		}
@@ -107,6 +109,8 @@ function publishStoppedResult(asyncDir: string, status: AsyncStatus, sessionId: 
 	if (resultRunId !== status.runId || existingResult.sessionId !== sessionId) {
 		return "paused result identity does not match the run";
 	}
+	// Another window's stop already published it; rewriting would publish, and notify, the stop again.
+	if (existingResult.state === "stopped") return undefined;
 	const results = Array.isArray(existingResult.results)
 		? existingResult.results.map((entry, index) => {
 			const stepState = status.steps?.[index]?.status;

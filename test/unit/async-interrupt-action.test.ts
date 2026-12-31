@@ -9,6 +9,7 @@ import { ACTIVE_RUN_INDEX_DIR, updateActiveRunIndex } from "../../src/runs/backg
 import { resolveAsyncResumeTarget } from "../../src/runs/background/async-resume.ts";
 import { consumeSteerRequests, consumeStopRequestPayload, interruptRequestPath } from "../../src/runs/background/control-channel.ts";
 import { removeResultIndex, resultFilePath, withResultRunLease, writeAsyncResultFile } from "../../src/runs/background/result-files.ts";
+import { createResultWatcher } from "../../src/runs/background/result-watcher.ts";
 import { TERMINAL_RUN_INDEX_DIR } from "../../src/runs/background/terminal-run-index.ts";
 import { listAsyncRuns } from "../../src/runs/background/async-status.ts";
 import { readProcessTerminal } from "../../src/runs/background/process-terminal.ts";
@@ -959,6 +960,35 @@ describe("async interrupt action", () => {
 			assert.equal(next.owner.runId, `${runId}-next`);
 			assert.equal(next.rollback(), true);
 		} finally {
+			cleanup(runId, asyncDir);
+		}
+	});
+
+	it("sends the stopped notice for a paused run stopped before its delivered paused result was removed", async () => {
+		const state = createState();
+		state.currentSessionId = "session";
+		state.completionOwnerId = "owner";
+		const runId = `stop-paused-marked-${Date.now().toString(36)}`;
+		const asyncDir = createPausedAsync(state, runId);
+		const resultPath = resultFilePath(RESULTS_DIR, runId);
+		const notices: unknown[] = [];
+		const watcher = createResultWatcher({ events: { emit() {}, on() { return () => {}; } } }, state, RESULTS_DIR, 60_000, {
+			notifier: { async deliver(notice) { notices.push(notice.state); return true; } },
+		});
+		try {
+			writeJson(path.join(asyncDir, "process-terminal.json"), observedProof(runId, "runner-a"));
+			writeJson(path.join(asyncDir, "control", "stop-inbox-closed.json"), { version: 1, closedAt: Date.now() });
+			// The paused notice went out and its result was marked delivered, but its removal was put off.
+			writeAsyncResultFile(resultPath, { ...JSON.parse(fs.readFileSync(resultPath, "utf-8")), completionOwnerId: "owner", notificationDeliveredAt: Date.now() });
+
+			const result = await executorWithKill(state, () => true)
+				.execute("stop-paused-marked", { action: "stop", id: runId }, new AbortController().signal, undefined, ctx());
+			assert.match(text(result), /Stopped paused async run/);
+			await watcher.deliverPendingResults();
+
+			assert.deepEqual(notices, ["stopped"]);
+		} finally {
+			watcher.stopResultWatcher();
 			cleanup(runId, asyncDir);
 		}
 	});
