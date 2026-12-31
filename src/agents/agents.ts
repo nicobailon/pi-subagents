@@ -2745,6 +2745,7 @@ export interface AgentDiscoveryAllResult {
 	userSettingsPath: string;
 	projectSettingsPath: string | null;
 	maxThinking?: ThinkingLevel;
+	modelScope?: ModelScopeConfig;
 }
 
 /**
@@ -3182,6 +3183,7 @@ function buildAllDiscovery(sources: AgentDiscoverySources, includeChains: boolea
 		userSettingsPath: sources.userSettingsPath,
 		projectSettingsPath: sources.projectSettingsPath,
 		...(configured.maxThinking !== undefined ? { maxThinking: configured.maxThinking } : {}),
+		...(configured.modelScope !== undefined ? { modelScope: configured.modelScope } : {}),
 	};
 }
 
