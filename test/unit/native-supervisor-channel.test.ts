@@ -1505,4 +1505,46 @@ describe("native supervisor channel", () => {
 			channel.dispose();
 		}
 	});
+
+	it("does not bring back a queued ask the child withdrew while its deadline was being renewed", async () => {
+		const owner = `session-${randomUUID()}`;
+		const runId = `run-${randomUUID()}`;
+		// Under half of the 10-minute ask timeout is left, so the next poll renews the ask while Pi holds its notice.
+		const requestId = writeRequest({ sessionId: owner, runId, expiresAt: Date.now() + 60_000 });
+		const file = requestFile(runId, requestId);
+		const channel = createNativeSupervisorChannel({ getAllTools: () => [], registerTool() {}, sendMessage: () => false, on: () => () => {}, appendEntry() {} } as never,
+			makeState(owner, { sessionManager: { getSessionId: () => owner } }), { getChannelDirs: () => ({ dirs: [resolveSupervisorChannelDir(runId, "worker", 0)] }) });
+		const exists = fsDefault.existsSync;
+		const open = fsDefault.openSync;
+		let withdrawn = false;
+		// The child's run stops right after the renewal has found the request file: the child removes it.
+		const withdrawAfter = <T>(target: fs.PathLike, result: T): T => {
+			if (!withdrawn && String(target) === file && new Error().stack?.includes("extendQueuedNotices")) {
+				withdrawn = true;
+				fs.rmSync(file);
+			}
+			return result;
+		};
+		try {
+			channel.start();
+			assert.equal(channel.pending.has(requestId), true);
+			fsDefault.existsSync = ((target: fs.PathLike) => withdrawAfter(target, exists(target))) as typeof fsDefault.existsSync;
+			fsDefault.openSync = ((target: fs.PathLike, ...rest: unknown[]) => withdrawAfter(target, (open as (target: fs.PathLike, ...rest: unknown[]) => number)(target, ...rest))) as typeof fsDefault.openSync;
+			syncBuiltinESMExports();
+			channel.hasPendingRequests();
+			fsDefault.existsSync = exists;
+			fsDefault.openSync = open;
+			syncBuiltinESMExports();
+			assert.equal(withdrawn, true, "the renewal ran");
+			assert.equal(fs.existsSync(file), false, "the withdrawn request file stays gone");
+			const pending = await channel.runParentAction({ action: "pending" });
+			assert.equal(pending.content[0]?.text, "No pending supervisor requests.");
+			await assert.rejects(channel.runParentAction({ action: "reply", replyTo: requestId, message: "Use option B." }), /was withdrawn by the child/);
+		} finally {
+			fsDefault.existsSync = exists;
+			fsDefault.openSync = open;
+			syncBuiltinESMExports();
+			channel.dispose();
+		}
+	});
 });

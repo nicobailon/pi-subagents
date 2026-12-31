@@ -509,6 +509,28 @@ function removeRequestFile(file: string): void {
 	}
 }
 
+/**
+ * Rewrites a file in place, false when it is gone. A child removes its request file when it stops waiting, and a
+ * rename would bring that file back. Readers can catch the rewrite half done; they keep the deadline they had.
+ */
+function rewriteExistingFile(file: string, content: string): boolean {
+	let fd: number;
+	try {
+		fd = fs.openSync(file, "r+");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
+	}
+	try {
+		const bytes = Buffer.from(content, "utf-8");
+		fs.writeSync(fd, bytes, 0, bytes.length, 0);
+		fs.ftruncateSync(fd, bytes.length);
+	} finally {
+		fs.closeSync(fd);
+	}
+	return true;
+}
+
 type SupervisorRequestLifecycle = "pending" | "resolved" | "expired" | "inactive" | "missing" | "wrong-session";
 type SupervisorRequestLifecycleObserver = (request: PendingSupervisorRequest, lifecycle: SupervisorRequestLifecycle, eventAt?: number) => void;
 
@@ -1003,10 +1025,10 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 		for (const id of queuedNotices) {
 			const request = pending.get(id);
 			// Renew at half time only: the rewrite fires this channel's request watcher, which polls again.
-			if (!request || requestExpiresAt(request, now) - now > timeoutMs / 2 || !fs.existsSync(request.requestFile)) continue;
+			if (!request || requestExpiresAt(request, now) - now > timeoutMs / 2) continue;
 			const { channelDir: _channelDir, requestFile, ...stored } = request;
 			try {
-				writePrivateAtomicJson(requestFile, { ...stored, expiresAt: now + timeoutMs });
+				if (!rewriteExistingFile(requestFile, JSON.stringify({ ...stored, expiresAt: now + timeoutMs }, null, 2))) continue;
 				request.expiresAt = now + timeoutMs;
 			} catch (error) {
 				queuedNotices.delete(id);
