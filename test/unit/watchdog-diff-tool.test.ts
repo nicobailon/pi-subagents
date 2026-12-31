@@ -148,6 +148,13 @@ describe("watchdog diff tool", () => {
 		for (const head of ["HEAD@{0}", "@{0}", "@{-1}", "@{u}", "side@{0}", "head", "Head~0", "main-worktree/HEAD", "worktrees/x/head"]) {
 			await assert.rejects(run(tool, { range: `${base}..${head}` }), /is resolved from the live HEAD or a reflog/, head);
 		}
+
+		// A branch or tag really called "head" is reached by its full ref name, as the refusal says.
+		git("branch", "head", base);
+		git("tag", "head", baseline.ref);
+		await assert.rejects(run(tool, { range: `${base}..head` }), /for a branch or tag, write its full name, refs\/heads\/<name> or refs\/tags\/<name>/);
+		assert.equal((await run(tool, { range: `${baseline.ref}..refs/heads/head` })).split("\n")[0], `Committed range: ${baseline.ref}..${base}`);
+		assert.equal((await run(tool, { range: `${base}..refs/tags/head` })).split("\n")[0], `Committed range: ${base}..${baseline.ref}`);
 	});
 
 	it("rejects invalid or unresolved ranges and keeps the session watchdog baseline-only", async () => {
