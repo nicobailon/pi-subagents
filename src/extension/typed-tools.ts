@@ -5,6 +5,7 @@ import type { Component } from "@earendil-works/pi-tui";
 import { authorityConfirmTitle, managementActionAuthority, type AuthorityPolicyConfig } from "../policy/authority.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import type { Details } from "../shared/types.ts";
+import { stripNullPlaceholders } from "./null-placeholders.ts";
 import { finalizeToolResult } from "./tool-result.ts";
 
 /**
@@ -20,6 +21,10 @@ export interface Front {
 	annotations?: ToolAnnotations;
 	/** Refuses a call in an old shape before Pi validates it, so the model reads what replaced it. */
 	prepare?(params: Record<string, unknown>): void;
+	/** Declared fields inside an opaque `options` object, used only for placeholder normalization. */
+	optionSchema?: TSchema;
+	/** Fields whose exact `"null"` is a real value, such as a workflow child key. */
+	preserveFields?: readonly string[] | ((params: Record<string, unknown>) => readonly string[]);
 	/** The flat request; `workflowScript` carries script source past the flattening. */
 	call(params: Record<string, unknown>): Record<string, unknown>;
 	/** Why a codemode script may not make this call, beyond the refusals every front shares. */
@@ -57,6 +62,19 @@ export const scriptPath = (file: string): string => /[\\/]/.test(file) ? file : 
 
 /** Drops the fields a call left out. */
 const defined = (fields: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+
+/** Normalizes provider `"null"` placeholders before Pi validates arguments or a call lowers them. */
+function normalizedArguments(front: Front, args: unknown): Record<string, unknown> {
+	if (typeof args !== "object" || args === null || Array.isArray(args)) return args as Record<string, unknown>;
+	const preserve = typeof front.preserveFields === "function" ? front.preserveFields(args as Record<string, unknown>) : front.preserveFields;
+	let normalized = stripNullPlaceholders(front.parameters, args as Record<string, unknown>, preserve);
+	const options = normalized.options;
+	if (front.optionSchema && typeof options === "object" && options !== null && !Array.isArray(options)) {
+		const next = stripNullPlaceholders(front.optionSchema, options as Record<string, unknown>);
+		if (next !== options) normalized = { ...normalized, options: next };
+	}
+	return normalized;
+}
 
 /**
  * A codemode script has no reply to read a ```js block from and nobody to answer a confirm dialog,
@@ -155,15 +173,15 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 			...(front.annotations ? { annotations: front.annotations } : {}),
 			...(front.outputSchema ? { outputSchema: front.outputSchema } : {}),
 			...(front.prepareLoadout ? { prepareLoadout: front.prepareLoadout } : {}),
-			...(prepare ? {
-				prepareArguments: (args: unknown) => {
-					if (typeof args === "object" && args !== null && !Array.isArray(args)) prepare(args as Record<string, unknown>);
-					return args as Record<string, unknown>;
-				},
-			} : {}),
+			prepareArguments: (args: unknown) => {
+				const normalized = normalizedArguments(front, args);
+				if (typeof args === "object" && args !== null && !Array.isArray(args)) prepare?.(normalized);
+				return normalized;
+			},
 			async execute(toolCallId, rawParams, signal, onUpdate, ctx) {
 				const nested = nestedCallIds.delete(toolCallId);
-				const params = rawParams as Record<string, unknown>;
+				// A tool_call hook can change the validated input after prepareArguments ran.
+				const params = normalizedArguments(front, rawParams);
 				const op = typeof params.op === "string" ? ` ${params.op}` : "";
 				const label = `${front.name}${op}`;
 				let request: SubagentParamsLike;
@@ -200,7 +218,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 				return finalizeToolResult(result);
 			},
 			...(renderResult ? { renderResult: (...args: Parameters<NonNullable<ToolDefinition<TSchema, Details>["renderResult"]>>) => renderResult(front.name, ...args) } : {}),
-			...(renderCall ? { renderCall: (args: unknown, theme: Parameters<NonNullable<FrontDeps["renderCall"]>>[2]) => renderCall(front.name, args as Record<string, unknown>, theme) } : {}),
+			...(renderCall ? { renderCall: (args: unknown, theme: Parameters<NonNullable<FrontDeps["renderCall"]>>[2]) => renderCall(front.name, normalizedArguments(front, args), theme) } : {}),
 		};
 		pi.registerTool(tool);
 	}

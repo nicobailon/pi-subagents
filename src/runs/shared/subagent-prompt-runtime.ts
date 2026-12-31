@@ -740,7 +740,7 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 		? captureWatchdogDiffBaseline(config.cwd)
 		: undefined;
 	if (requestedWatchdogDiff && typeof pi.registerTool === "function") {
-		pi.registerTool(createWatchdogDiffTool(reviewerLaunchBaseline, { workingTreeAtLaunch: true }));
+		pi.registerTool(createWatchdogDiffTool(reviewerLaunchBaseline, "reviewer"));
 	}
 	const waitState = config.runtimeState ?? {
 		baseCwd: "",
