@@ -8,6 +8,7 @@
 
 ### Changed
 
+- Inside Herdr, a `machine: "local"` child opened in a workspace picked by its working directory, so children in separate worktrees each added a new sidebar workspace. Each child now opens as a background tab in the workspace that holds the parent's pane, whatever its working directory, and still starts in its own directory. If you relied on the separate `pi-subagents-…` workspaces, they are no longer created for `local` children; children on a saved Herdr machine still pick their workspace by directory. Thanks to [@wololoyolo](https://github.com/wololoyolo) for the report (#3576).
 - A new session with `codemode` active turned on `tool_search` (about 270 tokens per request on Claude), or declared all twelve rarely used tools when Pi had no tool search (about 4,100), although scripts already reach those tools with `searchTools()`. It now adds neither. A script can't call `subagent_refine`, or an action of a rarely used tool that you have to confirm; when it tries, just that tool is added so the model can call it directly. If you turned `tool_search` on yourself, it stays on, and a resumed session keeps the tools it already declared. Thanks to [@mmalecki](https://github.com/mmalecki) for #3605.
 - Reopening a session no longer rechecks the status files of finished non-workflow runs when looking for interrupted workflows to resume. Workflow recovery still rechecks eligible runs before claiming them. Thanks to [@Coder-Sang](https://github.com/Coder-Sang) for #3598.
 

@@ -106,7 +106,7 @@ describe("injectSingleOutputInstruction", () => {
 			assert.match(output, /Return the complete artifact in your final response\./);
 			assert.doesNotMatch(output, /Write your findings to/);
 		}
-		for (const machine of [{ provider: "rex", id: "local", session: "session:s", cwd: "/repo" }, { provider: "herdr", id: "local", socket: "/tmp/herdr.sock", cwd: "/repo" }] as const) {
+		for (const machine of [{ provider: "rex", id: "local", session: "session:s", cwd: "/repo" }, { provider: "herdr", id: "local", socket: "/tmp/herdr.sock", workspaceId: "w1", cwd: "/repo" }] as const) {
 			const local = injectSingleOutputInstruction("Analyze this", "/tmp/report.md", { tools: ["read", "write"] }, machine);
 			assert.match(local, /Write your findings to exactly this path: \/tmp\/report.md/);
 		}
