@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
-import { acquireSessionLease, SessionLeaseConflictError, type SessionLeaseHandle, type SessionLeaseRequest } from "../shared/session-lease.ts";
+import { acquireSessionLease, waitForResumedRunLease } from "../shared/session-lease.ts";
 import { readProcessTerminalCandidate, writeProcessTerminalCandidate, markProcessTerminalCandidateLeaseRelease } from "./process-terminal-candidate.ts";
 import { persistConfiguredRunnerStartupFailure } from "./runner-startup-failure.ts";
 import { currentPidNamespaceScope } from "./pid-namespace.ts";
@@ -108,23 +108,6 @@ async function waitForStartupControl(controlPath: string, token: string, action:
 	throw new Error(`Timed out after ${timeoutMs}ms waiting for runner startup control '${action}'.`);
 }
 
-// The run being resumed publishes its result before it shuts its child session down and releases the lease, so a
-// quick resume waits for that release. Above the child's 5 s session_shutdown bound, below Pi's 10 s startup timeout.
-const SOURCE_LEASE_RELEASE_WAIT_MS = 7_000;
-
-async function acquireRevivalLease(request: SessionLeaseRequest): Promise<SessionLeaseHandle> {
-	const deadline = Date.now() + SOURCE_LEASE_RELEASE_WAIT_MS;
-	for (;;) {
-		try {
-			return acquireSessionLease(request);
-		} catch (error) {
-			// Any other owner is a concurrent revival of this session, which is refused at once.
-			if (!(error instanceof SessionLeaseConflictError) || error.owner?.runId !== request.sourceRunId || Date.now() >= deadline) throw error;
-		}
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
-}
-
 /** Owns startup authorization and any revival lease across dynamically loaded execution. */
 export async function runConfiguredSubagent(rawConfig: unknown, options: RunnerBootstrapOptions = {}): Promise<void> {
 	validateSubagentRunConfig(rawConfig);
@@ -159,7 +142,8 @@ export async function runConfiguredSubagent(rawConfig: unknown, options: RunnerB
 				// Best effort after commit.
 			}
 		} else if (config.revivalLease) {
-			lease = await acquireRevivalLease(config.revivalLease);
+			const revivalLease = config.revivalLease;
+			lease = await waitForResumedRunLease(revivalLease.sourceRunId, () => acquireSessionLease(revivalLease));
 			config.revivalLeaseToken = lease.owner.token;
 			writeAtomicJson(startupPath, { state: "ready", token: lease.owner.token, pid: process.pid, owner: lease.owner, ...(config.launcher ? { pidNamespaceScope: currentPidNamespaceScope() } : {}) });
 			await waitForStartupControl(startupAckPath, lease.owner.token, "ack");

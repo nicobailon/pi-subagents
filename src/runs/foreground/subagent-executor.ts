@@ -117,7 +117,7 @@ import { attachRootChildrenToSteps, createNestedRoute, findNestedControlResult, 
 import type { ChildRuntimeConfig } from "../shared/child-runtime-config.ts";
 import { resolveSubagentRunId, type ResolvedSubagentRunId } from "../background/run-id-resolver.ts";
 import { closePlacedRunPanes, openPlacedRunPanes } from "../shared/placed-run-panes.ts";
-import { sessionLeaseConflict } from "../shared/session-lease.ts";
+import { assertSessionLeaseFree, waitForResumedRunLease } from "../shared/session-lease.ts";
 import { formatNestedRunStatusLines } from "../shared/nested-render.ts";
 import { isStoppableAsyncStatusStep, resolveAsyncStatusChild } from "../shared/child-identity.ts";
 import { inspectSubagentStatus } from "../background/run-status.ts";
@@ -2361,12 +2361,12 @@ async function resumeAsyncRun(input: {
 	// the pane of an earlier resume of it, recorded under that run. Close every open pane of this run or writing this
 	// transcript first, so two Pis never write one session file; refuse while one cannot be closed or the journal is unreadable.
 	// A revival still holding the transcript's lease is live, so its pane must stay open: check the lease before closing
-	// anything. With no pane to close, the new runner's own lease attempt refuses a concurrent revival.
+	// anything. The run being resumed may still hold it while it finishes closing, so that owner is waited for, as the
+	// new runner's own lease attempt does; with no pane to close, that attempt alone refuses a concurrent revival.
 	const paneMatch = { sourceRunId: target.runId, sessionFile: revivalSessionFile };
 	let paneClose: { closed: number; failures: string[] };
 	try {
-		const leaseConflict = openPlacedRunPanes(paneMatch).length ? sessionLeaseConflict(revivalSessionFile) : undefined;
-		if (leaseConflict) return managementError(`Cannot resume run '${target.runId}': ${leaseConflict}`);
+		if (openPlacedRunPanes(paneMatch).length) await waitForResumedRunLease(target.runId, () => assertSessionLeaseFree(revivalSessionFile));
 		paneClose = await closePlacedRunPanes(paneMatch);
 	} catch (error) {
 		return managementError(`Cannot resume run '${target.runId}': ${error instanceof Error ? error.message : String(error)}`);

@@ -4,7 +4,8 @@
  */
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import fsDefault, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { makeAgent, makeMinimalCtx } from "../support/helpers.ts";
 import { placedRunJournalDir } from "../../src/runs/shared/placed-run-owner.ts";
@@ -125,6 +126,40 @@ describe("resuming a pane-placed child", { skip: !available ? "pi packages not a
 		assert.equal(rexCalls().filter((call) => call.includes("block close")).length, 1, "B's idle pane is closed first");
 		assert.equal(JSON.parse(fs.readFileSync(paneRecord, "utf8")).state, "closed");
 		assert.equal((await readAsyncPayload(resumed.details.asyncId!)).success, true);
+	});
+
+	it("waits for the run being resumed to release the transcript before it closes that run's pane", { timeout: 30_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async (t) => {
+		const { sourceId, sessionFile, ctx } = await launchSource("lease-closing");
+		// The source, itself a revival, has reported its result but still holds the lease while it shuts its child down.
+		const lease = acquireSessionLease({ sessionFile, runId: sourceId, sourceRunId: "first-run" });
+		const paneRecord = recordPane(sourceId, "block:s1", sessionFile);
+		const ownerFile = path.join(lease.leaseDir, "owner.json");
+		const realReadFileSync = fsDefault.readFileSync;
+		let closesBeforeRelease: string[] | undefined;
+		// The source releases the lease right after the resume's first look at it.
+		t.mock.method(fsDefault, "readFileSync", function (this: unknown, ...args: Parameters<typeof fsDefault.readFileSync>) {
+			const content = realReadFileSync.apply(this, args);
+			if (args[0] === ownerFile && !closesBeforeRelease) {
+				closesBeforeRelease = rexCalls().filter((call) => call.includes("block close"));
+				setImmediate(() => lease.release());
+			}
+			return content;
+		} as typeof fsDefault.readFileSync);
+		syncBuiltinESMExports();
+		try {
+			mockPi.onCall({ output: "resumed" });
+			const resumed = await makeAsyncExecutor([makeAgent("worker")])
+				.execute("lease-closing-resume", { action: "resume", id: sourceId, message: "Again", acceptance: false }, new AbortController().signal, undefined, ctx);
+			assert.equal(resumed.isError, undefined, resumed.content[0]?.text);
+			assert.deepEqual(closesBeforeRelease, [], "the pane stayed open while its run held the lease");
+			assert.equal(rexCalls().filter((call) => call.includes("block close")).length, 1, "the pane is closed once the lease is free");
+			assert.equal(JSON.parse(fs.readFileSync(paneRecord, "utf8")).state, "closed");
+			assert.equal((await readAsyncPayload(resumed.details.asyncId!)).success, true);
+		} finally {
+			t.mock.restoreAll();
+			syncBuiltinESMExports();
+			lease.release();
+		}
 	});
 
 	it("reopens the child's own saved session in a pane on this machine; the fork it started from does not claim to", { timeout: 30_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {

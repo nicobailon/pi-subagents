@@ -124,17 +124,48 @@ export function inspectSessionLease(sessionFile: string, rootDir = SESSION_LEASE
  * Undefined when no lease is held, when its owner is demonstrably gone (acquire reclaims it), or when the file does not exist.
  */
 export function sessionLeaseConflict(sessionFile: string, options: SessionLeaseOptions = {}): string | undefined {
-	if (!fs.existsSync(sessionFile)) return undefined;
+	try {
+		assertSessionLeaseFree(sessionFile, options);
+		return undefined;
+	} catch (error) {
+		if (error instanceof SessionLeaseConflictError) return error.message;
+		throw error;
+	}
+}
+
+/** Throws the SessionLeaseConflictError acquireSessionLease would throw now, without taking the lease. */
+export function assertSessionLeaseFree(sessionFile: string, options: SessionLeaseOptions = {}): void {
+	if (!fs.existsSync(sessionFile)) return;
 	const canonicalSessionFile = canonicalSessionFilePath(sessionFile);
 	const leaseDir = sessionLeaseDir(canonicalSessionFile, options.rootDir ?? SESSION_LEASES_DIR);
-	if (!fs.existsSync(leaseDir)) return undefined;
+	if (!fs.existsSync(leaseDir)) return;
 	const owner = readLeaseOwner(leaseDir);
 	if (owner && demonstrablyStale(owner, {
 		hostname: options.hostname ?? os.hostname(),
 		isProcessAlive: options.isProcessAlive ?? processIsAlive,
 		getProcessStartIdentity: options.getProcessStartIdentity ?? getProcessStartIdentity,
-	})) return undefined;
-	return conflictMessage(canonicalSessionFile, owner);
+	})) return;
+	throw new SessionLeaseConflictError(conflictMessage(canonicalSessionFile, owner), owner);
+}
+
+// Above the child's 5 s session_shutdown bound, below Pi's 10 s runner startup timeout.
+const RESUMED_RUN_LEASE_WAIT_MS = 7_000;
+
+/**
+ * Runs a lease step of a resume of `sourceRunId`, such as taking the lease. The run being resumed publishes its result
+ * before it shuts its child down and releases the lease, so a conflict with that run is retried for a few seconds;
+ * any other owner is a concurrent revival of this session, refused at once.
+ */
+export async function waitForResumedRunLease<T>(sourceRunId: string, step: () => T): Promise<T> {
+	const deadline = Date.now() + RESUMED_RUN_LEASE_WAIT_MS;
+	for (;;) {
+		try {
+			return step();
+		} catch (error) {
+			if (!(error instanceof SessionLeaseConflictError) || error.owner?.runId !== sourceRunId || Date.now() >= deadline) throw error;
+		}
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
 }
 
 function parseOwner(value: unknown): SessionLeaseOwner | undefined {
