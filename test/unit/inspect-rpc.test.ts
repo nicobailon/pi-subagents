@@ -792,6 +792,8 @@ describe("inspect-rpc foreground and nested foreground runs", () => {
 		assert.deepEqual(reply.messages?.map((message) => message.kind), ["text", "toolCall", "text"]);
 		assert.equal(reply.messages?.at(-1)?.text, "Checked README.");
 		assert.equal(JSON.stringify(reply).includes(root), false);
+		const step = buildInspectReply({ requestId: "r-fg-1", asyncId: "fg-1", childId: "step:0" }, makeDeps(root, path.join(root, "results"), state));
+		assert.deepEqual(step, { ...reply, childId: "step:0" });
 	});
 
 	it("inspects a live owned foreground run and omits finalOutput while running", () => {
@@ -1263,6 +1265,9 @@ describe("inspect-rpc foreground and nested foreground runs", () => {
 		const serialized = JSON.stringify(reply);
 		assert.equal(serialized.includes(base), false);
 		assert.equal(serialized.includes(fs.realpathSync(base)), false);
+		// The status snapshot names the nested run's only step `step:0`.
+		const step = buildInspectReply({ requestId: "r-nested-link", asyncId: nestedId, childId: "step:0" }, makeDeps(linkRoot, path.join(base, "results"), state));
+		assert.deepEqual(step, { ...reply, childId: "step:0" });
 	});
 
 	it("reconciles a nested async child reached through a foreground parent into the root's nested results, after checking its owner", () => {

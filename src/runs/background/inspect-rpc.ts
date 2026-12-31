@@ -414,6 +414,9 @@ function finalizeInspectReply(input: {
 	});
 }
 
+/** The status snapshot's id for the only step of a single-child run, so it names the run itself. */
+const ONLY_STEP_ID = "step:0";
+
 function foregroundChildStatus(status: SubagentResultStatus): AsyncStatus["state"] {
 	if (status === "completed") return "complete";
 	if (status === "detached") return "running";
@@ -492,7 +495,7 @@ function inspectForegroundRun(
 		return errorReply(request, "foreign_session", "Inspection is only available for runs owned by the current session.");
 	}
 	const trustedRoots = [...(deps.state?.trustedSessionRoots ?? [])];
-	if (request.childId !== undefined) {
+	if (request.childId !== undefined && request.childId !== ONLY_STEP_ID) {
 		const route = control?.nestedRoute
 			?? (deps.state?.retainedNestedLookupRoutes && ownsRun(currentSessionId, deps.state.retainedNestedLookupRoutes.sessionId)
 				? deps.state.retainedNestedLookupRoutes.routes.get(runId)
@@ -600,7 +603,7 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 					...(rootStatus?.sessionRoot ? [rootStatus.sessionRoot] : []),
 				])];
 				const resolveSource: ResolveNestedSource = (id) => findNestedRun(registry.children, id) ?? resolveNestedSource(id);
-				if (request.childId !== undefined) {
+				if (request.childId !== undefined && !(request.childId === ONLY_STEP_ID && (freshRun.steps?.length ?? 0) <= 1)) {
 					const deeper = findNestedRun(freshRun.children, request.childId) ?? findNestedRun(freshRun.steps?.flatMap((step) => step.children ?? []), request.childId);
 					if (!deeper) return errorReply(request, "not_found", `Child '${request.childId}' was not found under run '${freshRun.id}'.`);
 					if (deeper.asyncDir) {
