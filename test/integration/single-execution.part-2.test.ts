@@ -3293,6 +3293,22 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(mockPi.sessions.at(-1)?.aborted, false, "the child is not aborted during its compaction");
 	});
 
+	it("reports failed overflow recovery instead of an earlier tool error", async () => {
+		const errorMessage = "Context overflow recovery failed: Summarization failed: generation hit the token cap and the summary is incomplete";
+		mockPi.onCall({ jsonl: [
+			events.toolResult("grep", "Path not found", true),
+			events.toolResult("read", "recovered file contents"),
+			mockAssistantMessage("", "length"),
+			{ type: "agent_end", willRetry: false },
+			{ type: "compaction_start", reason: "overflow" },
+			{ type: "compaction_end", reason: "overflow", aborted: false, willRetry: false, errorMessage },
+			{ type: "agent_settled" },
+		] });
+		const result = await runSync(tempDir, makeAgentConfigs(["echo"]), "echo", "Finish", { acceptance: false });
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.error, errorMessage);
+	});
+
 	it("fails a settled child whose final assistant response hit the length limit", async () => {
 		mockPi.onCall({ jsonl: [mockAssistantMessage("partial truncated response", "length"), { type: "agent_settled" }], keepAliveAfterFinalMessageMs: 5000 });
 		const startedAt = Date.now();

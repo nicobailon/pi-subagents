@@ -1298,10 +1298,10 @@ export async function runSingleStepInner(
 			&& (!hiddenError?.hasError || hasEmptyTerminalAssistantResponse(run.messages))
 			? formatEmptyTerminalAssistantResponseError(run.messages)
 			: undefined;
-		// Earlier errors in the chains below win, so only the hidden-error gate needs restating.
-		const truncatedResponseError = hiddenError && !hiddenError.hasError && !validatedStructuredOutput && getTerminalAssistantStopReason(run.messages) === "length"
-			? TRUNCATED_RESPONSE_ERROR
-			: undefined;
+		// A failed overflow recovery explains the length stop even when an earlier tool failed.
+		const truncated = hiddenError && !validatedStructuredOutput && getTerminalAssistantStopReason(run.messages) === "length";
+		const overflowRecoveryError = truncated ? run.overflowRecoveryError : undefined;
+		const truncatedResponseError = truncated && !hiddenError.hasError ? TRUNCATED_RESPONSE_ERROR : undefined;
 		const mutationEvidence = run.nativeMachine && !editsLocalDisk(step.machine) ? remoteMutationEvidence(run.nativeMachine) : await collectTrackedMutationEvidence(mutationSnapshot, step.cwd ?? ctx.cwd);
 		finalMutationEvidence = mutationEvidence;
 		const mutationAttemptObserved = run.observedMutationAttempt === true || mutationEvidence.attemptedMutation === true;
@@ -1318,7 +1318,7 @@ export async function runSingleStepInner(
 		finalRequiredOutputMissing = requiredOutput?.missing;
 		const missingRequiredOutputError = terminalDiagnosticsEligible ? formatRequiredOutputError(requiredOutput) : undefined;
 		const missingRequiredOutputAfterMutation = Boolean(missingRequiredOutputError) && (mutationAttemptObserved || Boolean(mutationEvidence.changedFiles.length));
-		const effectiveExitCode = toolAvailabilityError || midToolExitError || structuredError || truncatedResponseError || emptyOutputError || missingRequiredOutputError
+		const effectiveExitCode = toolAvailabilityError || midToolExitError || structuredError || overflowRecoveryError || truncatedResponseError || emptyOutputError || missingRequiredOutputError
 			? 1
 			: hiddenError?.hasError
 				? (hiddenError.exitCode ?? 1)
@@ -1329,6 +1329,7 @@ export async function runSingleStepInner(
 			?? midToolExitError
 			?? structuredError
 			?? run.error
+			?? overflowRecoveryError
 			?? emptyOutputError
 			?? truncatedResponseError
 			?? (missingRequiredOutputAfterMutation ? missingRequiredOutputError : undefined)
