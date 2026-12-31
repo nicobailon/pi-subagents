@@ -1244,6 +1244,9 @@ function cleanupSingleWorktree(
 	let worktreeRemoved = false;
 	let branchRemoved = false;
 	let keptBranchTip: string | undefined;
+	// Setup rollback skips the checks below, a tree with captured or discarded work is dirty on purpose, and Git
+	// refuses to remove a tree with checked-out submodules unless forced.
+	let force = intent.kind === "setup-rollback";
 	if (intent.kind === "preserve" && intent.cleanupBlocker) return preservedWorktreeTask(worktree, intent.cleanupBlocker);
 	if (intent.kind !== "setup-rollback") {
 		try {
@@ -1262,6 +1265,7 @@ function cleanupSingleWorktree(
 			return { ...preservedWorktreeTask(worktree, "cleanup safety check failed"), errors: [...errors, `cleanup refused: ${reason}`] };
 		}
 		const hasWork = status.stdout.trim().length > 0 || baseDiff.status === 1;
+		force = status.stdout.trim().length > 0 || fs.existsSync(path.join(worktree.path, ".gitmodules"));
 		if (hasWork && intent.kind === "preserve") {
 			const captured = (intent.capturedDiffs ?? setup.capturedDiffs)?.find((diff) => diff.index === worktree.index);
 			let patchValidationError: string | undefined;
@@ -1298,10 +1302,14 @@ function cleanupSingleWorktree(
 		}
 	}
 	try {
-		runGitChecked(setup.cwd, ["worktree", "remove", "--force", worktree.path]);
+		// Without --force Git checks the tree again, so a write after the checks above makes removal fail instead of
+		// being lost. The -c reaches the status Git runs for that check, which the user's setting would otherwise narrow.
+		runGitChecked(setup.cwd, ["-c", "status.showUntrackedFiles=all", "worktree", "remove", ...(force ? ["--force"] : []), worktree.path]);
 		worktreeRemoved = true;
 	} catch (error) {
-		errors.push(`worktree removal failed: ${error instanceof Error ? error.message : String(error)}`);
+		const failure = `worktree removal failed: ${error instanceof Error ? error.message : String(error)}`;
+		if (!force) return { ...preservedWorktreeTask(worktree, failure), errors: [...errors, failure] };
+		errors.push(failure);
 	}
 	if (worktreeRemoved) {
 		let deleteBranch = true;

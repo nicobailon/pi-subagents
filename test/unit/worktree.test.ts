@@ -1032,6 +1032,40 @@ process.stdout.write("corrupt external diff output\\n");
 		}
 	});
 
+	it("keeps a file written after the cleanup checks instead of removing it with the worktree", async () => {
+		const repoDir = createRepo("pi-worktree-late-write-");
+		const childProcessCjs = require("node:child_process") as typeof import("node:child_process");
+		const originalSpawnSync = childProcessCjs.spawnSync;
+		let setup: WorktreeSetup | undefined;
+		try {
+			git(repoDir, ["config", "status.showUntrackedFiles", "no"]);
+			setup = await createWorktrees(repoDir, "late-write", 1, { provider: "native" });
+			const worktreePath = setup.worktrees[0]!.path;
+			const late = path.join(worktreePath, "late-output.txt");
+			// A process the child left running writes after the last check, right before `git worktree remove`.
+			childProcessCjs.spawnSync = ((command: string, args: readonly string[], options: object) => {
+				if (command === "git" && args.includes("remove") && args.includes(worktreePath) && !fs.existsSync(late)) fs.writeFileSync(late, "late output\n", "utf-8");
+				return originalSpawnSync(command, args, options);
+			}) as typeof childProcessCjs.spawnSync;
+			syncBuiltinESMExports();
+
+			const cleanup = cleanupWorktrees(setup);
+			childProcessCjs.spawnSync = originalSpawnSync;
+			syncBuiltinESMExports();
+			assert.equal(cleanup.state, "partial");
+			assert.equal(cleanup.tasks[0]?.worktreeRemoved, false);
+			assert.equal(cleanup.tasks[0]?.preserved, true);
+			assert.match(cleanup.tasks[0]?.reason ?? "", /worktree removal failed/);
+			assert.equal(fs.readFileSync(late, "utf-8"), "late output\n");
+			assert.notEqual(git(repoDir, ["branch", "--list", setup.worktrees[0]!.branch]), "");
+		} finally {
+			childProcessCjs.spawnSync = originalSpawnSync;
+			syncBuiltinESMExports();
+			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
+			cleanupRepo(repoDir);
+		}
+	});
+
 	it("checks and captures the child worktree when Git points at the parent checkout", async () => {
 		const repoDir = createRepo("pi-worktree-parent-env-");
 		const previous = process.env;
