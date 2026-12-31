@@ -1272,8 +1272,8 @@ describe("async status helpers", () => {
 			const corruptBytes = Buffer.alloc(32, 0);
 			fs.writeFileSync(corruptStatus, corruptBytes);
 			const indexDir = path.join(root, TERMINAL_RUN_INDEX_DIR, encodeIndexSegment("session-a"));
-			const marker = path.join(indexDir, "0000000000000200-terminal-corrupt.json");
-			const aliasMarker = path.join(indexDir, "0000000000000300-terminal-corrupt.json");
+			const marker = path.join(indexDir, "0000000000000200-terminal-corrupt@run.json");
+			const aliasMarker = path.join(indexDir, "0000000000000300-terminal-corrupt@run.json");
 			fs.writeFileSync(aliasMarker, fs.readFileSync(marker));
 			const indexBytes = fs.readFileSync(marker);
 			const list = () => listAsyncRuns(root, { sessionId: "session-a", states: ["complete"], reconcile: false });
