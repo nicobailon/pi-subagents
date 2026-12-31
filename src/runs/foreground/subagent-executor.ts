@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { agentRunDescription, discoverAgents, discoverAgentsAll, findBlockingAgentDiagnostic, formatAvailableAgentLines, formatUnknownAgentError, resolveAgentName, resolveSubagentWorktreeSetupSettings, suggestAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type SubagentWorktreeSetupSettings, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
+import { agentRunDescription, discoverAgents, discoverAgentsAll, formatAvailableAgentLines, formatUnknownAgentError, resolveAgentName, resolveDiscoveredAgent, resolveSubagentWorktreeSetupSettings, suggestAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type SubagentWorktreeSetupSettings, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
 import { getArtifactsDir, getProjectArtifactPackagingWarning, getProjectSubagentsDir, missingForkCopyNote } from "../../shared/artifacts.ts";
 import { createAtomicJsonWriter, writeAtomicJson } from "../../shared/atomic-json.ts";
 import { createCapacityResilientJsonWriter } from "../../shared/capacity-resilient-json.ts";
@@ -98,6 +98,7 @@ import { closeSteerInbox, consumeSteerRequests, deliverInterruptRequest, readRev
 import { createSteeringStatus, recordSteeringRequest, steeringStatus, updateSteeringTarget, waitForSteeringAction } from "../background/steering.ts";
 import { canQueueRetainedAsyncFollowUp, steerAsyncRun } from "./async-steering-action.ts";
 import {
+	formatBoundedWorkflowSteeringTargets,
 	resolveWorkflowForegroundSteeringTarget,
 	steerWorkflowForegroundTarget,
 	steerWorkflowRun,
@@ -158,7 +159,7 @@ import {
 	type WorkflowResourceAuthority,
 	type WorkflowResourcePermit,
 } from "../../shared/workflow-child-permit.ts";
-import { deepFreezeWorkflowArgs, normalizeWorkflowArgs, resolveStructuredWorkflowResource, resolveWorkflowResource } from "../../workflows/workflow-resources.ts";
+import { deepFreezeWorkflowArgs, isWorkflowResourceLookupError, normalizeWorkflowArgs, resolveStructuredWorkflowResource, resolveWorkflowResource } from "../../workflows/workflow-resources.ts";
 import { writeWorkflowLaunchRecord, type WorkflowLaunch, type WorkflowLaunchRecord } from "../../workflows/workflow-launch-record.ts";
 import { agentDefinitionDigest, stableJsonDigest } from "../../shared/launch-contract.ts";
 import {
@@ -2843,10 +2844,8 @@ function diagnosticContextFromDiscovery(
 }
 
 function canonicalizeAgentName(name: string, agents: AgentConfig[], diagnostics: AgentDiscoveryDiagnostic[] | undefined, context: UnknownAgentDiagnosticContext): { name?: string; error?: string } {
-	const resolved = resolveAgentName(name, agents);
-	const candidates = resolved.error ? agents.filter((agent) => resolveAgentName(name, [agent]).agent) : resolved.agent;
-	const diagnostic = findBlockingAgentDiagnostic(name, candidates, diagnostics);
-	if (diagnostic) return { error: `Agent '${name}' has invalid configuration: ${diagnostic.error}` };
+	const resolved = resolveDiscoveredAgent(name, { agents, agentDiagnostics: diagnostics });
+	if (resolved.diagnostic) return { error: `Agent '${name}' has invalid configuration: ${resolved.diagnostic.error}` };
 	if (resolved.error) return { error: resolved.error };
 	if (!resolved.agent) return { error: formatUnknownAgentError(name, context) };
 	return { name: resolved.agent.name };
@@ -5963,7 +5962,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			let workflowReuseSource: ReturnType<typeof readNamedWorkflowReuseSource> | undefined;
 			try {
 				if (requestParams.reuseFrom !== undefined) workflowReuseSource = readNamedWorkflowReuseSource(DIRS.async, requestParams.reuseFrom, workflowScriptDigest(requestParams.workflowScript), workflowCwd, workflowResumeLaunch?.presetRunId);
-				else if (workflowRunId) workflowReuseSource = findWorkflowReuseSource(DIRS.async, resolveCurrentSessionId(ctx.sessionManager), workflowScriptDigest(requestParams.workflowScript), workflowArgsDigest);
+				else if (workflowRunId) workflowReuseSource = findWorkflowReuseSource(DIRS.async, resolveCurrentSessionId(ctx.sessionManager), workflowScriptDigest(requestParams.workflowScript), workflowArgsDigest, workflowCwd);
 			} catch (error) {
 				return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true, details: { mode: "workflow", results: [] } };
 			}
@@ -6358,12 +6357,24 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						failWorkflowSteer(request, indexes ?? [0], `run became ${status.state} before steering request was consumed`);
 						return;
 					}
-					const liveControls = [...deps.state.foregroundControls.values()].filter((candidate) => candidate.parentWorkflowRunId === workflowRunId && (candidate.activeChildren?.size ?? 0) > 0);
+					const liveControls = [...deps.state.foregroundControls.values()].filter((candidate) => candidate.parentWorkflowRunId === workflowRunId
+						&& candidate.sessionId === status.sessionId
+						&& (candidate.activeChildren?.size ?? 0) > 0);
 					if (indexes === undefined) {
-						if (liveControls.length !== 1) {
-							failWorkflowSteer(request, [0], liveControls.length > 1
-								? `workflow has ${liveControls.length} live children; steer a child run id instead`
-								: "workflow child is not live in this process");
+						if (liveControls.length > 1) {
+							const targets = liveControls.map((control) => {
+								const index = status.steps?.findIndex((step) => !!step.workflowKey && step.workflowKey === control.workflowKey) ?? -1;
+								return index >= 0 ? `${index} (${control.runId})` : control.runId;
+							});
+							const listed = formatBoundedWorkflowSteeringTargets(
+								targets,
+								`run ${toolCall("subagent_status", { id: workflowRunId })} and use the 0-based index of each "Workflow child" line`,
+							);
+							failWorkflowSteer(request, [0], `workflow has ${liveControls.length} live children; steer one by index instead: ${listed}`);
+							return;
+						}
+						if (liveControls.length === 0) {
+							failWorkflowSteer(request, [0], "workflow child is not live in this process");
 							return;
 						}
 						const index = status.steps?.findIndex((step) => !!step.workflowKey && step.workflowKey === liveControls[0]!.workflowKey) ?? -1;
@@ -7014,10 +7025,11 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 							?? deps.state.activeAsyncCapacity;
 					}
 				});
-				return attachWorkflowMission(withRunFanoutBudget({
+				// No fan-out figure here: the script starts after this reply, so none of its own launches are counted yet.
+				return attachWorkflowMission({
 					content: [{ type: "text", text: `${workflowPreflight ? `${formatWorkflowPreflight(workflowPreflight)}\n\n` : ""}${formatAsyncStartedMessage(`Async workflow [${workflowRunId}]`, ctx.hasUI === true)}` }],
 					details: { mode: "workflow", runId: workflowRunId, toolCallId, asyncId: workflowRunId, asyncDir, results: [], ...(workflowPreflight ? { preflight: workflowPreflight } : {}), workflow: status.workflow, workflowChildren: status.workflowChildren, chatProgress, ...(deps.state.activeAsyncCapacity ? { activeAsyncCapacity: deps.state.activeAsyncCapacity } : {}) },
-				}, workflowFanoutBudget));
+				});
 			}
 			const { workflowScript: _workflowScript, args: _args, action: _action, agent: _agent, task: _task, resume: _resume, tasks: _tasks, chain: _chain, concurrency: _concurrency, async: _async, foregroundOnly: _foregroundOnly, clarify: _clarify, timeoutMs: _timeoutMs, maxRuntimeMs: _maxRuntimeMs, usageBudget: _usageBudget, chatProgress: _chatProgress, missionId: _missionId, mission: _mission, preflight: _preflight, globalConcurrencyLimit: _globalConcurrencyLimit, maxSubagentSpawnsPerRun: _maxSubagentSpawnsPerRun, ...workflowChildDefaults } = requestParams;
 			const workflowOutput = typeof workflowChildDefaults.output === "string" || typeof workflowChildDefaults.output === "boolean" ? workflowChildDefaults.output : undefined;
@@ -8742,7 +8754,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				workflowResumeLaunch.refusal = { code: "digest", reason: `workflow resource '${workflow}' changed since the run started` };
 				return errorResult(workflowResumeLaunch.refusal.reason);
 			}
-			if (!resolved.ok) return Promise.resolve({ content: [{ type: "text", text: resolved.error + scriptTextHint }], isError: true, details: { mode: "workflow", results: [] } });
+			if (!resolved.ok) {
+				const text = isWorkflowResourceLookupError(resolved.error) ? resolved.error + scriptTextHint : resolved.error;
+				return Promise.resolve({ content: [{ type: "text", text }], isError: true, details: { mode: "workflow", results: [] } });
+			}
 			const { workflow: _workflow, args: _args, ...withoutResourceInput } = publicParams;
 			// Saved by name: the runs.host permit cannot be saved, so a relaunch resolves the resource again.
 			workflowLaunch = { source: "resource", params: savedWorkflowLaunchParams(publicParams) };

@@ -369,6 +369,29 @@ Advise only.
 		assert.match(readText(userScoped), /Description: User worker/);
 	});
 
+	it("blocks update and delete when a malformed higher-precedence agent shadows a user definition", () => {
+		const projectAgentsDir = path.join(tempDir, ".pi", "agents");
+		const userAgentsDir = path.join(process.env.PI_CODING_AGENT_DIR!, "agents");
+		fs.mkdirSync(projectAgentsDir, { recursive: true });
+		fs.mkdirSync(userAgentsDir, { recursive: true });
+		const projectPath = path.join(projectAgentsDir, "auditor.md");
+		const userPath = path.join(userAgentsDir, "auditor.md");
+		const projectContent = "---\nname: auditor\ndescription: Broken project auditor\nthinking: hgih\n---\nBroken auditor.\n";
+		const userContent = "---\nname: auditor\ndescription: User auditor\n---\nUser auditor.\n";
+		fs.writeFileSync(projectPath, projectContent);
+		fs.writeFileSync(userPath, userContent);
+		const ctx = { cwd: tempDir, modelRegistry: { getAvailable: () => [] } };
+
+		const updated = handleUpdate({ agent: "auditor", config: { description: "Changed" } }, ctx);
+		assert.equal(updated.isError, true);
+		assert.match(readText(updated), /Agent 'auditor' has invalid configuration: Agent 'auditor' has invalid thinking frontmatter/);
+		const deleted = handleManagementAction("delete", { agent: "auditor" }, ctx);
+		assert.equal(deleted.isError, true);
+		assert.match(readText(deleted), /Agent 'auditor' has invalid configuration: Agent 'auditor' has invalid thinking frontmatter/);
+		assert.equal(fs.readFileSync(projectPath, "utf-8"), projectContent);
+		assert.equal(fs.readFileSync(userPath, "utf-8"), userContent);
+	});
+
 	it("blocks a malformed higher-precedence user agent from an extra user agent", () => {
 		const previousExtraDirs = process.env[EXTRA_AGENT_DIRS_ENV];
 		const extraAgentsDir = path.join(tempDir, "extra-agents");
