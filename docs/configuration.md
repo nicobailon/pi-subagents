@@ -692,7 +692,7 @@ Set `worktree` to `true` to make managed worktree isolation the default for laun
 { "worktreeKeepIgnoredFiles": true }
 ```
 
-When a child finishes, cleanup removes its managed worktree only when the handoff patch holds the child's changes, new files included, whatever `status.showUntrackedFiles` says. A worktree whose files change after those checks is kept, because a clean worktree is removed without `--force` and Git checks it again. The patch never holds Git-ignored files, such as `node_modules/`, build output, logs or `.env.local`. By default cleanup deletes them with the worktree and names them under the handoff line of the result, the background completion notice and the run status:
+When a child finishes, cleanup removes its managed worktree only when the handoff patch holds the child's changes, new files included, whatever `status.showUntrackedFiles` says. If the worktree had no uncommitted changes at that check, it is removed without `--force`, so Git checks it once more and keeps it when a file was added or changed in the meantime. A worktree whose changes are in the patch, or one with submodules (a `.gitmodules` file), is still removed with `--force`, so a file written into it at that moment is lost. Neither check notices a Git-ignored file written at that moment. The patch never holds Git-ignored files, such as `node_modules/`, build output, logs or `.env.local`. By default cleanup deletes them with the worktree and names them under the handoff line of the result, the background completion notice and the run status:
 
 ```text
 Cleanup deleted Git-ignored files with worktree "/path/to/worktree": ["node_modules/","notes.log"] and 3 more.
