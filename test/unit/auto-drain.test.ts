@@ -25,6 +25,8 @@ function waitResult(text: string, isError = false, windowElapsed = false) {
 	};
 }
 
+const STALE_CONTEXT_MESSAGE = "This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload().";
+
 describe("headless background-work auto-drain", () => {
 	it("discovers both owned storage scopes, forwards them to wait, and leaves sibling work alone", async (t) => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-drain-scopes-"));
@@ -184,5 +186,50 @@ describe("headless background-work auto-drain", () => {
 			},
 		});
 		assert.equal(waits, 1);
+	});
+
+	it("ends the drain when the host disposes the session under a pending wait", async () => {
+		let waits = 0;
+		await drainOutstandingWork({
+			state: state(),
+			hasWork: () => true,
+			wait: async () => {
+				waits++;
+				throw new Error(STALE_CONTEXT_MESSAGE);
+			},
+		});
+		assert.equal(waits, 1, "a replaced session must end the drain instead of failing the turn");
+	});
+
+	it("ends the drain when the wait reports a stale context as an error result", async () => {
+		let waits = 0;
+		await drainOutstandingWork({
+			state: state(),
+			hasWork: () => true,
+			wait: async () => {
+				waits++;
+				return waitResult(STALE_CONTEXT_MESSAGE, true);
+			},
+		});
+		assert.equal(waits, 1);
+	});
+
+	it("still fails the turn for an unrelated wait error", async () => {
+		await assert.rejects(
+			drainOutstandingWork({
+				state: state(),
+				hasWork: () => true,
+				wait: async () => waitResult("storage root is unreadable", true),
+			}),
+			/Auto-drain failed for session 'session-a': storage root is unreadable/,
+		);
+		await assert.rejects(
+			drainOutstandingWork({
+				state: state(),
+				hasWork: () => true,
+				wait: async () => { throw new Error("storage root is unreadable"); },
+			}),
+			/storage root is unreadable/,
+		);
 	});
 });
