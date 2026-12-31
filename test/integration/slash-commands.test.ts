@@ -238,12 +238,13 @@ async function captureSlashCommandParams(
 	cwd: string,
 	setup?: (pi: RuntimeSlashPi) => void,
 	ctxOverrides: Parameters<typeof createCommandContext>[0] = {},
-): Promise<{ params: unknown; notifications: string[] }> {
+): Promise<{ params: unknown; notifications: string[]; sent: unknown[] }> {
 	return withIsolatedHome(async () => {
 		const commands = new Map<string, RegisteredSlashCommand>();
 		const events = createEventBus();
 		let requestedParams: unknown;
 		const notifications: string[] = [];
+		const sent: unknown[] = [];
 		events.on(SLASH_SUBAGENT_REQUEST_EVENT, (data) => {
 			const payload = data as { requestId: string; params?: unknown };
 			requestedParams = payload.params;
@@ -266,7 +267,7 @@ async function captureSlashCommandParams(
 				commands.set(name, spec);
 			},
 			registerShortcut() {},
-			sendMessage(_message: unknown) {},
+			sendMessage(message: unknown) { sent.push(message); },
 		};
 
 		try {
@@ -279,7 +280,7 @@ async function captureSlashCommandParams(
 				},
 				...ctxOverrides,
 			}));
-			return { params: requestedParams, notifications };
+			return { params: requestedParams, notifications, sent };
 		} finally {
 			clearRuntimeAgentsForPi(pi as never);
 		}
@@ -793,15 +794,8 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 	});
 
 	it("/subagents fleet loads and opens the Fleet view on first use", async () => {
-		const commands = new Map<string, RegisteredSlashCommand>();
-		registerSlashCommands!({
-			events: createEventBus(),
-			registerCommand(name: string, spec: RegisteredSlashCommand) { commands.set(name, spec); },
-			registerShortcut() {},
-			sendMessage() {},
-		}, createState(process.cwd()));
 		let opened = 0;
-		await commands.get("subagents")!.handler("fleet", createCommandContext({ hasUI: true, custom: async () => { opened += 1; return undefined; } }));
+		await createSlashHarness().commands.get("subagents")!.handler("fleet", createCommandContext({ hasUI: true, custom: async () => { opened += 1; return undefined; } }));
 		assert.equal(opened, 1);
 	});
 
@@ -871,36 +865,8 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 	});
 
 	it("/subagents stop forwards a child id for child-scoped stops", async () => {
-		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
-		const events = createEventBus();
-		let requestedParams: unknown;
-		events.on(SLASH_SUBAGENT_REQUEST_EVENT, (data) => {
-			const payload = data as { requestId: string; params?: unknown };
-			requestedParams = payload.params;
-			events.emit(SLASH_SUBAGENT_STARTED_EVENT, { requestId: payload.requestId });
-			events.emit(SLASH_SUBAGENT_RESPONSE_EVENT, {
-				requestId: payload.requestId,
-				result: {
-					content: [{ type: "text", text: "Stop requested for child step-0-agent-0 in async workflow run-123." }],
-					details: { mode: "management", results: [] },
-				},
-				isError: false,
-			});
-		});
-		const pi = {
-			events,
-			registerCommand(name: string, spec: { handler(args: string, ctx: unknown): Promise<void> }) {
-				commands.set(name, spec);
-			},
-			registerShortcut() {},
-			sendMessage() {},
-		};
-
-		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents")!.handler("stop run-123 step-0-agent-0", createCommandContext());
-		await new Promise<void>((resolve) => setImmediate(resolve));
-
-		assert.deepEqual(requestedParams, { action: "stop", id: "run-123", childId: "step-0-agent-0" });
+		const { params } = await captureSlashCommandParams("subagents", "stop run-123 step-0-agent-0", process.cwd());
+		assert.deepEqual(params, { action: "stop", id: "run-123", childId: "step-0-agent-0" });
 	});
 
 	const stopFromPicker = async (runIds: string[]) => {
@@ -955,55 +921,15 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 	});
 
 	it("/subagents stop rejects extra arguments with usage text", async () => {
-		const sent: unknown[] = [];
-		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
-		const pi = {
-			events: createEventBus(),
-			registerCommand(name: string, spec: { handler(args: string, ctx: unknown): Promise<void> }) {
-				commands.set(name, spec);
-			},
-			registerShortcut() {},
-			sendMessage(message: unknown) { sent.push(message); },
-		};
-
-		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents")!.handler("stop run-123 child-0 unexpected", createCommandContext());
-
+		const { params, sent } = await captureSlashCommandParams("subagents", "stop run-123 child-0 unexpected", process.cwd());
+		assert.equal(params, undefined);
 		assert.equal(sent.length, 1);
 		assert.match(String((sent[0] as { content?: unknown }).content ?? ""), /Usage: \/subagents stop \[run-id\] \[child-id\]/);
 	});
 
 	it("/subagents steer forwards a run-level steer with host-style recovery disabled", async () => {
-		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
-		const events = createEventBus();
-		let requestedParams: unknown;
-		events.on(SLASH_SUBAGENT_REQUEST_EVENT, (data) => {
-			const payload = data as { requestId: string; params?: unknown };
-			requestedParams = payload.params;
-			events.emit(SLASH_SUBAGENT_STARTED_EVENT, { requestId: payload.requestId });
-			events.emit(SLASH_SUBAGENT_RESPONSE_EVENT, {
-				requestId: payload.requestId,
-				result: {
-					content: [{ type: "text", text: "Steer delivered to run-123." }],
-					details: { mode: "management", results: [] },
-				},
-				isError: false,
-			});
-		});
-		const pi = {
-			events,
-			registerCommand(name: string, spec: { handler(args: string, ctx: unknown): Promise<void> }) {
-				commands.set(name, spec);
-			},
-			registerShortcut() {},
-			sendMessage() {},
-		};
-
-		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents")!.handler("steer run-123 wrap up and report", createCommandContext());
-		await new Promise<void>((resolve) => setImmediate(resolve));
-
-		assert.deepEqual(requestedParams, { action: "steer", id: "run-123", message: "wrap up and report", steeringRecovery: false });
+		const { params } = await captureSlashCommandParams("subagents", "steer run-123 wrap up and report", process.cwd());
+		assert.deepEqual(params, { action: "steer", id: "run-123", message: "wrap up and report", steeringRecovery: false });
 	});
 
 	it("/subagents steer --child resolves workflow and nested children to direct runs", async () => {
@@ -1040,129 +966,31 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		}, null, 2), "utf-8");
 		updateActiveRunIndex(asyncDir, "paused");
 
-		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
-		const events = createEventBus();
-		let requestedParams: unknown;
-		events.on(SLASH_SUBAGENT_REQUEST_EVENT, (data) => {
-			const payload = data as { requestId: string; params?: unknown };
-			requestedParams = payload.params;
-			events.emit(SLASH_SUBAGENT_STARTED_EVENT, { requestId: payload.requestId });
-			events.emit(SLASH_SUBAGENT_RESPONSE_EVENT, {
-				requestId: payload.requestId,
-				result: {
-					content: [{ type: "text", text: "Steer delivered." }],
-					details: { mode: "management", results: [] },
-				},
-				isError: false,
-			});
-		});
-		const pi = {
-			events,
-			registerCommand(name: string, spec: { handler(args: string, ctx: unknown): Promise<void> }) {
-				commands.set(name, spec);
-			},
-			registerShortcut() {},
-			sendMessage() {},
-		};
-
-		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents")!.handler(`steer ${runId} --child detaches --verbose`, createCommandContext());
-		await new Promise<void>((resolve) => setImmediate(resolve));
-
-		assert.deepEqual(requestedParams, { action: "steer", id: childRunId, message: "--verbose", steeringRecovery: false });
-		await commands.get("subagents")!.handler(`steer ${runId} --child ${nestedChildRunId} continue`, createCommandContext());
-		await new Promise<void>((resolve) => setImmediate(resolve));
-
-		assert.deepEqual(requestedParams, { action: "steer", id: nestedChildRunId, message: "continue", steeringRecovery: false });
+		const viaKey = await captureSlashCommandParams("subagents", `steer ${runId} --child detaches --verbose`, process.cwd());
+		assert.deepEqual(viaKey.params, { action: "steer", id: childRunId, message: "--verbose", steeringRecovery: false });
+		const viaNested = await captureSlashCommandParams("subagents", `steer ${runId} --child ${nestedChildRunId} continue`, process.cwd());
+		assert.deepEqual(viaNested.params, { action: "steer", id: nestedChildRunId, message: "continue", steeringRecovery: false });
 	});
 
 	it("/subagents steer --child fails closed for an unknown child id", async () => {
-		const runId = "steer-itest-child-resolution";
-		const sent: unknown[] = [];
-		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
-		const events = createEventBus();
-		let requested = false;
-		events.on(SLASH_SUBAGENT_REQUEST_EVENT, () => {
-			requested = true;
-		});
-		const pi = {
-			events,
-			registerCommand(name: string, spec: { handler(args: string, ctx: unknown): Promise<void> }) {
-				commands.set(name, spec);
-			},
-			registerShortcut() {},
-			sendMessage(message: unknown) { sent.push(message); },
-		};
-
-		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents")!.handler(`steer ${runId} --child nope hurry up`, createCommandContext());
-
-		assert.equal(requested, false);
+		const { params, sent } = await captureSlashCommandParams("subagents", "steer steer-itest-child-resolution --child nope hurry up", process.cwd());
+		assert.equal(params, undefined);
 		assert.equal(sent.length, 1);
 		assert.match(String((sent[0] as { content?: unknown }).content ?? ""), /was not found under async run/);
 	});
 
 	it("/subagents steer requires a message", async () => {
-		const sent: unknown[] = [];
-		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
-		const events = createEventBus();
-		let requested = false;
-		events.on(SLASH_SUBAGENT_REQUEST_EVENT, () => {
-			requested = true;
-		});
-		const pi = {
-			events,
-			registerCommand(name: string, spec: { handler(args: string, ctx: unknown): Promise<void> }) {
-				commands.set(name, spec);
-			},
-			registerShortcut() {},
-			sendMessage(message: unknown) { sent.push(message); },
-		};
-
-		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents")!.handler("steer run-123", createCommandContext());
-
-		assert.equal(requested, false);
+		const { params, sent } = await captureSlashCommandParams("subagents", "steer run-123", process.cwd());
+		assert.equal(params, undefined);
 		assert.equal(sent.length, 1);
 		assert.match(String((sent[0] as { content?: unknown }).content ?? ""), /Usage: \/subagents steer <run-id>/);
 	});
 
 	it("/subagents steer treats leading -- tokens as message text", async () => {
-		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
-		const events = createEventBus();
-		let requestedParams: unknown;
-		events.on(SLASH_SUBAGENT_REQUEST_EVENT, (data) => {
-			const payload = data as { requestId: string; params?: unknown };
-			requestedParams = payload.params;
-			events.emit(SLASH_SUBAGENT_STARTED_EVENT, { requestId: payload.requestId });
-			events.emit(SLASH_SUBAGENT_RESPONSE_EVENT, {
-				requestId: payload.requestId,
-				result: {
-					content: [{ type: "text", text: "Steer delivered." }],
-					details: { mode: "management", results: [] },
-				},
-				isError: false,
-			});
-		});
-		const pi = {
-			events,
-			registerCommand(name: string, spec: { handler(args: string, ctx: unknown): Promise<void> }) {
-				commands.set(name, spec);
-			},
-			registerShortcut() {},
-			sendMessage() {},
-		};
-
-		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents")!.handler("steer run-123 --verbose", createCommandContext());
-		await new Promise<void>((resolve) => setImmediate(resolve));
-
-		assert.deepEqual(requestedParams, { action: "steer", id: "run-123", message: "--verbose", steeringRecovery: false });
-
-		await commands.get("subagents")!.handler("steer run-123 --child --verbose", createCommandContext());
-		await new Promise<void>((resolve) => setImmediate(resolve));
-
-		assert.deepEqual(requestedParams, { action: "steer", id: "run-123", message: "--child --verbose", steeringRecovery: false });
+		for (const [args, message] of [["steer run-123 --verbose", "--verbose"], ["steer run-123 --child --verbose", "--child --verbose"]] as const) {
+			const { params } = await captureSlashCommandParams("subagents", args, process.cwd());
+			assert.deepEqual(params, { action: "steer", id: "run-123", message, steeringRecovery: false });
+		}
 	});
 
 	it("/run accepts an agent without a task", async () => {

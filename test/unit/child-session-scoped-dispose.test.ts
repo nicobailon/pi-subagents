@@ -7,6 +7,16 @@ import {
 	type PiCodingAgentModule,
 } from "../../src/runs/shared/child-session.ts";
 
+/** A child session whose methods do nothing; `fields` replaces any of them. */
+function fakeSession(fields: Record<string, unknown>) {
+	return {
+		session: {
+			bindExtensions: async () => {}, dispose() {}, extensionRunner: { hasHandlers: () => false }, subscribe: () => () => {},
+			prompt: async () => {}, abort: async () => {}, steer: async () => {}, followUp: async () => {}, messages: [], ...fields,
+		},
+	};
+}
+
 function stubPiModule(logs: string[][]): () => PiCodingAgentModule {
 	return () => {
 		const events: string[] = [];
@@ -17,20 +27,7 @@ function stubPiModule(logs: string[][]): () => PiCodingAgentModule {
 			DefaultResourceLoader: class { async reload() {} getExtensions() { return { extensions: [], errors: [], runtime: { pendingProviderRegistrations: [], pendingNativeProviderRegistrations: [] } }; } },
 			SessionManager: { inMemory: () => ({}) },
 			resolveCliModel: () => ({}),
-			createAgentSession: async () => ({
-				session: {
-					bindExtensions: async () => {},
-					dispose() { events.push("dispose"); },
-					extensionRunner: { hasHandlers: () => false },
-					subscribe: () => () => {},
-					prompt: async () => {},
-					abort: async () => { events.push("abort"); },
-					steer: async () => {},
-					followUp: async () => {},
-					messages: [],
-					sessionId: `child-${logs.length}`,
-				},
-			}),
+			createAgentSession: async () => fakeSession({ dispose() { events.push("dispose"); }, abort: async () => { events.push("abort"); }, sessionId: `child-${logs.length}` }),
 		} as unknown as PiCodingAgentModule;
 	};
 }
@@ -143,20 +140,7 @@ describe("ModelRuntime disposal", () => {
 					},
 				}),
 			},
-			createAgentSession: async () => ({
-				session: {
-					bindExtensions: async () => {},
-					dispose() { events.push("session.dispose"); },
-					extensionRunner: { hasHandlers: () => false },
-					subscribe: () => () => {},
-					prompt: async () => {},
-					abort: async () => {},
-					steer: async () => {},
-					followUp: async () => {},
-					messages: [],
-					sessionId: "isolated-child",
-				},
-			}),
+			createAgentSession: async () => fakeSession({ dispose() { events.push("session.dispose"); }, sessionId: "isolated-child" }),
 		} as unknown as PiCodingAgentModule;
 		const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => pi });
 		const child = await factory.create({ ...launchFor("/tmp/sessions/p.jsonl"), parentProviderRegistry: emptyParentRegistry() });
@@ -196,16 +180,9 @@ describe("ModelRuntime disposal", () => {
 					}),
 				},
 				resolveCliModel: () => (stage === "resolveCliModel" ? { error: "resolve boom" } : {}),
-				createAgentSession: async () => ({
-					session: {
-						bindExtensions: async () => {
-							if (stage === "bindExtensions") throw new Error("bind boom");
-						},
-						dispose() {},
-						extensionRunner: { hasHandlers: () => false },
-						subscribe: () => () => {},
-						sessionId: `fail-${stage}`,
-					},
+				createAgentSession: async () => fakeSession({
+					bindExtensions: async () => { if (stage === "bindExtensions") throw new Error("bind boom"); },
+					sessionId: `fail-${stage}`,
 				}),
 			} as unknown as PiCodingAgentModule;
 			const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => pi });
@@ -248,16 +225,7 @@ describe("ModelRuntime disposal", () => {
 					inflightStarted();
 					await inflightGate;
 				}
-				return {
-					session: {
-						bindExtensions: async () => {},
-						dispose() {},
-						extensionRunner: { hasHandlers: () => false },
-						subscribe: () => () => {},
-						abort: async () => {},
-						sessionId: `shared-${created.length}`,
-					},
-				};
+				return fakeSession({ sessionId: `shared-${created.length}` });
 			},
 		} as unknown as PiCodingAgentModule;
 
@@ -322,16 +290,7 @@ describe("ModelRuntime disposal", () => {
 					};
 				},
 			},
-			createAgentSession: async () => ({
-				session: {
-					bindExtensions: async () => {},
-					dispose() { throw new Error("session.dispose boom"); },
-					extensionRunner: { hasHandlers: () => false },
-					subscribe: () => () => {},
-					abort: async () => {},
-					sessionId: "throwing-child",
-				},
-			}),
+			createAgentSession: async () => fakeSession({ dispose() { throw new Error("session.dispose boom"); }, sessionId: "throwing-child" }),
 		}) as unknown as PiCodingAgentModule;
 
 		const isolatedFactory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => makePi(isolatedCreated) });

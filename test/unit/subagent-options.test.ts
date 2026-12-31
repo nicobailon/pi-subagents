@@ -141,20 +141,12 @@ describe("subagent tool options", () => {
 		const workflow = await run("subagent_workflow", { script: "return 1;", file: "null", name: "null", args: "null", cwd: "null", worktree: "null", async: "null", validate: "null", options: "null" });
 		assert.deepEqual(workflow.requests, [{ workflowScript: "return 1;" }]);
 
-		const status = await run("subagent_status", { id: "r1", view: "null", index: "null", lines: "null" });
-		assert.deepEqual(status.requests, [{ action: "status", id: "r1" }]);
-		const agents = await run("subagent_agents", { agent: "null", search: "null", agentScope: "null", cwd: "null" });
-		assert.deepEqual(agents.requests, [{ action: "list" }]);
 		const resume = await run("subagent_resume", { id: "r1", message: "null", index: "null", options: { model: "null", timeoutMs: "null", skill: "review" } });
 		assert.deepEqual(resume.requests, [{ action: "resume", skill: "review", id: "r1" }]);
-		const wait = await run("subagent_wait", { id: "r1", all: "null", nonBlocking: "null", stopOnAttention: "null", timeoutMs: "null" });
-		assert.deepEqual(wait.requests, [{ action: "wait", id: "r1" }]);
 		const reply = await run("subagent_reply", { replyTo: "null", message: "Approved", to: "null" });
 		assert.deepEqual(reply.requests, [{ action: "reply", replyTo: "null", message: "Approved", to: "null" }]);
 		const steer = await run("subagent_steer", { id: "null", message: "Approved", index: "null", mode: "null" });
 		assert.deepEqual(steer.requests, [{ action: "steer", id: "null", message: "Approved" }]);
-		const requiredResume = await run("subagent_resume", { id: "null", message: "null", index: "null", options: { skill: "null", timeoutMs: "null" } });
-		assert.deepEqual(requiredResume.requests, [{ action: "resume", id: "null" }]);
 		const stopChild = await run("subagent_stop", { ids: ["wf1"], childId: "null", drain: "null" });
 		assert.deepEqual(stopChild.prepared, { ids: ["wf1"], childId: "null" });
 		assert.deepEqual(stopChild.requests, [{ action: "stop", id: "wf1", childId: "null" }]);
@@ -183,16 +175,8 @@ describe("subagent tool options", () => {
 		assert.throws(() => prepareAndValidate("subagent", { agent: "worker", task: "scan", timeoutMs: "soon" }), /timeoutMs: must be integer/);
 		assert.throws(() => prepareAndValidate("subagent", { agent: "worker", task: "scan", context: "forked" }), /context: must be equal to one of the allowed values/);
 
-		assert.throws(() => tools.get("subagent")!.prepare!({ action: "null", agent: "worker", task: "scan" }), /action was replaced/);
-		assert.throws(() => tools.get("subagent")!.prepare!({ agent: "worker", task: "scan", options: { action: "null" } }), /action was replaced/);
 		assert.throws(() => tools.get("subagent")!.prepare!({ workflow: "false", agent: "worker", task: "scan" }), /for several children at once/);
 		await assert.rejects(run("subagent", { agent: "worker", task: "scan", options: { contxt: "null" } }), /unknown options key 'contxt'/);
-
-		const required = tools.get("subagent_steer")!.prepare!({ id: "null", message: "m", index: "null", mode: "null" }) as Record<string, unknown>;
-		assert.deepEqual(required, { id: "null", message: "m" }, "required values keep their exact value; only optional placeholders are omitted");
-		const nestedRequired = tools.get("subagent")!.prepare!({ tasks: [{ agent: "null", task: "real", cwd: "null" }] }) as Record<string, unknown>;
-		assert.deepEqual(nestedRequired, { tasks: [{ agent: "null", task: "real" }] }, "required task fields keep their exact value; only optional task fields are omitted");
-		assert.deepEqual(tools.get("subagent_stop")!.prepare!({ ids: "null", drain: "null" }), { ids: "null" }, "a required field is not silently dropped");
 	});
 
 	it("omits \"null\" in every declared optional field of every tool, keeps it in required and target fields, and leaves the input as sent (#3285)", () => {

@@ -15,6 +15,7 @@ import { parseChain, parseJsonChain } from "./chain-serializer.ts";
 import { mergeAgentsForScope } from "./agent-selection.ts";
 import { projectScopeRequiresTrustMessage } from "./agent-scope.ts";
 import { closestMatch } from "../shared/edit-distance.ts";
+import { isRecord } from "../shared/is-record.ts";
 import { parseFrontmatter, parseFrontmatterList, parseUnquotedList } from "./frontmatter.ts";
 import { buildRuntimeName, parsePackageName } from "./identity.ts";
 import { getGlobalNpmRoot, parseGitPackagePath, resolveSettingsPackageRoot } from "./skills.ts";
@@ -1786,30 +1787,23 @@ export function buildBuiltinOverrideConfig(
 	return Object.keys(override).length > 0 ? override : undefined;
 }
 
-export function saveBuiltinAgentOverride(
-	cwd: string,
-	name: string,
-	scope: "user" | "project",
-	override: BuiltinAgentOverrideConfig,
-): string {
+function writeAgentOverride(cwd: string, name: string, scope: "user" | "project", next: (existing: Record<string, unknown>) => object): string {
 	const filePath = scope === "project" ? getProjectAgentSettingsPath(cwd) : getUserAgentSettingsPath();
 	if (!filePath) throw new Error("Project override is not available here. No project config root was found.");
 
 	return withSettingsFileLease(filePath, () => {
 		const settings = readSettingsFileStrict(filePath);
-		const subagents = settings.subagents && typeof settings.subagents === "object" && !Array.isArray(settings.subagents)
-			? { ...(settings.subagents as Record<string, unknown>) }
-			: {};
-		const agentOverrides = subagents.agentOverrides && typeof subagents.agentOverrides === "object" && !Array.isArray(subagents.agentOverrides)
-			? { ...(subagents.agentOverrides as Record<string, unknown>) }
-			: {};
-
-		agentOverrides[name] = cloneOverrideValue(override);
-		subagents.agentOverrides = agentOverrides;
-		settings.subagents = subagents;
+		const subagents = isRecord(settings.subagents) ? settings.subagents : {};
+		const agentOverrides = isRecord(subagents.agentOverrides) ? subagents.agentOverrides : {};
+		const existing = agentOverrides[name];
+		settings.subagents = { ...subagents, agentOverrides: { ...agentOverrides, [name]: next(isRecord(existing) ? existing : {}) } };
 		writeSettingsFile(filePath, settings);
 		return filePath;
 	});
+}
+
+export function saveBuiltinAgentOverride(cwd: string, name: string, scope: "user" | "project", override: BuiltinAgentOverrideConfig): string {
+	return writeAgentOverride(cwd, name, scope, () => cloneOverrideValue(override));
 }
 
 export function removeBuiltinAgentOverride(cwd: string, name: string, scope: "user" | "project", options?: { preserveMachine?: boolean }): { path: string; removed: boolean; machinePreserved: boolean } {
@@ -1843,34 +1837,8 @@ export function removeBuiltinAgentOverride(cwd: string, name: string, scope: "us
 	});
 }
 
-export function mergeBuiltinAgentOverride(
-	cwd: string,
-	name: string,
-	scope: "user" | "project",
-	fields: BuiltinAgentOverrideConfig,
-): string {
-	const filePath = scope === "project" ? getProjectAgentSettingsPath(cwd) : getUserAgentSettingsPath();
-	if (!filePath) throw new Error("Project override is not available here. No project config root was found.");
-
-	return withSettingsFileLease(filePath, () => {
-		const settings = readSettingsFileStrict(filePath);
-		const subagents = settings.subagents && typeof settings.subagents === "object" && !Array.isArray(settings.subagents)
-			? { ...(settings.subagents as Record<string, unknown>) }
-			: {};
-		const agentOverrides = subagents.agentOverrides && typeof subagents.agentOverrides === "object" && !Array.isArray(subagents.agentOverrides)
-			? { ...(subagents.agentOverrides as Record<string, unknown>) }
-			: {};
-
-		const existing = agentOverrides[name];
-		const base = existing && typeof existing === "object" && !Array.isArray(existing)
-			? existing as Record<string, unknown>
-			: {};
-		agentOverrides[name] = { ...base, ...cloneOverrideValue(fields) };
-		subagents.agentOverrides = agentOverrides;
-		settings.subagents = subagents;
-		writeSettingsFile(filePath, settings);
-		return filePath;
-	});
+export function mergeBuiltinAgentOverride(cwd: string, name: string, scope: "user" | "project", fields: BuiltinAgentOverrideConfig): string {
+	return writeAgentOverride(cwd, name, scope, (existing) => ({ ...existing, ...cloneOverrideValue(fields) }));
 }
 
 export function removeBuiltinAgentOverrideFields(
