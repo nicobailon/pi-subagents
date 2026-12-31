@@ -567,6 +567,7 @@ async function runSingleAttempt(
 	let toolAvailabilityError: string | undefined;
 	let abortedBySignal = options.signal?.aborted === true;
 	let afterCompactionSettlement = false;
+	const childLifecycleState: ChildLifecycleState = { compactionRetryActive: false };
 	let remainingTimeoutMs: number | undefined;
 
 	if (options.workflowChildPermitLaunch) {
@@ -773,7 +774,6 @@ async function runSingleAttempt(
 			}
 			if (action === "start-drain") startFinalDrain();
 		};
-		const childLifecycleState: ChildLifecycleState = { compactionRetryActive: false };
 
 		const unsubscribeIntercomDetach = options.intercomEvents?.on?.(INTERCOM_DETACH_REQUEST_EVENT, (payload) => {
 			if (!options.allowIntercomDetach || sessionSettled) return;
@@ -1617,7 +1617,10 @@ async function runSingleAttempt(
 		const terminalEmptyAfterUsefulWork = !validatedStructuredOutput
 			&& hasEmptyTerminalAssistantResponse(messages)
 			&& (progress.toolCount > 0 || Boolean(finalText?.trim()));
-		if ((missingOutput || terminalEmptyAfterUsefulWork) && (!errInfo.hasError || hasEmptyTerminalAssistantResponse(messages))) {
+		if (!validatedStructuredOutput && childLifecycleState.overflowRecoveryError && getTerminalAssistantStopReason(messages) === "length") {
+			result.exitCode = 1;
+			result.error = childLifecycleState.overflowRecoveryError;
+		} else if ((missingOutput || terminalEmptyAfterUsefulWork) && (!errInfo.hasError || hasEmptyTerminalAssistantResponse(messages))) {
 			result.exitCode = 1;
 			result.error = formatEmptyTerminalAssistantResponseError(messages);
 		} else if (errInfo.hasError) {
