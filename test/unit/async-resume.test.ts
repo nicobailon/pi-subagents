@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { writeWorkflowLaunchRecord } from "../../src/workflows/workflow-launch-record.ts";
-import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, buildRevivedAsyncTask, resolveAsyncResumeTarget } from "../../src/runs/background/async-resume.ts";
+import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, resolveAsyncResumeTarget } from "../../src/runs/background/async-resume.ts";
 import type { AgentConfig } from "../../src/agents/agents.ts";
 import { createRunFanoutBudget } from "../../src/runs/shared/run-fanout-budget.ts";
 import { parallelHandoffPath, writeParallelHandoffGroup, writeWorktreeSetupHandoff } from "../../src/runs/shared/parallel-handoff.ts";
@@ -1372,22 +1372,5 @@ describe("async resume lookup", () => {
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
-	});
-
-	it("frames the revived follow-up with original run context", () => {
-		const task = buildRevivedAsyncTask({
-			kind: "revive",
-			runId: "run-old",
-			state: "complete",
-			agent: "worker",
-			index: 0,
-			sessionFile: "/tmp/session.jsonl",
-		}, "What changed?");
-
-		assert.match(task, /Original run: run-old/);
-		assert.doesNotMatch(task, /async subagent conversation/);
-		assert.match(task, /Original agent: worker/);
-		assert.match(task, /Original session file: \/tmp\/session\.jsonl/);
-		assert.match(task, /Follow-up:\nWhat changed\?/);
 	});
 });

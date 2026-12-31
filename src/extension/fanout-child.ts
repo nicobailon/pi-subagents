@@ -8,7 +8,7 @@ import { createResultDeliveryOwnership } from "../runs/background/result-deliver
 import { createResultWatcher } from "../runs/background/result-watcher.ts";
 import registerSubagentNotify, { type CompletionActionText } from "../runs/background/notify.ts";
 import { waitRunScopes } from "../runs/background/subagent-wait.ts";
-import { discoverAgents } from "../agents/agents.ts";
+import { discoverAgents, resolveInheritedThinking } from "../agents/agents.ts";
 import { getArtifactsDir } from "../shared/artifacts.ts";
 import { createSubagentExecutor } from "../runs/foreground/subagent-executor.ts";
 import { restoreForegroundRunHistory } from "../runs/foreground/foreground-history.ts";
@@ -274,7 +274,7 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		tempArtifactsDir: getArtifactsDir(null),
 		getSubagentSessionRoot,
 		expandTilde,
-		discoverAgents,
+		discoverAgents: (...args) => resolveInheritedThinking(discoverAgents(...args), () => pi.getThinkingLevel()),
 		allowMutatingManagementActions: false,
 		childRuntime: childConfig,
 		activateSupervisorTransport: supervisorChannel.activateTransport,

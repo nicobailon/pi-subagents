@@ -4,7 +4,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { handleManagementAction } from "../../src/agents/agent-management.ts";
-import { buildBuiltinOverrideConfig, discoverAgents, discoverAgentsAll, removeBuiltinAgentOverride, saveBuiltinAgentOverride } from "../../src/agents/agents.ts";
+import { buildBuiltinOverrideConfig, discoverAgents, discoverAgentsAll, removeBuiltinAgentOverride, resolveInheritedThinking, saveBuiltinAgentOverride } from "../../src/agents/agents.ts";
+import { agentDefinitionDigest } from "../../src/shared/launch-contract.ts";
+import type { ThinkingLevel } from "../../src/shared/model-info.ts";
 
 let tempHome = "";
 let tempProject = "";
@@ -134,11 +136,13 @@ describe("builtin agent overrides", () => {
 		assert.throws(() => discoverAgentsAll(tempProject), /'agentOverridesByProvider\.openai\.worker'.*unknown field 'toolz'\. Did you mean 'tools'\?/u);
 	});
 
-	it("accepts only known thinking levels or false in overrides", () => {
+	it("accepts only known thinking levels, inherit or false in overrides", () => {
 		writeJson(path.join(tempProject, ".pi", "settings.json"), { subagents: { agentOverrides: { worker: { thinking: "hgih" } } } });
-		assert.throws(() => discoverAgentsAll(tempProject), /Builtin override 'worker'.*invalid 'thinking'; expected one of off, minimal, low, medium, high, xhigh, max, or false\./u);
-		writeJson(path.join(tempProject, ".pi", "settings.json"), { subagents: { agentOverrides: { worker: { thinking: "high" } } } });
-		assert.equal(discoverAgents(tempProject, "both").agents.find((agent) => agent.name === "worker")?.thinking, "high");
+		assert.throws(() => discoverAgentsAll(tempProject), /Builtin override 'worker'.*invalid 'thinking'; expected one of off, minimal, low, medium, high, xhigh, max, inherit, or false\./u);
+		for (const thinking of ["high", "inherit"]) {
+			writeJson(path.join(tempProject, ".pi", "settings.json"), { subagents: { agentOverrides: { worker: { thinking } } } });
+			assert.equal(discoverAgents(tempProject, "both").agents.find((agent) => agent.name === "worker")?.thinking, thinking);
+		}
 	});
 
 	it("replaces and clears custom-agent allowedAgents while preserving explicit deny-all", () => {
@@ -335,6 +339,24 @@ describe("builtin agent overrides", () => {
 		assert.equal(discovered.project.find((agent) => agent.name === "explicit-off")?.thinking, false);
 	});
 
+	it("gives inheriting agents the level of each lookup and keeps their definition digest", () => {
+		writeJson(path.join(tempHome, ".pi", "agent", "settings.json"), {
+			subagents: { defaultThinking: "inherit", agentOverrides: { worker: { thinking: "inherit" } } },
+		});
+		const discovered = discoverAgents(tempProject, "both");
+		const agentAt = (level: ThinkingLevel, name: string) => {
+			const agent = resolveInheritedThinking(discovered, () => level).agents.find((candidate) => candidate.name === name);
+			assert.ok(agent);
+			return agent;
+		};
+		for (const level of ["high", "minimal"] as const) {
+			assert.equal(agentAt(level, "delegate").thinking, level);
+			assert.equal(agentAt(level, "worker").thinking, level);
+			assert.equal(agentAt(level, "scout").thinking, "low");
+		}
+		assert.equal(agentDefinitionDigest(agentAt("high", "worker")), agentDefinitionDigest(agentAt("minimal", "worker")));
+	});
+
 	it("prefers project subagents.defaultThinking over user defaultThinking", () => {
 		fs.mkdirSync(path.join(tempProject, ".pi"), { recursive: true });
 		writeJson(path.join(tempHome, ".pi", "agent", "settings.json"), {
@@ -383,7 +405,7 @@ describe("builtin agent overrides", () => {
 			(error: unknown) => error instanceof Error
 				&& error.message.includes(settingsPath)
 				&& error.message.includes("defaultThinking")
-				&& error.message.includes("expected one of off, minimal, low, medium, high, xhigh, max."),
+				&& error.message.includes("expected one of off, minimal, low, medium, high, xhigh, max, inherit."),
 		);
 	});
 

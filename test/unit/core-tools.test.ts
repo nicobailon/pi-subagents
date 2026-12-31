@@ -120,6 +120,13 @@ describe("each core tool", () => {
 		];
 		for (const [name, params] of accepted) assert.ok(Value.Check(fronts.get(name)!.parameters, params), `${name} ${JSON.stringify(params)}`);
 	});
+
+	it("does not name builtin agents in the subagent agent field, since a session can disable them", () => {
+		const fronts = new Map(coreFronts().map((front) => [front.name, front]));
+		const description = (fronts.get("subagent")!.parameters as { properties: { agent: { description: string } } }).properties.agent.description;
+		for (const name of ["scout", "worker", "reviewer"]) assert.ok(!description.includes(name), description);
+		assert.match(description, /subagent_agents/);
+	});
 });
 
 describe("launch reply facts", () => {

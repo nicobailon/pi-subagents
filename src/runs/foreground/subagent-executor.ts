@@ -93,7 +93,7 @@ import {
 	resolveSubagentResultStatus,
 	stripDetailsOutputsForIntercomReceipt,
 } from "../../intercom/result-intercom.ts";
-import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, buildRevivedAsyncTask, readAsyncRecoveryDescriptor, resolveAsyncResumeTarget, resolveAsyncRunLocation, resolveResumeCwd } from "../background/async-resume.ts";
+import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, readAsyncRecoveryDescriptor, resolveAsyncResumeTarget, resolveAsyncRunLocation, resolveResumeCwd } from "../background/async-resume.ts";
 import { closeSteerInbox, consumeSteerRequests, deliverInterruptRequest, readRevivalBriefs, requestAsyncSteer, watchAsyncControlInbox, type SteerDeliveryMode, type SteerRequest } from "../background/control-channel.ts";
 import { createSteeringStatus, recordSteeringRequest, steeringStatus, updateSteeringTarget, waitForSteeringAction } from "../background/steering.ts";
 import { canQueueRetainedAsyncFollowUp, steerAsyncRun } from "./async-steering-action.ts";
@@ -2536,8 +2536,7 @@ async function resumeAsyncRun(input: {
 		machine: input.params.machine,
 		// Keep the child's name: its session, status row and pane title, instead of an excerpt of the revival prompt.
 		label: input.params.label ?? revivedChildLabel(target),
-		task: buildRevivedAsyncTask(target as Parameters<typeof buildRevivedAsyncTask>[0], effectiveFollowUp),
-		goal: effectiveFollowUp,
+		task: effectiveFollowUp,
 		agentConfig,
 		recoveryAgentConfig,
 		carriedRequiredLauncher: recoveryDescriptor?.requiredLauncher,
@@ -4951,7 +4950,7 @@ function duplicateSubagentCallResult(params: SubagentParamsLike): AgentToolResul
 	return {
 		content: [{
 			type: "text",
-			text: "Rejected: a subagent call is already in progress. Issue exactly ONE subagent call per turn.",
+			text: "Rejected: a foreground subagent launch is already in progress. Resend only the rejected calls, together in one subagent({ tasks: [...], async: false }) call, or in the background with async:true.",
 		}],
 		isError: true,
 		details: { mode: inferExecutionMode(params), results: [] },

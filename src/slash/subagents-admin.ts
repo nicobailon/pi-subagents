@@ -13,13 +13,13 @@ import {
 import { serializeAgent } from "../agents/agent-serializer.ts";
 import { mergeRuntimeAgents, type RuntimeAgentOwner } from "../agents/runtime-agent-registry.ts";
 import { editableAgentConfig, preservedAgentFrontmatterFields } from "../agents/agent-management.ts";
-import { findModelInfo, getSupportedThinkingLevels, toModelInfo } from "../shared/model-info.ts";
+import { findModelInfo, getSupportedThinkingLevels, INHERIT_THINKING, toModelInfo } from "../shared/model-info.ts";
 import { SelectorComponent, type SelectorItem, type SelectorResult } from "./selector.ts";
 import { canRenderComponents } from "../shared/extension-context.ts";
 
 export const ADMIN_MESSAGE_TYPE = "subagents-admin";
 const INHERIT_MODEL_CHOICE = "Default / inherit session model";
-const INHERIT_THINKING_CHOICE = "Default / inherit session thinking";
+const DEFAULT_THINKING_CHOICE = "Default";
 
 type ModelInfo = { provider: string; id: string };
 
@@ -249,9 +249,9 @@ async function chooseThinking(ctx: ExtensionContext, agent: AgentConfig): Promis
 	const effectiveModel = agent.model ?? (ctx.model ? modelFullId(ctx.model) : undefined);
 	const modelInfo = findModelInfo(effectiveModel, availableModels, ctx.model?.provider);
 	const levels = getSupportedThinkingLevels(modelInfo);
-	const current = agent.thinking === false ? "off" : agent.thinking ?? INHERIT_THINKING_CHOICE;
-	const values: string[] = [INHERIT_THINKING_CHOICE, ...levels];
-	if (current !== INHERIT_THINKING_CHOICE && !values.includes(current)) values.splice(1, 0, current);
+	const current = agent.thinking === false ? "off" : agent.thinking ?? DEFAULT_THINKING_CHOICE;
+	const values: string[] = [DEFAULT_THINKING_CHOICE, INHERIT_THINKING, ...levels];
+	if (!values.includes(current)) values.splice(1, 0, current);
 	const modelNote = agent.model
 		? `Model: ${agent.model}`
 		: effectiveModel
@@ -260,7 +260,7 @@ async function chooseThinking(ctx: ExtensionContext, agent: AgentConfig): Promis
 	const items: SelectorItem[] = values.map((value) => ({ value, label: value, current: value === current }));
 	const choice = await selectFromList(ctx, `Select thinking level for ${agent.name}`, `${modelNote} · ${current}`, items);
 	if (choice === undefined) return null;
-	return choice === INHERIT_THINKING_CHOICE ? undefined : choice;
+	return choice === DEFAULT_THINKING_CHOICE ? undefined : choice;
 }
 
 async function chooseOverrideScope(ctx: ExtensionContext, agent: AgentConfig): Promise<"user" | "project" | undefined> {
@@ -356,7 +356,7 @@ function metadataSummary(agent: AgentConfig): string {
 	return [
 		`Source: ${agent.source}`,
 		`Model: ${agent.model ?? "default / inherit"}`,
-		`Thinking: ${agent.thinking === false ? "off" : agent.thinking ?? "default / inherit"}`,
+		`Thinking: ${agent.thinking === false ? "off" : agent.thinking ?? "default"}`,
 	].join(" · ");
 }
 
