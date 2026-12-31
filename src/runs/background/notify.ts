@@ -161,6 +161,16 @@ export interface RegisterSubagentNotifyOptions {
 	now?: () => number;
 	ownership?: Pick<ResultDeliveryOwnership, "owns">;
 	sendRegistry?: CompletionSendRegistry;
+	/** What a waking notice and the silent-wake reminder tell the session to do. Defaults to the parent's wording. */
+	actionText?: () => CompletionActionText;
+}
+
+export interface CompletionActionText {
+	/** Starts the line that ends a waking notice, as in `Parent action: ...`. */
+	label: string;
+	completion: string;
+	/** Used instead of `completion` while wakes are held after an abort. */
+	held: string;
 }
 
 export interface CompletionNotifier {
@@ -689,18 +699,19 @@ export function unreplayedPendingNotices(session: NotifySession): SubagentNotify
 }
 
 const HELD_COMPLETION_ACTION = "The user stopped the parent turn. Report these results at the user's next prompt and do not resume the stopped task unless asked.";
+const PARENT_ACTION_TEXT: CompletionActionText = { label: "Parent action", completion: COMPLETION_ACTION, held: HELD_COMPLETION_ACTION };
 const ALREADY_ADDED = "This background result was already added to the conversation when the user stopped the parent turn.";
 const swapAction = (content: string, from: string, to: string): string => content.endsWith(from) ? content.slice(0, -from.length) + to : content;
 // A notice appended after a stop ends with the held action, but was recorded with the usual one.
 const recordedContent = (notice: { content: string }): string => swapAction(notice.content, HELD_COMPLETION_ACTION, COMPLETION_ACTION);
 
-function sendCompletion(pi: Pick<ParentWake, "sendMessage" | "isHeld">, items: PendingCompletion[], unstartedWakes: string[], unansweredCompletions: Map<string, { reminded: boolean }>, updateSettleSubscription: () => void, queuedNotices: Map<string, SubagentNotifyMessage>, recordQueuedNotice: (message: SubagentNotifyMessage) => void): boolean {
+function sendCompletion(pi: Pick<ParentWake, "sendMessage" | "isHeld">, items: PendingCompletion[], unstartedWakes: string[], unansweredCompletions: Map<string, { reminded: boolean }>, updateSettleSubscription: () => void, queuedNotices: Map<string, SubagentNotifyMessage>, recordQueuedNotice: (message: SubagentNotifyMessage) => void, action: CompletionActionText): boolean {
 	if (items.length === 0) return true;
 	const details = items.map((item) => item.details);
 	const triggerTurn = items.some((item) => item.triggerTurn);
 	const formatted = details.length === 1 ? formatSingleCompletion(details[0]!) : formatGroupedCompletion(details);
 	const held = pi.isHeld();
-	const content = triggerTurn ? `${formatted}\n\nParent action: ${held ? HELD_COMPLETION_ACTION : COMPLETION_ACTION}` : formatted;
+	const content = triggerTurn ? `${formatted}\n\n${action.label}: ${held ? action.held : action.completion}` : formatted;
 	const display = details.some((detail) => detail.source === "foreground" || detail.status !== "completed" || detail.scheduleOrigin !== undefined);
 	// A held notice starts no wake, so the silent-wake reminder must not later tell the model to resume the stopped task.
 	const tracked = triggerTurn && !held;
@@ -912,6 +923,7 @@ export default function registerSubagentNotify(
 	const ttlMs = COMPLETION_SEND_TTL_MS;
 	const now = options.now ?? Date.now;
 	const sendRegistry = options.sendRegistry ?? processCompletionSendRegistry;
+	const actionText = options.actionText ?? (() => PARENT_ACTION_TEXT);
 	const batchConfig = resolveCompletionBatchConfig(options.batchConfig);
 	const batchers = new Map<string, CompletionBatcher<PendingCompletion>>();
 	let unstartedWakes: string[] = [];
@@ -970,7 +982,7 @@ export default function registerSubagentNotify(
 			void claim.outcome.then((outcome) => settle([item], outcome, outcome ? undefined : "send_failed"));
 		}
 		const claimedItems = claimed.map(({ item }) => item);
-		const sent = sendCompletion(pi, claimedItems, unstartedWakes, unansweredCompletions, updateSettleSubscription, queuedNotices, recordQueuedNotice);
+		const sent = sendCompletion(pi, claimedItems, unstartedWakes, unansweredCompletions, updateSettleSubscription, queuedNotices, recordQueuedNotice, actionText());
 		for (const { claim } of claimed) claim.settle?.(sent);
 		settle(claimedItems, sent, sent ? "send_accepted" : "send_failed");
 	};
@@ -1109,7 +1121,7 @@ export default function registerSubagentNotify(
 			return {
 				entries: [...event.entries, {
 					type: "custom_message", customType: "subagent-completion-unanswered", display: true,
-					content: "Completion wake ended silently. See the subagent completion notices above. " + COMPLETION_ACTION,
+					content: "Completion wake ended silently. See the subagent completion notices above. " + actionText().completion,
 				}],
 				continue: true,
 			};
@@ -1154,6 +1166,7 @@ export default function registerSubagentNotify(
 			if (index !== -1) unstartedWakes.splice(index, 1);
 			if (!unstartedWakes.includes(message.content as string)) queuedNotices.delete(message.content as string);
 		},
+		// Only the parent session calls this and messageEnded, so both use the parent's action text.
 		appendQueuedWakes() {
 			const wakes = unstartedWakes.splice(0);
 			for (const content of wakes) {

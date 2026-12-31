@@ -219,8 +219,16 @@ function formatForegroundAttention(run: ForegroundResumeRun, children: ReturnTyp
 	);
 }
 
-function needsAttention(run: AsyncRunSummary): boolean {
-	return run.activityState === "needs_attention" || run.steps.some((step) => step.activityState === "needs_attention");
+function needsAttention(run: AsyncRunSummary, deps: SubagentWaitDeps): boolean {
+	const answered = deps.failOnAttention && deps.state.answeredSupervisorCall;
+	if (answered && (!run.currentTool || run.currentTool === "contact_supervisor")) {
+		// The runner still reports contact_supervisor until it reads our reply. Only ignore
+		// that stale status if every step asking for attention has a matching native reply.
+		const steps = run.steps.filter(step => step.activityState === "needs_attention");
+		if (steps.length && steps.every(step => step.currentTool === "contact_supervisor" && step.currentToolStartedAt !== undefined
+			&& answered(run.id, step.agent, step.index, step.currentToolStartedAt))) return false;
+	}
+	return run.activityState === "needs_attention" || run.steps.some(step => step.activityState === "needs_attention");
 }
 
 function hasSupervisorTool(run: AsyncRunSummary): boolean {
@@ -276,7 +284,7 @@ function activeRunsForSession(params: SubagentWaitParams, deps: SubagentWaitDeps
 }
 
 function attentionRunsForSession(params: SubagentWaitParams, deps: SubagentWaitDeps, initialIds: Set<string>): AsyncRunSummary[] {
-	return activeRunsForSession(params, deps).filter((run) => needsAttention(run) && initialIds.has(run.id));
+	return activeRunsForSession(params, deps).filter((run) => initialIds.has(run.id) && needsAttention(run, deps));
 }
 
 /** Exact initial runs in any state, for the final summary. */
@@ -725,7 +733,7 @@ export async function waitForSubagents(
 	const initialProviderNames = new Set(providerActive.map((item) => item.provider));
 	const initialCount = initialAsyncIds.size + initialProviderIds.size;
 	const stopOnAttention = params.stopOnAttention ?? deps.stopOnAttention !== false;
-	let attention = active.filter((run) => needsAttention(run));
+	let attention = active.filter((run) => needsAttention(run, deps));
 	let supervisorBarrier = false;
 
 	const isDone = (): boolean => {

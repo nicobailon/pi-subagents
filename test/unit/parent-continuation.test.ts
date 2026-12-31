@@ -206,3 +206,44 @@ try {
 }
 
 });
+
+it("tells a session its own next step in completion wakes and the silent-wake reminder", async () => {
+
+const COMPLETION_ACTION = 'Read the saved results above and resume the already-authorized parent task, or report completion. If approval is required, explicitly ask the user. Do not silently yield, rerun completed work, or infer new authorization.';
+const child = { label: 'Action', completion: 'Continue your assigned task.', held: 'Your run was stopped.' };
+for (const [actionText, label, completion, held] of [
+  [undefined, 'Parent action', COMPLETION_ACTION, "The user stopped the parent turn. Report these results at the user's next prompt and do not resume the stopped task unless asked."],
+  [() => child, child.label, child.completion, child.held],
+]) {
+  const handlers = new Map(), sent = [], messages = [];
+  let stopped = false;
+  const pi = {
+    events: { on: () => () => {} },
+    on(name, fn) { handlers.set(name, fn); return () => handlers.delete(name); },
+    isHeld: () => stopped,
+    sendMessage(message) { sent.push(message); messages.push({ ...message, role: 'custom' }); return true; },
+  };
+  const notifier = registerNotify(pi, { currentSessionId: 'session', completionOwnerId: 'owner' }, { batchConfig: { enabled: false }, ...(actionText ? { actionText } : {}) });
+  notifier.bindSession({ getSessionId: () => 'session' });
+  const deliver = () => notifier.deliver({
+    id: randomUUID(), sessionId: 'session', completionOwnerId: 'owner', source: 'async',
+    agent: 'worker', success: true, state: 'complete', summary: 'Saved results ready.',
+  });
+  try {
+    await deliver();
+    assert.ok(sent[0].content.endsWith(`\n\n${label}: ${completion}`), sent[0].content);
+    messages.push({ role: 'assistant', content: [{ type: 'text', text: '' }] });
+    const reminder = handlers.get('agent_before_settle')({
+      outcome: 'completed', continue: false, entries: [],
+      context: { contextMessages: messages, pendingMessages: [], canContinue: true },
+    });
+    assert.equal(reminder.entries[0].content, `Completion wake ended silently. See the subagent completion notices above. ${completion}`);
+    stopped = true;
+    await deliver();
+    assert.ok(sent[1].content.endsWith(`\n\n${label}: ${held}`), sent[1].content);
+  } finally {
+    notifier.dispose();
+  }
+}
+
+});
