@@ -10,6 +10,7 @@ import { DEFAULT_STALE_TERMINAL_ACTIVE_MARKER_MS, activeRunMarkerAgeMs } from ".
 import { RESUMABLE_RETENTION_DAYS } from "../background/async-retention.ts";
 import { isRunId } from "../../workflows/workflow-revival.ts";
 import { isReusableWorkflowStopCause } from "../../workflows/workflow-stop-cause.ts";
+import { omitGitRoutingEnv } from "./git-environment.ts";
 import type {
 	AsyncStatus,
 	ParallelHandoffChild,
@@ -140,9 +141,9 @@ interface RunStateInspection {
 	reason?: string;
 }
 
-function runGit(cwd: string, args: string[]): GitResult {
+function runGit(cwd: string, args: string[], env: NodeJS.ProcessEnv = process.env): GitResult {
 	try {
-		const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", windowsHide: true });
+		const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", windowsHide: true, env });
 		return {
 			stdout: result.stdout ?? "",
 			stderr: result.stderr ?? "",
@@ -566,8 +567,8 @@ function blockedEntry(entry: WorktreeCleanupPlanEntry, state: WorktreeCleanupPla
 	return { ...entry, state, decision, reasons: [...entry.reasons, reason] };
 }
 
-function inspectStatus(worktreePath: string): { output?: string; digest?: string; error?: string } {
-	const result = runGit(worktreePath, ["status", "--porcelain=v1", "--untracked-files=all"]);
+function inspectStatus(worktreePath: string, env: NodeJS.ProcessEnv): { output?: string; digest?: string; error?: string } {
+	const result = runGit(worktreePath, ["status", "--porcelain=v1", "--untracked-files=all"], env);
 	if (result.status !== 0) return { error: gitFailure(result, `git -C ${worktreePath} status --porcelain=v1`) };
 	const output = result.stdout;
 	return { output, digest: sha256(output) };
@@ -718,16 +719,17 @@ function buildManagedEntry(input: {
 	entry.preconditions.worktreeHead = git.head;
 	if (branchTip.value !== git.head) return blockedEntry(entry, "unknown", "unknown", "branch tip and worktree HEAD do not match");
 
-	const status = inspectStatus(worktreePath);
+	const env = omitGitRoutingEnv(process.env);
+	const status = inspectStatus(worktreePath, env);
 	if (status.error) return blockedEntry(entry, "unknown", "unknown", `git status failed: ${status.error}`);
 	entry.preconditions.statusDigest = status.digest;
 	if (status.output && status.output.trim()) return blockedEntry(entry, "dirty", "keep", "worktree has uncommitted or untracked changes");
 
-	const ignored = runGit(worktreePath, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]);
+	const ignored = runGit(worktreePath, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], env);
 	if (ignored.status !== 0) return blockedEntry(entry, "unknown", "unknown", `ignored-file inspection failed: ${gitFailure(ignored, "git ls-files")}`);
 	if (ignored.stdout) return blockedEntry(entry, "ineligible", "keep", "worktree contains ignored files; cleanup preserves them");
 
-	const diff = runGit(worktreePath, ["diff", "--quiet", ...MACHINE_DIFF_OPTIONS, resolvedBase.value, "--"]);
+	const diff = runGit(worktreePath, ["diff", "--quiet", ...MACHINE_DIFF_OPTIONS, resolvedBase.value, "--"], env);
 	if (diff.status !== 0 && diff.status !== 1) return blockedEntry(entry, "unknown", "unknown", `git diff safety check failed: ${gitFailure(diff, "git diff")}`);
 	const ancestor = runGit(repoRoot, ["merge-base", "--is-ancestor", git.head, targetHead]);
 	if (ancestor.status !== 0 && ancestor.status !== 1) return blockedEntry(entry, "unknown", "unknown", `local merge safety check failed: ${gitFailure(ancestor, "git merge-base --is-ancestor")}`);
