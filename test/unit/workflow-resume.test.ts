@@ -4,7 +4,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { currentBootId } from "../../src/runs/background/boot-id.ts";
+import { updateTerminalRunIndex } from "../../src/runs/background/terminal-run-index.ts";
 import { runLaunchDir } from "../../src/runs/shared/run-launch-folder.ts";
+import type { AsyncStatus } from "../../src/shared/types.ts";
+import { finishWorkflowAutoResume, planWorkflowAutoResumes } from "../../src/workflows/workflow-auto-resume.ts";
 import { writeWorkflowLaunchRecord, type WorkflowLaunchRecord } from "../../src/workflows/workflow-launch-record.ts";
 import { readWorkflowResumeClaim } from "../../src/workflows/workflow-resume-claim.ts";
 import { prepareWorkflowResume } from "../../src/workflows/workflow-resume.ts";
@@ -113,5 +116,39 @@ describe("prepareWorkflowResume", () => {
 			fs.writeFileSync(path.join(root, "held", "resumed-by.1.json"), JSON.stringify({ version: 1, pid: process.ppid, ...(currentBootId() ? { bootId: currentBootId() } : {}), claimedAt: 1, newRunId: "pending-run", trigger: "auto" }));
 			assert.deepEqual(prepare(root, "held"), { ok: false, code: "claim-busy", reason: `being resumed by pid ${process.ppid}`, byHand: "" });
 		});
+	});
+});
+
+describe("planWorkflowAutoResumes", () => {
+	it("plans an interrupted workflow whose many async children ended after it", () => {
+		const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-workflow-auto-resume-"));
+		const root = path.join(tempRoot, "async-subagent-runs");
+		const sessionId = "session-many-children";
+		const stoppedAt = Date.parse("2030-01-01T10:00:00Z");
+		const writeStatus = (runId: string, status: Record<string, unknown>) => {
+			const asyncDir = path.join(root, runId);
+			fs.mkdirSync(asyncDir, { recursive: true });
+			const full = { runId, sessionId, cwd: "/repo", startedAt: stoppedAt - 60_000, steps: [], ...status } as unknown as AsyncStatus;
+			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify(full));
+			updateTerminalRunIndex(asyncDir, full);
+		};
+		try {
+			writeStatus("wf-big", { mode: "workflow", state: "stopped", lastUpdate: stoppedAt, endedAt: stoppedAt, workflow: { trace: [], emits: [], console: [], scriptDigest: workflowScriptDigest(SCRIPT), stopCause: "runtime-replaced" } });
+			writeWorkflowLaunchRecord(root, "wf-big", { ...scriptLaunch, sessionId });
+			// Its async children kept running after the stop and ended later, so their index markers are newer.
+			for (let index = 1; index <= 60; index += 1) {
+				const endedAt = stoppedAt + index * 1_000;
+				writeStatus(`child-${index}`, { mode: "single", state: "complete", parentWorkflowRunId: "wf-big", workflowKey: `k${index}`, lastUpdate: endedAt, endedAt });
+			}
+
+			const planned = planWorkflowAutoResumes({ asyncDirRoot: root, currentSessionId: sessionId, now: stoppedAt + 3_600_000, owner: {} });
+			try {
+				assert.deepEqual(planned.map((entry) => entry.prepared.sourceRunId), ["wf-big"]);
+			} finally {
+				for (const entry of planned) finishWorkflowAutoResume(entry);
+			}
+		} finally {
+			fs.rmSync(tempRoot, { recursive: true, force: true });
+		}
 	});
 });

@@ -1231,7 +1231,7 @@ describe("async interrupt action", () => {
 			updateActiveRunIndex(asyncDir, "running");
 			writeJson(path.join(asyncDir, "status.json"), pausedStatus);
 			updateActiveRunIndex(asyncDir, "paused");
-			const pausedMarkers = fs.readdirSync(terminalIndexDir).filter((name) => name.endsWith(`-${runId}.json`));
+			const pausedMarkers = fs.readdirSync(terminalIndexDir).filter((name) => name.endsWith(`-${runId}@run.json`));
 			assert.equal(fs.existsSync(markerPath), false);
 			assert.equal(pausedMarkers.length, 1);
 			assert.match(pausedMarkers[0]!, /^0+200-/);
@@ -1270,7 +1270,7 @@ describe("async interrupt action", () => {
 			storageFull = false;
 			assert.equal(listAsyncRuns(ASYNC_DIR, { sessionId: "session" }).some((run) => run.id === runId), true);
 			assert.equal(fs.existsSync(markerPath), false);
-			const recoveredMarkers = fs.readdirSync(terminalIndexDir).filter((name) => name.endsWith(`-${runId}.json`));
+			const recoveredMarkers = fs.readdirSync(terminalIndexDir).filter((name) => name.endsWith(`-${runId}@run.json`));
 			assert.equal(recoveredMarkers.includes(pausedMarkers[0]!), true);
 			assert.equal(recoveredMarkers.length, 2);
 			assert.equal(listAsyncRuns(ASYNC_DIR, { states: ["stopped"], sessionId: "session", entryLimit: 1 }).some((run) => run.id === runId), true);

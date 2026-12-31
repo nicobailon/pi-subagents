@@ -9,8 +9,10 @@ import {
 	prepareMissionLaunch,
 	readMissionBinding,
 	syncMissionFromAsyncCompletion,
+	writeMissionAsyncBinding,
 } from "../../src/missions/lifecycle.ts";
-import { readMission } from "../../src/missions/store.ts";
+import { createMission, missionRecordPath, readMission, resolveMissionStoreLocation } from "../../src/missions/store.ts";
+import { withFileLease } from "../../src/shared/file-lease.ts";
 import { PROMPT_REDACTED } from "../../src/shared/utils.ts";
 
 function projectFixture() {
@@ -307,6 +309,37 @@ describe("mission launch lifecycle", () => {
 		}
 	});
 
+	it("keeps an async launch successful and bound when the mission record stays busy", () => {
+		const test = projectFixture();
+		try {
+			const location = resolveMissionStoreLocation({ projectRoot: test.projectRoot, config: test.missionConfig });
+			const mission = createMission(location, { title: "Busy mission", objective: "Record the launch later", status: "planned" });
+			const binding = prepareMissionLaunch({ params: { missionId: mission.id, task: "Run later" }, projectRoot: test.projectRoot, config: test.missionConfig });
+			assert.ok(binding);
+			const asyncDir = path.join(test.root, "async-busy");
+			fs.mkdirSync(asyncDir, { recursive: true });
+			// Another writer holds the record for longer than the launch's wait.
+			const attached = withFileLease(missionRecordPath(location, mission.id), () => attachMissionToLaunchResult({
+				binding,
+				result: {
+					content: [{ type: "text", text: "Async started" }],
+					details: { mode: "workflow", runId: "async-busy", asyncId: "async-busy", asyncDir, results: [] },
+				},
+			}));
+
+			assert.equal("isError" in attached && attached.isError, false);
+			assert.match(String(attached.details.missionWarning), /does not record this launch yet: Timed out waiting for another process.*recorded in it when it finishes/s);
+			assert.equal(readMissionBinding(asyncDir)?.missionId, mission.id, "the binding is written although the record was busy");
+			assert.deepEqual(readMission(location, mission.id).runs, []);
+
+			// The result watcher's completion sync then records the run through that binding.
+			const completed = syncMissionFromAsyncCompletion({ runId: "async-busy", asyncDir, mode: "workflow", state: "complete", success: true });
+			assert.deepEqual(completed?.runs.map((run) => [run.runId, run.status]), [["async-busy", "complete"]]);
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps a mission waiting when a foreground run ends without accepted evidence", () => {
 		const test = projectFixture();
 		try {
@@ -347,6 +380,31 @@ describe("mission launch lifecycle", () => {
 			assert.ok(binding);
 			attachMissionToLaunchResult({ binding, result: { content: [{ type: "text", text: "Async started" }], details: { mode: "single", runId: "fast-1", asyncId: "fast-1", asyncDir, results: [] } } });
 			assert.equal(readMission(binding.location, binding.missionId).status, "waiting");
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps a mission waiting when the completion of a fast run was recorded before its launch result", () => {
+		const test = projectFixture();
+		try {
+			const location = resolveMissionStoreLocation({ projectRoot: test.projectRoot, config: test.missionConfig });
+			const mission = createMission(location, { title: "Fast reviewed run", objective: "Wait for review", status: "planned" });
+			const binding = prepareMissionLaunch({ params: { missionId: mission.id, task: "Do it" }, projectRoot: test.projectRoot, config: test.missionConfig });
+			assert.ok(binding);
+			const asyncDir = path.join(test.root, "fast-synced");
+			fs.mkdirSync(asyncDir, { recursive: true });
+			// The runner published its result before its final status, so status.json still says running.
+			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({ state: "running", steps: [] }));
+			writeMissionAsyncBinding(asyncDir, binding);
+			const synced = syncMissionFromAsyncCompletion({ runId: "fast-2", asyncDir, mode: "single", state: "complete", success: true, results: [{ acceptance: { status: "review-required" } }] });
+			assert.equal(synced?.status, "waiting");
+
+			attachMissionToLaunchResult({ binding, result: { content: [{ type: "text", text: "Async started" }], details: { mode: "single", runId: "fast-2", asyncId: "fast-2", asyncDir, results: [] } } });
+
+			const final = readMission(location, mission.id);
+			assert.equal(final.status, "waiting");
+			assert.deepEqual(final.runs.map((run) => run.status), ["complete"]);
 		} finally {
 			fs.rmSync(test.root, { recursive: true, force: true });
 		}

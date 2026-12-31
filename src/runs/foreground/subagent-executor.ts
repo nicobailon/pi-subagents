@@ -129,7 +129,7 @@ import { checkRequiredRunnerLauncher, lookupRunnerLauncher, REQUIRE_LAUNCHER_SCO
 import { applyForceTopLevelAsyncOverride } from "../background/top-level-async.ts";
 import { handleMissionAction, MISSION_ACTIONS } from "../../missions/actions.ts";
 import { attachMissionToLaunchResult, missionAcceptanceStatus, prepareMissionLaunch, writeMissionAsyncBinding, type MissionLaunchBinding } from "../../missions/lifecycle.ts";
-import { MissionNotFoundError, updateMission } from "../../missions/store.ts";
+import { AUTOMATIC_MISSION_UPDATE_WAIT_MS, MissionNotFoundError, updateMission } from "../../missions/store.ts";
 import type { MissionWorkflowChildUpdate } from "../../missions/types.ts";
 import { createMissionWorkflowState } from "../../missions/workflow-state.ts";
 import { authorityConfirmTitle, managementActionAuthority } from "../../policy/authority.ts";
@@ -4883,7 +4883,7 @@ function recordMissionWorkflowChild(
 	if (!binding || missionsMissingFromStore.has(binding.missionId)) return;
 	const { task: _task, ...durableUpdate } = update;
 	try {
-		updateMission(binding.location, binding.missionId, { upsertWorkflowChildren: [{ workflowRunId, key, ...durableUpdate }] });
+		updateMission(binding.location, binding.missionId, { upsertWorkflowChildren: [{ workflowRunId, key, ...durableUpdate }] }, new Date(), AUTOMATIC_MISSION_UPDATE_WAIT_MS);
 	} catch (error) {
 		if (error instanceof MissionNotFoundError) {
 			missionsMissingFromStore.add(binding.missionId);

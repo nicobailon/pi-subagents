@@ -1468,6 +1468,41 @@ describe("active runs whose async runner died", () => {
 		assert.equal(timers.values.size, 1, "the released schedule is armed for its next fire");
 	});
 
+	it("launches in an open window after another window exited before its launch attached a run", async () => {
+		const a = harness({ randomId: (() => { let id = 0; return () => `a-${++id}`; })() });
+		const created = await a.manager.handleToolCall({ action: "schedule.create", id: "orphan", every: "1h", workflowScript: script }, a.ctx);
+		assert.equal(created.isError, undefined, text(created));
+		// Window B is already open on the project, so it restored the schedule before A claimed a slot.
+		const timers = new FakeTimers();
+		const launchesB: Launch[] = [];
+		const b = createScheduledRunManager({
+			config: { scheduledRuns: { enabled: true } },
+			storeRoot: path.join(a.root, "stores"),
+			now: () => a.clock.now,
+			randomId: (() => { let id = 0; return () => `b-${++id}`; })(),
+			timers,
+			launch: (params, launchCtx) => new Promise((resolve) => launchesB.push({ params: params as Record<string, unknown>, ctx: launchCtx, resolve: resolve as Launch["resolve"] })) as never,
+		});
+		b.bindSession(context(a.ctx.cwd, "session-b"));
+		a.clock.now = nextRun(a, "orphan");
+		a.timers.fireAll();
+		await flush();
+		assert.equal(a.launches.length, 1, "A claimed the slot and is launching");
+		// A's Pi exits while that launch is pending: no async run is ever attached.
+		a.manager.stop();
+
+		a.clock.now = nextRun(a, "orphan");
+		timers.fireAll();
+		await flush();
+
+		assert.equal(launchesB.length, 1, "B launches its fire instead of skipping it");
+		assert.equal(receipt(a, "orphan", "a-1").state, "failed_launch");
+		assert.match(String(receipt(a, "orphan", "a-1").error), /Recovered a stale launch claim/);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(scheduleDir(a, "orphan"), "schedule.json"), "utf-8")).activeRunId, "b-1");
+		assert.deepEqual(events(a, "orphan").filter((event) => event.event === "schedule.skipped_overlap"), []);
+		b.stop();
+	});
+
 	it("keeps skipping while the runner is alive and its status is fresh", async () => {
 		const h = harness({ kill });
 		const { runId, asyncDir } = await attach(h, "live", LIVE_PID);

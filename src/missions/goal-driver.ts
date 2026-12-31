@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { RetainedChild } from "../runs/background/retained-children.ts";
 import type { ControlEvent } from "../shared/types.ts";
-import { listMissions, readMission, updateMission } from "./store.ts";
+import { listMissions, readMission, runViewSuperseded, updateMission } from "./store.ts";
 import type { MissionRecord, MissionRunLink, MissionStoreLocation } from "./types.ts";
 import { missionStatePath } from "./workflow-state.ts";
 
@@ -56,13 +56,17 @@ function readLinkedRun(run: MissionRunLink): MissionRunLink {
 }
 
 function refreshGoalMission(location: MissionStoreLocation, record: MissionRecord): MissionRecord {
-	const runs = record.runs.map(readLinkedRun);
-	const changed = runs.some((run, index) => JSON.stringify(run) !== JSON.stringify(record.runs[index]));
-	if (!changed) return record;
-	const active = runs.some((run) => run.status && ACTIVE_RUN_STATUSES.has(run.status));
-	return updateMission(location, record.id, {
-		status: active ? "active" : record.goal ? "active" : record.status,
-		addRuns: runs,
+	const changed = record.runs.map(readLinkedRun).filter((run, index) => JSON.stringify(run) !== JSON.stringify(record.runs[index]));
+	if (changed.length === 0) return record;
+	return updateMission(location, record.id, (current) => {
+		if (changed.some((run) => runViewSuperseded(current, run))) return { addRuns: changed };
+		const runs = current.runs.map((run) => changed.find((update) => update.runId === run.runId && update.childIndex === run.childIndex) ?? run);
+		const active = runs.some((run) => run.status && ACTIVE_RUN_STATUSES.has(run.status));
+		return {
+			// A mission closed since it was listed stays closed.
+			status: TERMINAL_MISSION_STATUSES.has(current.status) ? current.status : active || current.goal ? "active" : current.status,
+			addRuns: changed,
+		};
 	});
 }
 
@@ -139,7 +143,8 @@ export function collectGoalContinuationNotices(input: {
 		if (listed.ownerSessionId !== input.ownerSessionId || !listed.goal || TERMINAL_MISSION_STATUSES.has(listed.status)) continue;
 		try {
 			let record = refreshGoalMission(input.location, readMission(input.location, listed.id));
-			if (!record.goal || record.goal.status !== "active" || !record.budget) continue;
+			// The mission may have been closed since it was listed.
+			if (TERMINAL_MISSION_STATUSES.has(record.status) || !record.goal || record.goal.status !== "active" || !record.budget) continue;
 			if ((record.usage?.tokens ?? 0) >= record.budget.tokens) {
 				record = updateMission(input.location, record.id, { usage: record.usage ?? { tokens: 0 } });
 				if (record.goal?.status === "budget-exhausted") continue;
