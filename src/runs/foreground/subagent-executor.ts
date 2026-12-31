@@ -2450,6 +2450,7 @@ async function resumeAsyncRun(input: {
 	const resumeSkills = normalizeSkillInput(input.params.skill);
 	const launchRevival = () => executeAsyncSingle(runId, compactOptional<Parameters<typeof executeAsyncSingle>[1]>({
 		agent: target.agent,
+		signal: input.signal,
 		// A resume may name a machine; a pane on this machine restores the child's transcript (serializeHerdrPiLaunch).
 		machine: input.params.machine,
 		// Keep the child's name: its session, status row and pane title, instead of an excerpt of the revival prompt.

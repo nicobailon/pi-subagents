@@ -197,6 +197,29 @@ describe("resuming a pane-placed child", { skip: !available ? "pi packages not a
 		}
 	});
 
+	it("refuses to start a resume canceled while its runner waits for the resumed run's lease, with no pane involved", { timeout: 30_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const { sourceId, sessionFile, ctx } = await launchSource("handshake-canceled");
+		const lease = acquireSessionLease({ sessionFile, runId: sourceId, sourceRunId: "first-run" });
+		const runsBefore = new Set(fs.readdirSync(ASYNC_DIR));
+		const callsBefore = calls().length;
+		const controller = new AbortController();
+		try {
+			const resuming = makeAsyncExecutor([makeAgent("worker")])
+				.execute("handshake-canceled-resume", { action: "resume", id: sourceId, message: "Again", acceptance: false }, controller.signal, undefined, ctx);
+			// The new runner is spawned once Pi wrote its run's first status; it then waits for the source's lease.
+			const spawned = () => fs.readdirSync(ASYNC_DIR).some((name) => !runsBefore.has(name) && fs.existsSync(path.join(ASYNC_DIR, name, "status.json")));
+			while (!spawned()) await new Promise((resolve) => setTimeout(resolve, 10));
+			controller.abort();
+			lease.release();
+			const canceled = await resuming;
+			assert.equal(canceled.isError, true);
+			assert.match(canceled.content[0]?.text ?? "", /Subagent setup canceled before child launch\./);
+			assert.equal(calls().length, callsBefore, "the canceled resume ran no child");
+		} finally {
+			lease.release();
+		}
+	});
+
 	it("reopens the child's own saved session in a pane on this machine; the fork it started from does not claim to", { timeout: 30_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const { sourceId, sessionFile, ctx } = await launchSource("own-session");
 		mockPi.onCall({ output: "resumed in a pane" });
