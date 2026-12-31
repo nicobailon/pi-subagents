@@ -368,7 +368,8 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 			assert.equal(mockPi.callCount(), 2, "each retained follow-up must execute once without replay or extra children");
 		} finally {
 			fs.rmSync(sourceAsyncDir, { recursive: true, force: true });
-			for (const id of revivedIds) fs.rmSync(path.join(ASYNC_DIR, id), { recursive: true, force: true });
+			// Best effort: on Windows a runner that is still exiting holds its folder open.
+			for (const id of revivedIds) removeTempDir(path.join(ASYNC_DIR, id));
 		}
 	});
 
