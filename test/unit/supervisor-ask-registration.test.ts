@@ -594,9 +594,7 @@ describe("supervisor ask registration", () => {
 			writeRequest({ sessionId: owner, runId, expiresAt: Date.now() - 1 }),
 			writeRequest({ sessionId: owner, runId, reason: "progress_update" }),
 		];
-		const resolved = writeRequest({ sessionId: owner, runId });
 		const dir = resolveSupervisorChannelDir(runId, "worker", 0);
-		fs.writeFileSync(path.join(dir, "replies", `${resolved}.json`), "{}");
 		// Put mismatched metadata in the exact target directory, not just another directory.
 		for (const mismatch of [{ runId: "other" }, { agent: "other" }, { childIndex: 1 }]) {
 			const id = writeRequest({ sessionId: owner, runId });
@@ -606,7 +604,7 @@ describe("supervisor ask registration", () => {
 		}
 		assert.deepEqual(channel.findPendingAsks(target), [live]);
 		assert.equal(channel.pending.size, 0);
-		for (const id of [...excluded, resolved]) assert.ok(fs.existsSync(path.join(dir, "requests", `${id}.json`)));
+		for (const id of excluded) assert.ok(fs.existsSync(path.join(dir, "requests", `${id}.json`)));
 		fs.rmSync(path.join(dir, "requests", `${live}.json`));
 		assert.deepEqual(channel.findPendingAsks(target), []);
 		state.supervisorOwnerSessionId = null;
@@ -834,9 +832,9 @@ describe("supervisor ask registration", () => {
 			const dir = resolveSupervisorChannelDir(runId, "worker", 0);
 			fs.rmSync(path.join(dir, "requests", `${missing}.json`));
 			const replyFile = path.join(dir, "replies", `${resolved}.json`);
-			fs.writeFileSync(replyFile, JSON.stringify({ message: "Already answered" }));
+			await tool.execute("first", { action: "reply", replyTo: resolved, message: "Already answered" });
 			await assert.rejects(tool.execute("stale", { action: "reply", replyTo: missing, message: "Must not overwrite" }), new RegExp(`Supervisor request '${missing}' .* was withdrawn by the child before its ask deadline \\(noticed at `));
-			await assert.rejects(tool.execute("stale", { action: "reply", replyTo: resolved, message: "Must not overwrite" }), new RegExp(`Supervisor request '${resolved}' .* was already answered \\(noticed at `));
+			await assert.rejects(tool.execute("stale", { action: "reply", replyTo: resolved, message: "Must not overwrite" }), new RegExp(`Supervisor request '${resolved}' .* was already answered at `));
 			assert.equal(channel.pending.size, 0);
 			assert.deepEqual(fs.readdirSync(path.join(dir, "replies")), [`${resolved}.json`]);
 			assert.equal(JSON.parse(fs.readFileSync(replyFile, "utf8")).message, "Already answered");

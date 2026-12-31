@@ -459,8 +459,10 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		} finally { socket?.destroy(); handlers.get("session_shutdown")?.(); old.mode === undefined ? delete process.env[HERDR_PI_MODE_ENV] : process.env[HERDR_PI_MODE_ENV] = old.mode; old.run === undefined ? delete process.env[HERDR_PI_RUN_ENV] : process.env[HERDR_PI_RUN_ENV] = old.run; old.dir === undefined ? delete process.env[HERDR_PI_RUNTIME_DIR_ENV] : process.env[HERDR_PI_RUNTIME_DIR_ENV] = old.dir; fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
-	for (const reason of ["need_decision", "interview_request", "successful_reply", "ask_after_idle_channel_cleanup", "unanswered_after_renewal"] as const) {
-		const title = reason === "unanswered_after_renewal" ? "times out an unanswered placed ask at its renewed deadline, as a local child does" : `preserves ${reason} through the shared Herdr/Rex supervisor file relay and bridge`;
+	for (const reason of ["need_decision", "interview_request", "successful_reply", "ask_after_idle_channel_cleanup", "unanswered_after_renewal", "timeout_reply_write_fails"] as const) {
+		const title = reason === "unanswered_after_renewal" ? "times out an unanswered placed ask at its renewed deadline, as a local child does"
+			: reason === "timeout_reply_write_fails" ? "keeps a placed ask open while its timeout reply can't be written, and times it out once it can"
+			: `preserves ${reason} through the shared Herdr/Rex supervisor file relay and bridge`;
 		it(title, { timeout: 10_000 }, async () => {
 			// Short prefix: the bridge socket lives under this dir, and macOS caps Unix socket paths at 104 bytes.
 			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "psr-"));
@@ -469,7 +471,7 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 			fs.mkdirSync(path.join(supervisorDir, "requests"), { recursive: true });
 			fs.mkdirSync(path.join(supervisorDir, "replies"));
 			const saved = { mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV], askTimeout: process.env.PI_INTERCOM_ASK_TIMEOUT_MS };
-			if (reason === "unanswered_after_renewal") process.env.PI_INTERCOM_ASK_TIMEOUT_MS = "400";
+			if (reason === "unanswered_after_renewal" || reason === "timeout_reply_write_fails") process.env.PI_INTERCOM_ASK_TIMEOUT_MS = "400";
 			const runId = "run_relay123";
 			process.env[HERDR_PI_MODE_ENV] = "1";
 			process.env[HERDR_PI_RUN_ENV] = runId;
@@ -507,6 +509,30 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 					assert.equal(result.error?.message, "Timed out waiting for supervisor reply.");
 					assert.ok(Date.now() > renewedUntil, "the ask waits out the parent's renewal");
 					assert.equal(fs.existsSync(requestFile), false, "the parent can no longer answer it");
+					return;
+				}
+				if (reason === "timeout_reply_write_fails") {
+					// The disk is full for the first three writes into the replies directory: each leaves an empty file and fails.
+					const write = fsModule.writeFileSync;
+					let failures = 0, timer: NodeJS.Timeout | undefined;
+					fsModule.writeFileSync = ((target: fs.PathOrFileDescriptor, data: string, options?: fs.WriteFileOptions) => {
+						if (failures < 3 && path.dirname(String(target)) === path.join(supervisorDir, "replies")) {
+							failures++;
+							write(target, "", options);
+							throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+						}
+						return write(target, data, options);
+					}) as typeof fsModule.writeFileSync;
+					syncBuiltinESMExports();
+					try {
+						const result = await Promise.race([outcome, new Promise<{ error?: Error }>((resolve) => { timer = setTimeout(() => resolve({}), 4_000); })]);
+						assert.equal(failures, 3);
+						assert.equal(result.error?.message, "Timed out waiting for supervisor reply.");
+					} finally {
+						clearTimeout(timer);
+						fsModule.writeFileSync = write;
+						syncBuiltinESMExports();
+					}
 					return;
 				}
 				const error = "Supervisor unavailable: the parent is blocked in an async:false workflow. Report the blocker and partial results, then stop.";

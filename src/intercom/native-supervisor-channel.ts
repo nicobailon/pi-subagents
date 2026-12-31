@@ -29,6 +29,7 @@ const REPLIES_DIR = "replies";
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const DEFAULT_ASK_TIMEOUT_MS = 10 * 60 * 1000;
 const SUPERVISOR_ASK_TIMEOUT_ERROR = "Timed out waiting for supervisor reply.";
+const REPLY_PUBLISH_GRACE_MS = 1000;
 const CHANNEL_POLL_MS = Math.min(POLL_INTERVAL_MS, 500);
 const CHANNEL_SAFETY_POLL_MS = 5000;
 const STALE_EMPTY_CHANNEL_AGE_MS = 60 * 1000;
@@ -205,41 +206,63 @@ async function waitForReply(channelDir: string, requestId: string, initialDeadli
 	const file = replyPath(channelDir, requestId);
 	const request = requestPath(channelDir, requestId);
 	let deadline = initialDeadline;
-	while (Date.now() <= deadline) {
+	let requestGone = false;
+	for (;;) {
 		if (signal?.aborted) throw new Error("Supervisor request cancelled.");
 		const reply = readReply(file, requestId);
 		if (reply) return reply;
+		if (Date.now() > deadline) {
+			if (requestGone || takeRequestToken(request)) throw new Error(SUPERVISOR_ASK_TIMEOUT_ERROR);
+			requestGone = true;
+			deadline = Date.now() + REPLY_PUBLISH_GRACE_MS;
+		}
 		await delay(250, signal);
 		deadline = extendedDeadline(request, deadline);
 	}
-	// The parent accepts a reply while the request file exists, so one written during the last delay is read here.
-	removeRequestFile(request);
-	const late = readReply(file, requestId);
-	if (late) return late;
-	throw new Error(SUPERVISOR_ASK_TIMEOUT_ERROR);
+}
+
+/**
+ * The request file is the token that decides how an ask ends: exactly one side removes it. The parent that does
+ * publishes its reply; a child that does at its deadline times out. A side that finds it gone waits
+ * REPLY_PUBLISH_GRACE_MS for a reply, which the parent may be publishing, or may have crashed before publishing.
+ */
+function takeRequestToken(file: string): boolean {
+	try {
+		fs.unlinkSync(file);
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
+	}
+}
+
+/** Publishes `reply` only if this caller takes the token. It is complete in a temporary file first, so a failed write leaves the ask open. */
+function publishReply(requestFile: string, replyFile: string, reply: SupervisorReply): boolean {
+	try {
+		writePrivateAtomicJson(replyFile, reply, () => fs.unlinkSync(requestFile));
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT" && !fs.existsSync(requestFile)) return false;
+		throw error;
+	}
 }
 
 /**
  * Ends an ask a placed child relayed as a local child ends its own wait, on the parent's clock, since the pane may
- * run on another machine: once `deadline` and any later expiresAt in the request file have passed, the request file
- * goes and the timeout error becomes the ask's reply, which the relay delivers like any other. Returns the deadline
- * still ahead, or undefined once the ask has a reply.
+ * run on another machine: once `deadline` and any later expiresAt in the request file have passed, the timeout error
+ * becomes the ask's reply, which the relay delivers like any other. Returns the state for the next tick, or undefined
+ * once the ask has a reply.
  */
-export function timeOutRelayedSupervisorAsk(channelDir: string, requestId: string, deadline: number): number | undefined {
+export function timeOutRelayedSupervisorAsk(channelDir: string, requestId: string, ask: { deadline: number; requestGone?: boolean }): { deadline: number; requestGone?: boolean } | undefined {
 	const reply = replyPath(channelDir, requestId);
 	if (fs.existsSync(reply)) return undefined;
 	const now = Date.now();
 	const request = requestPath(channelDir, requestId);
-	const current = now > deadline ? extendedDeadline(request, deadline) : deadline;
-	if (now <= current) return current;
-	removeRequestFile(request);
-	ensureSupervisorChannelDir(channelDir);
-	try {
-		fs.writeFileSync(reply, JSON.stringify({ type: "subagent.supervisor.reply", requestId, createdAt: now, message: "", error: SUPERVISOR_ASK_TIMEOUT_ERROR } satisfies SupervisorReply), { mode: 0o600, flag: "wx" });
-	} catch (error) {
-		// EEXIST: the parent answered before the request file went, and its reply is delivered instead.
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-	}
+	const deadline = now > ask.deadline ? extendedDeadline(request, ask.deadline) : ask.deadline;
+	if (now <= deadline) return { ...ask, deadline };
+	const timeout: SupervisorReply = { type: "subagent.supervisor.reply", requestId, createdAt: now, message: "", error: SUPERVISOR_ASK_TIMEOUT_ERROR };
+	if (!ask.requestGone) return publishReply(request, reply, timeout) ? undefined : { deadline: now + REPLY_PUBLISH_GRACE_MS, requestGone: true };
+	writePrivateAtomicJson(reply, timeout);
 	return undefined;
 }
 
@@ -579,14 +602,13 @@ function requestRunInactive(request: SupervisorRequest, state: SubagentState): b
 function requestLifecycle(request: PendingSupervisorRequest, state: SubagentState, now: number, runState: SubagentState): SupervisorRequestLifecycle {
 	if (!requestMatchesOwner(request, state)) return "wrong-session";
 	if (!fs.existsSync(request.requestFile)) return "missing";
-	if (request.expectsReply && fs.existsSync(replyPath(request.channelDir, request.id))) return "resolved";
 	if (request.expectsReply && now > requestExpiresAt(request, now)) return "expired";
 	if (request.expectsReply && requestRunInactive(request, runState)) return "inactive";
 	return "pending";
 }
 
 function cleanupRequestLifecycle(request: PendingSupervisorRequest, lifecycle: SupervisorRequestLifecycle): void {
-	if (lifecycle === "resolved" || lifecycle === "expired" || lifecycle === "inactive") removeRequestFile(request.requestFile);
+	if (lifecycle === "expired" || lifecycle === "inactive") removeRequestFile(request.requestFile);
 }
 
 function refreshPendingRequests(pending: Map<string, PendingSupervisorRequest>, state: SubagentState, onLifecycle: SupervisorRequestLifecycleObserver, runState: (request: SupervisorRequest) => SubagentState): void {
@@ -632,7 +654,7 @@ function requestVisibleText(request: PendingSupervisorRequest): string {
 	return lines.join("\n").trimEnd();
 }
 
-function writeReply(request: PendingSupervisorRequest, message: string): SupervisorReply {
+function writeReply(request: PendingSupervisorRequest, message: string): SupervisorReply | undefined {
 	if (!message.trim()) throw new Error("message is required for supervisor replies.");
 	const reply: SupervisorReply = {
 		type: "subagent.supervisor.reply",
@@ -640,9 +662,7 @@ function writeReply(request: PendingSupervisorRequest, message: string): Supervi
 		createdAt: Date.now(),
 		message: message.trim(),
 	};
-	writeAtomicJson(replyPath(request.channelDir, request.id), reply);
-	removeRequestFile(request.requestFile);
-	return reply;
+	return publishReply(request.requestFile, replyPath(request.channelDir, request.id), reply) ? reply : undefined;
 }
 
 function appendSupervisorReplyEntry(pi: ExtensionAPI, request: PendingSupervisorRequest, reply: SupervisorReply): void {
@@ -819,7 +839,6 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 		if (correlation.state === "resolved") return "resolved";
 		const now = Date.now();
 		if (!fs.existsSync(correlation.request.requestFile)
-			|| fs.existsSync(replyPath(correlation.request.channelDir, correlation.request.id))
 			|| now > requestExpiresAt(correlation.request, now)
 			|| requestRunInactive(correlation.request, runState(correlation.request))) {
 			rememberResolvedRequest(correlation.request);
@@ -884,17 +903,16 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 				// Pi cannot deliver an ask behind the workflow tool call that awaits this child.
 				// Return a tool error instead of renewing an unreachable ask until the run deadline.
 				try {
-					writePrivateAtomicJson(replyPath(channelDir, request.id), {
+					if (!publishReply(request.requestFile, replyPath(channelDir, request.id), {
 						type: "subagent.supervisor.reply", requestId: request.id, createdAt: now, message: "",
 						error: "Supervisor unavailable: the parent is blocked in an async:false workflow and cannot answer this request. Report the blocker and any partial results, then stop. Relaunch the workflow with async:true to allow supervisor replies.",
-					} satisfies SupervisorReply);
+					})) continue;
 				} catch (error) {
 					console.error(`Failed to report unreachable supervisor request ${request.id}; will retry:`, error);
 					continue;
 				}
 				seenFiles.add(file);
 				observeRequestLifecycle(request, "resolved", now);
-				cleanupRequestLifecycle(request, "resolved");
 				continue;
 			}
 			seenFiles.add(file);
@@ -1130,6 +1148,7 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 			}
 			const request = resolvePendingRequest(pending, input, endedRequests, runState);
 			const reply = writeReply(request, input.message ?? "");
+			if (!reply) throw new Error(`Supervisor request '${request.id}' was withdrawn by the child, or timed out, while this reply was written; it was not delivered.`);
 			appendSupervisorReplyEntry(pi, request, reply);
 			pending.delete(request.id);
 			observeRequestLifecycle(request, "resolved", reply.createdAt);

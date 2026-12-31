@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fsDefault, * as fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
@@ -255,6 +256,8 @@ describe("native supervisor channel", () => {
 				createdAt: Date.now(),
 				message: "Approved",
 			}), "utf-8");
+			// An answer takes the request file, the token for how the ask ends, before its reply appears.
+			fs.rmSync(requestFile(runId, requestId));
 			tick!();
 			assert.equal(tick, undefined);
 			assert.equal(drained, 1);
@@ -1247,6 +1250,7 @@ describe("native supervisor channel", () => {
 			createdAt: Date.now(),
 			message: "Already handled",
 		}), "utf-8");
+		fs.rmSync(requestFile(resolvedRunId, resolvedId));
 		const sent: Array<{ details?: { id?: string } }> = [];
 		const ctx = {
 			cwd: process.cwd(),
@@ -1545,6 +1549,55 @@ describe("native supervisor channel", () => {
 			fsDefault.openSync = open;
 			syncBuiltinESMExports();
 			channel.dispose();
+		}
+	});
+
+	it("delivers a reply whose publication the child's deadline interrupts", { timeout: 30_000 }, async () => {
+		const owner = `session-${randomUUID()}`;
+		const runId = `run-${randomUUID()}`;
+		const channelDir = resolveSupervisorChannelDir(runId, "worker", 0);
+		createdChannels.push(channelDir);
+		ensureSupervisorChannelDir(channelDir);
+		const control = fs.mkdtempSync(path.join(os.tmpdir(), "ask-control-"));
+		const child = spawn(process.execPath, ["--experimental-strip-types", path.resolve("test/fixtures/supervisor-ask-child.ts"), channelDir, runId, owner, control], { env: process.env, stdio: ["ignore", "pipe", "inherit"] });
+		let output = "";
+		child.stdout.on("data", (chunk) => { output += chunk; });
+		const exited = new Promise((resolve) => child.on("exit", resolve));
+		const channel = createNativeSupervisorChannel({ getAllTools: () => [], registerTool() {}, sendMessage: () => true, on: () => () => {}, appendEntry() {} } as never,
+			makeState(owner, { sessionManager: { getSessionId: () => owner } }), { getChannelDirs: () => ({ dirs: [channelDir] }) });
+		const requests = path.join(channelDir, "requests");
+		const rename = fsDefault.renameSync;
+		try {
+			const started = Date.now();
+			while (!fs.readdirSync(requests).some((name) => name.endsWith(".json"))) {
+				assert.ok(Date.now() - started < 20_000, "the child process asks");
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+			const requestId = path.basename(fs.readdirSync(requests).find((name) => name.endsWith(".json"))!, ".json");
+			const hold = new Int32Array(new SharedArrayBuffer(4));
+			// The parent has passed its pending check and is about to move its reply into place: there the child reaches
+			// its deadline, and the parent goes on only once the child has tried to remove its request file.
+			fsDefault.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
+				if (String(to) === replyFile(runId, requestId)) {
+					fsDefault.renameSync = rename;
+					syncBuiltinESMExports();
+					fs.writeFileSync(path.join(control, "deadline"), "");
+					const until = Date.now() + 10_000;
+					while (!fs.existsSync(path.join(control, "removed")) && Date.now() < until) Atomics.wait(hold, 0, 0, 5);
+				}
+				return rename(from, to);
+			}) as typeof fsDefault.renameSync;
+			syncBuiltinESMExports();
+			const parent = await channel.runParentAction({ action: "reply", replyTo: requestId, message: "Use option B." });
+			await exited;
+			assert.match(parent.content[0]?.text ?? "", /^Replied to supervisor request /);
+			assert.match((JSON.parse(output) as { reply?: string }).reply ?? output, /Reply from supervisor:\*\*\nUse option B\./);
+		} finally {
+			fsDefault.renameSync = rename;
+			syncBuiltinESMExports();
+			child.kill();
+			channel.dispose();
+			fs.rmSync(control, { recursive: true, force: true });
 		}
 	});
 });
