@@ -1,7 +1,13 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createParentWake } from "../shared/parent-wake.ts";
+import { currentCompletionOwnerId } from "../shared/completion-owner.ts";
+import { createResultDeliveryOwnership } from "../runs/background/result-delivery-ownership.ts";
+import { createResultWatcher } from "../runs/background/result-watcher.ts";
+import registerSubagentNotify, { type CompletionActionText } from "../runs/background/notify.ts";
+import { waitRunScopes } from "../runs/background/subagent-wait.ts";
 import { discoverAgents, resolveInheritedThinking } from "../agents/agents.ts";
 import { getArtifactsDir } from "../shared/artifacts.ts";
 import { createSubagentExecutor } from "../runs/foreground/subagent-executor.ts";
@@ -11,7 +17,7 @@ import { createWaitExecute } from "../runs/background/wait-tool.ts";
 import type { ChildRuntimeConfig } from "../runs/shared/child-runtime-config.ts";
 import { inheritedNestedRouteOf, nestedRunNotActiveMessage, readNestedControlRequests, resolveInheritedNestedRoute, type NestedRoute, writeNestedControlResult } from "../runs/shared/nested-events.ts";
 import { deliverSubagentIntercomMessageEvent } from "../intercom/result-intercom.ts";
-import { createNativeSupervisorChannel, resolveSupervisorChannelDir } from "../intercom/native-supervisor-channel.ts";
+import { CONTACT_SUPERVISOR_TOOL_NAME, createNativeSupervisorChannel, resolveSupervisorChannelDir } from "../intercom/native-supervisor-channel.ts";
 import { readStatus } from "../shared/utils.ts";
 import { resolveSubagentIntercomTarget } from "../intercom/intercom-bridge.ts";
 import { resolveDisabledFeatureSurface } from "../shared/disabled-features.ts";
@@ -20,7 +26,7 @@ import { coreFronts, launchFacts, scriptOnlyLoadout } from "./core-tools.ts";
 import { registerFronts } from "./typed-tools.ts";
 import { isSubagentToolName } from "../shared/tool-call.ts";
 import { loadConfig, resolveAsyncByDefault } from "./config.ts";
-import { SUBAGENT_ASYNC_STARTED_EVENT, type AsyncStartedEvent, type SubagentState } from "../shared/types.ts";
+import { SUBAGENT_ASYNC_STARTED_EVENT, type AsyncStartedEvent, type CompletionBatchConfig, type SubagentState } from "../shared/types.ts";
 import { createChildExternalJobBridgeSweeper } from "../runs/shared/external-job-bridge.ts";
 
 function getSubagentSessionRoot(parentSessionFile: string | null): string {
@@ -149,6 +155,58 @@ function startNestedControlInboxListener(pi: ExtensionAPI, state: SubagentState,
 	return () => clearInterval(timer);
 }
 
+/** A child has no user to ask and no parent task to resume: it continues its own task or reports. */
+function childActionText(pi: ExtensionAPI): CompletionActionText {
+	const decision = pi.getActiveTools().includes(CONTACT_SUPERVISOR_TOOL_NAME) ? " If you need a decision, use contact_supervisor." : "";
+	return {
+		label: "Action",
+		completion: `Read the results above and continue your assigned task, or report your result.${decision} Do not silently yield or rerun completed work.`,
+		held: "Your run was stopped. Report these results when it is resumed, and do not resume the stopped task unless asked.",
+	};
+}
+
+function bindChildCompletions(pi: ExtensionAPI, ctx: ExtensionContext, state: SubagentState, nestedRootRunId: string | undefined, batchConfig: CompletionBatchConfig | undefined) {
+	const ownerSessionId = state.currentSessionId;
+	const wake = createParentWake(pi);
+	wake.bindSession(ctx);
+	const ownership = createResultDeliveryOwnership(state);
+	const notifier = registerSubagentNotify({
+		events: pi.events, on: pi.on,
+		isHeld() {
+			if (ctx.signal?.aborted) wake.userAborted();
+			return wake.isHeld();
+		},
+		appendEntry: (type, data) => pi.appendEntry(type, data),
+		sendMessage(message, options) {
+			const details = message.details && typeof message.details === "object" ? message.details : {};
+			return wake.sendMessage({ ...message, details: { ...details, ownerSessionId } }, options);
+		},
+	}, state, { ownership, batchConfig, actionText: () => childActionText(pi) });
+	notifier.bindSession(ctx.sessionManager);
+	const collected = new Set<string>();
+	state.completedResults ??= new Map();
+	// Separate coalescers, shared wait cache. Neither scope installs a filesystem watcher or poller.
+	const scopes = waitRunScopes({ nestedRootRunId }).map(({ resultsDir }) => createResultWatcher(pi, {
+		...state, watcher: null, watcherRestartTimer: null,
+	}, resultsDir, 10 * 60 * 1000, {
+		notifier, ownership, deliverIntercomResults: false,
+	}));
+	return {
+		collected, wake, notifier,
+		async flush(triggerTurn = true) {
+			if (ctx.signal?.aborted) wake.userAborted();
+			for (const scope of scopes) await scope.deliverSessionResults(id => triggerTurn && !collected.has(id));
+			collected.clear();
+		},
+		dispose(reason: string | undefined) {
+			for (const scope of scopes) scope.stopResultWatcher();
+			notifier.sessionShutdown(reason);
+			notifier.dispose();
+			wake.sessionShutdown(reason);
+		},
+	};
+}
+
 /** Register delegation and supervisor replies for fanout-authorized children. */
 export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, childConfig: ChildRuntimeConfig): void {
 	if (!childConfig.fanoutChild) return;
@@ -197,12 +255,21 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 	});
 	const hasPendingSupervisorRequest = supervisorChannel.hasPendingRequests;
 	childConfig.hasPendingSupervisorRequest = hasPendingSupervisorRequest;
+	const nestedRootRunId = inheritedNestedRouteOf(childConfig)?.rootRunId;
+	const wait = createWaitExecute(pi, state, undefined, { nestedRootRunId }, hasPendingSupervisorRequest);
+	let completions: ReturnType<typeof bindChildCompletions> | undefined;
+	pi.on("agent_start", () => completions?.wake.agentStarted());
+	pi.on("message_start", event => completions?.notifier.messageStarted(event.message));
 	const executor = createSubagentExecutor({
 		pi,
 		state,
 		config,
 		asyncByDefault: resolveAsyncByDefault(config),
-		wait: createWaitExecute(pi, state, undefined, { nestedRootRunId: inheritedNestedRouteOf(childConfig)?.rootRunId }, hasPendingSupervisorRequest),
+		async wait(...args) {
+			const result = await wait(...args);
+			for (const item of result.details.completions ?? []) completions?.collected.add(item.runId);
+			return result;
+		},
 		runSupervisorAction: supervisorChannel.runParentAction,
 		tempArtifactsDir: getArtifactsDir(null),
 		getSubagentSessionRoot,
@@ -228,9 +295,16 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		if (info.id && info.asyncDir && info.sessionId === state.currentSessionId) bridgeSweeper.track(info.id, info.asyncDir);
 	});
 	let unsubscribeAsyncStarted: (() => void) | undefined;
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", async (_event, ctx) => {
 		if (!pi.getAllTools().some(tool => isSubagentToolName(tool.name))) return;
+		completions?.dispose("reload");
+		unsubscribeAsyncStarted?.();
+		state.answeredSupervisorCall = supervisorChannel.answeredSupervisorCall;
+		state.baseCwd = ctx.cwd;
 		state.currentSessionId = resolveCurrentSessionId(ctx.sessionManager);
+		state.completionOwnerId ??= currentCompletionOwnerId();
+		completions = bindChildCompletions(pi, ctx, state, nestedRootRunId, config.completionBatch);
+		childConfig.deliverPendingCompletions = completions.flush;
 		restoreForegroundRunHistory(state);
 		// Downward asks belong to this coordinator, not its parent or persisted session file.
 		state.supervisorOwnerSessionId = ctx.sessionManager.getSessionId() || null;
@@ -243,8 +317,13 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		});
 		supervisorChannel.start();
 		supervisorChannel.activateTransport();
+		// The host is about to prompt the reopened session. Append recovered results; do not start a competing turn.
+		await completions.flush(false);
 	});
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", event => {
+		if (childConfig.deliverPendingCompletions === completions?.flush) childConfig.deliverPendingCompletions = undefined;
+		completions?.dispose(event?.reason);
+		completions = undefined;
 		unsubscribeAsyncStarted?.();
 		unsubscribeBridgeStarted?.();
 		bridgeSweeper.dispose();
@@ -252,6 +331,7 @@ export default function registerFanoutChildSubagentExtension(pi: ExtensionAPI, c
 		foregroundChannels.clear();
 		supervisorChannel.dispose();
 		if (childConfig.hasPendingSupervisorRequest === hasPendingSupervisorRequest) childConfig.hasPendingSupervisorRequest = undefined;
+		state.answeredSupervisorCall = undefined;
 		state.supervisorOwnerSessionId = null;
 	});
 	const route = resolveNestedControlRoute(childConfig);

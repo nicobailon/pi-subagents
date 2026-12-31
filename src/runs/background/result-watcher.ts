@@ -35,6 +35,7 @@ const WATCHER_RESTART_DELAY_MS = 3000;
 const POLL_INTERVAL_MS = 3000;
 const HEALTHY_SCAN_INTERVAL_MS = 60_000;
 const RETRY_DELAY_MS = 100;
+const SESSION_DELIVERY_TIMEOUT_MS = 3000;
 // Acknowledging and retiring a delivered result are retried after RETRY_DELAY_MS, so they make one
 // lease attempt instead of parking this event loop while a runner publishes the same run.
 const CLEANUP_LEASE_WAIT_MS = 0;
@@ -229,6 +230,7 @@ export function createResultWatcher(
 	transitionResultDelivery: () => void;
 	primeExistingResults: (options?: { triggerTurn?: boolean }) => void;
 	deliverPendingResults: () => Promise<void>;
+	deliverSessionResults: (shouldWake: (runId: string) => boolean) => Promise<void>;
 	hasPendingResults: () => boolean;
 	refreshResultDelivery: () => void;
 	stopResultWatcher: () => void;
@@ -714,12 +716,16 @@ export function createResultWatcher(
 		if (resultScanLogging === "activity" && stats.files === 0 && stats.scheduled === 0) return;
 		reportSessionWarning(state, `Subagent result scan inspected ${stats.files} indexed result file(s), scheduled ${stats.scheduled} in ${elapsed}ms (${resultsDir}).`, "slow-result-scan");
 	};
-	const indexedResultCandidates = (observed: ReadonlySet<string>): string[] => {
+	const sessionResultCandidates = (): Set<string> => {
 		const files = new Set<string>();
 		for (const sessionId of [state.currentSessionId, ...claimedSessionIds()]) {
 			if (!sessionId) continue;
 			for (const file of resultCandidateFilesForSession(resultsDir, sessionId)) files.add(file);
 		}
+		return files;
+	};
+	const indexedResultCandidates = (observed: ReadonlySet<string>): string[] => {
+		const files = sessionResultCandidates();
 		for (const runId of state.asyncJobs.keys()) files.add(`${runId}.json`);
 		for (const file of missionObserverResultCandidateFiles(resultsDir)) files.add(file);
 		for (const runId of observed) files.add(`${runId}.json`);
@@ -767,19 +773,49 @@ export function createResultWatcher(
 		const triggerTurn = options.triggerTurn !== false;
 		for (const file of eligibleResultFiles()) scheduleResult(file, triggerTurn);
 	};
-	/** Hand every result that is already on disk to the notifier now, without coalescing or batch delays. */
-	const deliverPendingResults = async (): Promise<void> => {
+	const flushResults = async (files: Iterable<string>, shouldWake: (runId: string) => boolean): Promise<void> => {
 		if (!deliveryActive) return;
 		deliveringPending += 1;
 		try {
 			notifier.flush?.();
-			for (const file of eligibleResultFiles()) {
-				scheduleResult(file, true);
+			for (const file of files) {
+				scheduleResult(file, shouldWake(path.basename(file, ".json")));
 				resultFileCoalescer.flush(file);
 			}
 			await Promise.allSettled(handling);
 		} finally {
 			deliveringPending -= 1;
+		}
+	};
+
+	const deliverPendingResults = async () => {
+		if (deliveryActive) await flushResults(eligibleResultFiles(), () => true);
+	};
+	// Headless coordinators have a final-drain barrier, not a process-wide filesystem watcher.
+	// Read only their session index. A workflow consumes its own internal children separately.
+	const directSessionResults = (undeliveredOnly: boolean) => Array.from(sessionResultCandidates()).filter(file => {
+		const payload = resultPayloadPath(file);
+		if (!payload) return false;
+		try {
+			const data = parseResult(fsApi.readFileSync(payload, "utf-8"));
+			return data.sessionId && !data.parentWorkflowRunId && (!undeliveredOnly || !hasDeliveredNotification(data))
+				&& ownsResult(data.sessionId, deliveryOwnerId(data.sessionId, data.completionOwnerId, data.completionOwnerProcess, undefined));
+		} catch (error) {
+			if (isNotFound(error)) return false;
+			throw error;
+		}
+	});
+	const deliverSessionResults = async (shouldWake: (runId: string) => boolean): Promise<void> => {
+		if (!deliveryActive) return;
+		const deadline = Date.now() + SESSION_DELIVERY_TIMEOUT_MS;
+		let files = directSessionResults(false);
+		while (deliveryActive && files.length) {
+			await flushResults(files, shouldWake);
+			if (!deliveryActive) return;
+			files = directSessionResults(true);
+			if (!files.length) return;
+			if (Date.now() >= deadline) throw new Error(`Could not deliver pending subagent results for session ${state.currentSessionId} before settlement.`);
+			await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
 		}
 	};
 
@@ -911,5 +947,5 @@ export function createResultWatcher(
 		identityCache.clear();
 	};
 
-	return { startResultWatcher, transitionResultDelivery, primeExistingResults, deliverPendingResults, hasPendingResults, stopResultWatcher, refreshResultDelivery: () => { primeExistingResults(); startDemandPolling(); } };
+	return { startResultWatcher, transitionResultDelivery, primeExistingResults, deliverPendingResults, deliverSessionResults, hasPendingResults, stopResultWatcher, refreshResultDelivery: () => { primeExistingResults(); startDemandPolling(); } };
 }
