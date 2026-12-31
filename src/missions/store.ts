@@ -482,6 +482,15 @@ export function mergeRunLink(existing: MissionRunLink, update: MissionRunLink): 
 	return merged;
 }
 
+/**
+ * True when a writer saw `run` unfinished while the record already shows it finished. The completion that recorded
+ * the run decided the mission's status with the run's real acceptance, so such a writer keeps the current status.
+ */
+export function runViewSuperseded(current: MissionRecord, run: Pick<MissionRunLink, "runId" | "childIndex" | "status">): boolean {
+	const stored = current.runs.find((item) => item.runId === run.runId && item.childIndex === run.childIndex)?.status;
+	return stored !== undefined && FINISHED_RUN_STATUSES.has(stored) && run.status !== undefined && !FINISHED_RUN_STATUSES.has(run.status);
+}
+
 /** How long an update Pi makes by itself after a launch waits for another process's update; actions wait 200 ms. */
 export const AUTOMATIC_MISSION_UPDATE_WAIT_MS = 2_000;
 

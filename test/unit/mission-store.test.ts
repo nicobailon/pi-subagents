@@ -849,6 +849,40 @@ describe("mission store", () => {
 		}
 	});
 
+	it("leaves the status to a review-required completion recorded while mission.show reads, and settles it on the next show", () => {
+		const test = fixture();
+		try {
+			const ctx = { cwd: test.projectRoot, agentDir: test.agentDir };
+			const mission = createMission(test.location, { title: "Two reviewed runs", objective: "Wait for review", status: "active" });
+			const statusPath = (runId: string) => path.join(test.root, "async", runId, "status.json");
+			for (const runId of ["run-1", "run-2"]) {
+				const asyncDir = path.dirname(statusPath(runId));
+				fs.mkdirSync(asyncDir, { recursive: true });
+				writeMissionAsyncBinding(asyncDir, { missionId: mission.id, location: test.location, autoCreated: false });
+				handleMissionAction("mission.attach-run", { missionId: mission.id, runId, runMode: "single", runStatus: "active", dir: asyncDir }, ctx);
+			}
+			fs.writeFileSync(statusPath("run-1"), JSON.stringify({ runId: "run-1", state: "running", steps: [] }), "utf-8");
+			fs.writeFileSync(statusPath("run-2"), JSON.stringify({ runId: "run-2", state: "complete", steps: [] }), "utf-8");
+			// run-1's result is recorded, needing review, after show read its still-running status.json.
+			const restore = interleaveAt("readFileSync", statusPath("run-1"), () => {
+				syncMissionFromAsyncCompletion({ runId: "run-1", asyncDir: path.dirname(statusPath("run-1")), mode: "single", state: "complete", success: true, results: [{ acceptance: { status: "review-required" } }] });
+			});
+			try {
+				handleMissionAction("mission.show", { missionId: mission.id }, ctx);
+			} finally {
+				restore();
+			}
+			assert.equal(readMission(test.location, mission.id).status, "active", "the stale show decides nothing");
+
+			fs.writeFileSync(statusPath("run-1"), JSON.stringify({ runId: "run-1", state: "complete", steps: [{ acceptance: { status: "review-required" } }] }), "utf-8");
+			const shown = handleMissionAction("mission.show", { missionId: mission.id }, ctx);
+			assert.deepEqual(shown.details?.mission?.runs.map((run) => run.status), ["complete", "complete"]);
+			assert.equal(shown.details?.mission?.status, "waiting");
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps a close made while mission.show reads a linked run's status", () => {
 		const test = fixture();
 		try {
