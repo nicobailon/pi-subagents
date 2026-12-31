@@ -1,10 +1,11 @@
 import { Type, type TSchema } from "typebox";
 import type { ExtensionAPI, ToolNamespace } from "@earendil-works/pi-coding-agent";
 import type { DisabledFeatureSurface, SubagentSurfaceFeature } from "../shared/disabled-features.ts";
+import { recordedTools } from "./declaration-pinning.ts";
 import { SubagentFlatParams } from "./schemas.ts";
-import { registerFronts, scriptPath, str, strict, type Front, type FrontDeps } from "./typed-tools.ts";
+import { managementRegistry, registerFronts, scriptPath, str, strict, type Front, type FrontDeps } from "./typed-tools.ts";
 
-// Rarely used tool families: not declared to the model until tool_search loads them.
+// Rarely used tool families: not declared to the model until tool_search loads them or a script call needs a direct retry.
 const SUBAGENTS_NAMESPACE: ToolNamespace = {
 	name: "subagents",
 	description: "pi-subagents: schedules, missions, worktrees and lanes, agent files, watchdog, panes, spawn budget, child commands",
@@ -31,7 +32,10 @@ interface Family {
 	properties: Record<string, TSchema>;
 	call?(params: Record<string, unknown>, action: string): Record<string, unknown>;
 	scriptRefusal?: Front["scriptRefusal"];
+	preserveFields?(params: Record<string, unknown>): readonly string[];
 }
+
+const SCHEDULE_TARGET_OPS = new Set(["show", "history", "pause", "resume", "run", "delete"]);
 
 const SCHEDULE: Family = {
 	name: "subagent_schedule",
@@ -57,6 +61,7 @@ const SCHEDULE: Family = {
 		workflow: typeof file === "string" ? scriptPath(file) : action === "schedule.create" && script === undefined ? true : undefined,
 		workflowScript: script,
 	}),
+	preserveFields: ({ op }) => typeof op === "string" && SCHEDULE_TARGET_OPS.has(op) ? ["id"] : [],
 };
 
 const MISSION: Family = {
@@ -171,6 +176,7 @@ function front(family: Family): Front {
 		exposure: "deferred",
 		namespace: SUBAGENTS_NAMESPACE,
 		...(family.scriptRefusal ? { scriptRefusal: family.scriptRefusal } : {}),
+		...(family.preserveFields ? { preserveFields: (params: Record<string, unknown>) => family.preserveFields!(params) } : {}),
 		call: ({ op, ...rest }) => {
 			const action = family.actions[single ? opValues[0]! : op as string]!;
 			return family.call ? family.call(rest, action) : { ...rest, action };
@@ -184,20 +190,39 @@ export function rareFronts(disabled: DisabledFeatureSurface | undefined): Front[
 }
 
 /**
- * Registers the rare tools and turns on tool_search, which finds them, in every session that has any.
- * Without Pi's tool_search (Pi started with --no-extensions, or settings removing the built-in) nothing
- * could load them, so the session declares them all from the start instead.
+ * Registers the rare tools. A session without codemode turns on tool_search to find them, or declares them all
+ * when Pi has no tool_search. Codemode scripts reach them, so a codemode session adds neither; a resumed session
+ * keeps the ones its transcript declared. Defaults are set at session startup, before later extensions choose their tools.
  */
 export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: DisabledFeatureSurface | undefined): void {
 	const names = registerFronts(pi, rareFronts(disabled), deps);
-	if (names.length === 0) return;
+	let hadCodemode = false;
+	let provisional: string[] = [];
+	const addDiscovery = (active: string[], resume = false): string[] => {
+		const registered = managementRegistry(pi, active);
+		if (!registered) return [];
+		const previous = resume ? recordedTools(pi) : undefined;
+		const wanted = previous ? [...previous].filter((name) => name === "tool_search" || names.includes(name)) : [];
+		if (!active.includes("codemode")) wanted.push(...(registered.has("tool_search") ? ["tool_search"] : names));
+		const added = [...new Set(wanted)].filter((name) => !active.includes(name) && registered.has(name));
+		if (added.length) pi.setActiveTools([...active, ...added]);
+		return added.filter((name) => !previous?.has(name));
+	};
 	pi.on("session_start", () => {
-		// A stand-in ExtensionAPI (the package's own test doubles) may answer with no tool list at all.
-		const registered: ReturnType<ExtensionAPI["getAllTools"]> | undefined = pi.getAllTools();
-		const active: string[] | undefined = pi.getActiveTools();
-		if (!registered || !active) return;
-		const wanted = registered.some((tool) => tool.name === "tool_search") ? ["tool_search"] : names;
-		const missing = wanted.filter((name) => !active.includes(name));
-		if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
+		const active = pi.getActiveTools();
+		if (!active) return;
+		hadCodemode = active.includes("codemode");
+		provisional = addDiscovery(active, true);
 	});
+	const update = () => {
+		const active = pi.getActiveTools();
+		const codemode = active.includes("codemode");
+		// A later startup hook may have enabled codemode. Withdraw only our own fallback.
+		if (codemode && provisional.length) pi.setActiveTools(active.filter((name) => !provisional.includes(name)));
+		if (hadCodemode && !codemode) addDiscovery(active);
+		provisional = [];
+		hadCodemode = codemode;
+	};
+	pi.on("before_agent_start", update);
+	pi.on("turn_end", update);
 }

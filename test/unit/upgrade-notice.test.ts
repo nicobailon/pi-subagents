@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { it } from "node:test";
 import { showUpgradeNotice } from "../../src/extension/upgrade-notice.ts";
+import { withHerdrPaneAllocationLock } from "../../src/runs/shared/placement-host.ts";
 
 const CHANGELOG = "## [Unreleased]\n\n### Highlights\n\n- Unreleased.\n\n## [0.3.0]\n\n### Highlights\n\n- Newest [highlight](https://example.com).\n\n### Fixed\n\n- Not a highlight.\n\n## [0.2.0]\n\n### Highlights\n\n- Middle highlight.\n\n## [0.1.0]\n\n### Highlights\n\n- Already seen.\n";
 
@@ -46,6 +47,15 @@ it("skips stale contexts at session start and at notification time without hidin
 	await assert.rejects(showUpgradeNotice({
 		hasUI: true, ui: { notify: () => { throw failure; } },
 	}, dir, changelog, "0.3.0"), failure);
+});
+
+it("creates the state directory private on a fresh install, so a later Herdr placement lock can use it", { skip: process.platform === "win32" }, async (t) => {
+	const previous = process.env.PI_CODING_AGENT_DIR, agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-upgrade-notice-"));
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	t.after(() => { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; fs.rmSync(agentDir, { recursive: true, force: true }); });
+	await showUpgradeNotice({ hasUI: true, ui: { notify: () => assert.fail("a fresh install shows no notice") } });
+	assert.equal(fs.statSync(path.join(agentDir, "pi-subagents")).mode & 0o777, 0o700);
+	assert.equal(await withHerdrPaneAllocationLock("fresh-install", async () => "locked"), "locked");
 });
 
 it("starts quietly when the seen version cannot be recorded", async () => {

@@ -12,6 +12,7 @@ export function frontsWithRecorder(fronts: readonly Front[], flatten: FrontDeps[
 	const handlers: Array<(event: Record<string, unknown>) => void> = [];
 	const requests: unknown[] = [];
 	const pi = {
+		getActiveTools: () => [...tools.keys()],
 		on: (_event: string, handler: (event: Record<string, unknown>) => void) => handlers.push(handler),
 		registerTool: (tool: { name: string; execute: RecordedExecute; prepareArguments?: (args: unknown) => unknown }) => tools.set(tool.name, Object.assign(tool.execute, { prepare: tool.prepareArguments })),
 	};

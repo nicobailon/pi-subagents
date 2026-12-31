@@ -5,7 +5,7 @@ import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { AgentSession, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Spacer, Text, type Component } from "@earendil-works/pi-tui";
-import { clearAgentDiscoveryCache, discoverAgentSnapshot, discoverAgents, discoverAgentsAll, resolveAgentName, type AgentConfig, type AgentScope } from "../agents/agents.ts";
+import { clearAgentDiscoveryCache, discoverAgentSnapshot, discoverAgents, discoverAgentsAll, resolveAgentName, resolveInheritedThinking, type AgentConfig, type AgentScope } from "../agents/agents.ts";
 import { resolveExecutionAgentScope } from "../agents/agent-scope.ts";
 import { resolveGlobalNpmRoot } from "../agents/global-npm-root.ts";
 import { clearRuntimeAgentsForPi, listRuntimeAgentConfigs, mergeRuntimeAgents } from "../agents/runtime-agent-registry.ts";
@@ -439,7 +439,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		if (scheduledRunManager.observedCompletionRunIds().size > 0) return true;
 		return missionObserverResultCandidateFiles(DIRS.results).length > 0;
 	};
-	const discoverAgentsForRuntime = (cwd: string, scope: AgentScope, preferredModelProvider?: string, options: { projectTrusted?: boolean } = {}) => {
+	const discoverConfiguredAgents = (cwd: string, scope: AgentScope, preferredModelProvider?: string, options: { projectTrusted?: boolean } = {}) => {
 		if (listRuntimeAgentConfigs(pi).length === 0) return discoverAgents(cwd, scope, preferredModelProvider, { globalNpmRoot: globalRoot, projectTrusted: options.projectTrusted });
 		const snapshot = discoverAgentSnapshot(cwd, scope, preferredModelProvider, { includeChains: false, globalNpmRoot: globalRoot, projectTrusted: options.projectTrusted });
 		const discovered = snapshot.effective;
@@ -458,6 +458,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			agents: merged.agents.map((agent) => agent.maxThinking === discovered.maxThinking ? agent : { ...agent, maxThinking: discovered.maxThinking }),
 		};
 	};
+	const discoverAgentsForRuntime = (...args: Parameters<typeof discoverConfiguredAgents>) =>
+		resolveInheritedThinking(discoverConfiguredAgents(...args), () => pi.getThinkingLevel());
 	const programStatus = registerProgramStatusReporter({
 		enabled: config.programStatus !== false,
 		// Fleet history keeps recent finished runs after the widget drops them.
@@ -1186,7 +1188,11 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		completionNotifier.messageStarted(event.message);
 	});
 
+	pi.on("message_end", (event) => completionNotifier.messageEnded(event.message));
+
 	pi.on("agent_settled", () => {
+		// Esc also empties Pi's queue, including wakes that had not started (earendil-works/pi#9886).
+		if (parentWake.isHeld()) completionNotifier.appendQueuedWakes();
 		resumeWidgetsAfterCompaction();
 		programStatus.agentSettled();
 	});

@@ -72,6 +72,9 @@ describe("each core tool", () => {
 	it("refuses mixed or unknown fields with a text naming the valid ones", async () => {
 		const { tools, requests } = coreToolsWithRecorder();
 		const refusals: Array<[string, Record<string, unknown>, RegExp]> = [
+			["subagent", { action: "null", agent: "worker", task: "scan" }, /action was replaced/],
+			["subagent", { agent: "worker", task: "scan", options: { action: "null" } }, /action was replaced/],
+			["subagent", { workflow: "null", agent: "worker", task: "scan" }, /for several children at once/],
 			["subagent", { agent: "a", task: "t", tasks: [{ agent: "a", task: "t" }] }, /^Error: subagent: omit top-level agent and task when passing tasks\. Set agent and task inside each tasks entry\.$/],
 			["subagent", { agent: "a", task: "t", options: { view: "fleet" } }, /^Error: subagent: unknown options key 'view'\. Valid options: acceptance, /],
 			["subagent_resume", { id: "r1", options: { view: "fleet" } }, /^Error: subagent_resume: unknown options key 'view'\. Valid options: acceptance, agentContract, agentScope, artifacts, async, baseRef, context, control, fast, lane, machine, maxOutput, model, output, outputMode, outputSchema, share, skill, timeoutMs, toolBudget, usageBudget, worktree\.$/],
@@ -108,6 +111,9 @@ describe("each core tool", () => {
 		await tools.get("subagent")!("call", { tasks }, undefined, undefined, {});
 		await tools.get("subagent")!("call", { task: "goal", options: { chain: [{ agent: "a" }, { agent: "b", task: "{previous}" }] } }, undefined, undefined, {});
 		assert.deepEqual(requests, [{ tasks }, { task: "goal", chain: [{ agent: "a" }, { agent: "b", task: "{previous}" }] }]);
+		requests.length = 0;
+		await tools.get("subagent")!("call", { agent: "null", task: "null", options: { chain: [{ agent: "a", task: "x", cwd: "null", model: "null" }] } }, undefined, undefined, {});
+		assert.deepEqual(requests, [{ chain: [{ agent: "a", task: "x" }] }], "task placeholders in options.chain are omitted");
 		assert.throws(() => tools.get("subagent")!.prepare!({ workflow: "parallel", args: { tasks: [] } }), { message: "subagent: for several children at once pass tasks:[{agent, task}], or steps in order as options.chain." });
 		assert.throws(() => coreToolsWithRecorder().tools.get("subagent")!.prepare!({ args: {} }), { message: "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow." });
 	});
@@ -119,6 +125,13 @@ describe("each core tool", () => {
 			["subagent_agents", { agent: "scout", agentScope: "project", cwd: "/repo" }],
 		];
 		for (const [name, params] of accepted) assert.ok(Value.Check(fronts.get(name)!.parameters, params), `${name} ${JSON.stringify(params)}`);
+	});
+
+	it("does not name builtin agents in the subagent agent field, since a session can disable them", () => {
+		const fronts = new Map(coreFronts().map((front) => [front.name, front]));
+		const description = (fronts.get("subagent")!.parameters as { properties: { agent: { description: string } } }).properties.agent.description;
+		for (const name of ["scout", "worker", "reviewer"]) assert.ok(!description.includes(name), description);
+		assert.match(description, /subagent_agents/);
 	});
 });
 
@@ -291,7 +304,9 @@ describe("the parent session's subagent tools", () => {
 		await withSearch.prompt("go");
 		const [unknown, action, rare, packed, workflow] = results(withSearch);
 		assert.match(unknown!.text, /bogus/);
-		assert.equal(action!.text, 'subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have their own subagent_* tools; if one is not in your tool list, find it with tool_search by what you want to do ("schedule").');
+		for (const name of ["subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "searchTools", "tool_search"]) {
+			assert.ok(action!.text.includes(name), name);
+		}
 		for (const reply of [rare!, packed!]) assert.equal(reply.text, action!.text, "a rare action gets the same text as any other");
 		assert.equal(workflow!.text, "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.");
 		assert.ok([unknown, action, rare, packed, workflow].every((reply) => reply!.isError));
@@ -376,6 +391,20 @@ describe("the parent session's subagent tools", () => {
 		} finally {
 			if (!scripts) fs.rmSync(configPath);
 		}
+	});
+
+	it("launches a call whose unused fields are exact \"null\" string placeholders", { timeout: 60_000 }, async () => {
+		mockPi.reset();
+		mockPi.onCall({ output: "done" });
+		const session = await startParent([
+			["subagent", { agent: "probe", task: "scan the null check", tasks: "null", cwd: "null", model: "null", context: "null", worktree: "null", output: "null", label: "null", timeoutMs: "null", async: false, options: "null" }],
+			"done",
+		]);
+		await session.prompt("go");
+		const replies = results(session);
+		assert.equal(replies.length, 1);
+		assert.equal(replies[0]!.isError, false, replies[0]!.text);
+		assert.equal(mockPi.callCount(), 1);
 	});
 
 	it("launch several labeled children from tasks, and end a foreground reply with how to continue it, with no tips and no notes on the notice", { timeout: 60_000 }, async () => {

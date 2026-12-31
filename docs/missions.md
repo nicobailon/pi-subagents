@@ -63,7 +63,7 @@ Pause and resume notices with `subagent_mission({ op: "update", missionId, missi
 
 ### Managing missions
 
-Use `subagent_mission` with `op` set to `list`, `show`, `update`, `resolve-decision`, `attach-run`, or `close`. The model finds the tool with tool search (see [Rarely used tools](tool-reference.md#rarely-used-tools)).
+Use `subagent_mission` with `op` set to `list`, `show`, `update`, `resolve-decision`, `attach-run`, or `close`. The model finds the tool with tool search, or with `searchTools()` in codemode (see [Rarely used tools](tool-reference.md#rarely-used-tools)).
 
 - Use `update` (with `missionUpdate`) to record decisions, artifacts, labels, summaries, and delivery receipts while work runs. Adding a decision gates active or completed missions as `needs_decision`; planned and waiting missions keep their lifecycle status while the decision stays visible. Resolve it with `resolve-decision`, `missionId`, the decision `id`, and a resolution in `summary`. A gated mission returns to `active` after its last open decision is resolved.
 - `show` includes each workflow child's latest status, phase, update time, session path metadata, and heartbeat. The ledger is a recovery record only. It does not schedule or restart children.
@@ -118,7 +118,7 @@ Create a quiet recurring workflow whose successful completions stay visible but 
 subagent_schedule({ op: "create", id: "nightly-sweep", every: "24h", quiet: true })
 ```
 
-Manage schedules with `subagent_schedule` and `op` set to `list`, `show`, `history`, `pause`, `resume`, `run`, `run-due`, or `delete`; all but `list` and `run-due` take the schedule's `id`. The model finds the tool with tool search (see [Rarely used tools](tool-reference.md#rarely-used-tools)). Without `script` or `file`, `create` reads the ```` ```js workflow ```` block of the same reply.
+Manage schedules with `subagent_schedule` and `op` set to `list`, `show`, `history`, `pause`, `resume`, `run`, `run-due`, or `delete`; all but `list` and `run-due` take the schedule's `id`. The model finds the tool with tool search, or with `searchTools()` in codemode (see [Rarely used tools](tool-reference.md#rarely-used-tools)). Without `script` or `file`, `create` reads the ```` ```js workflow ```` block of the same reply.
 
 Attach an existing mission to give each scheduled workflow access to the same durable `state.get/set`:
 

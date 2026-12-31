@@ -1156,6 +1156,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 			}
 			const args = await readMockCallArgs(0);
 			assert.equal(args[args.indexOf("--session") + 1], secondSession);
+			assert.equal(args.at(-1), "What did b find?");
 			assert.equal(args[args.indexOf("--model") + 1], "anthropic/claude-sonnet-4:high");
 		} finally {
 			fs.rmSync(asyncDir, { recursive: true, force: true });
@@ -1186,7 +1187,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 
 			const result = await executor.execute(
 				"resume-revive",
-				{ action: "resume", id: runId, message: "What changed?" },
+				{ action: "resume", id: runId, message: "Continue." },
 				new AbortController().signal,
 				undefined,
 				makeMinimalCtx(tempDir),
@@ -1201,6 +1202,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 			const revivedId = result.details?.asyncId;
 			assert.ok(revivedId, "expected revived async id");
 			assert.equal(result.details?.sourceLaunchContractDigest, "source-launch-contract-digest");
+			assert.equal((await readMockCallArgs(0)).at(-1), "Continue.");
 			const startedEvent = events.emitted.find((entry) => entry.channel === SUBAGENT_ASYNC_STARTED_EVENT && (entry.payload as { id?: string }).id === revivedId)?.payload as { goal?: string } | undefined;
 			assert.equal(startedEvent?.goal, "[prompt redacted]");
 			const resultPath = path.join(RESULTS_DIR, `${revivedId}.json`);

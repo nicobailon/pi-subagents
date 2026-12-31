@@ -66,7 +66,7 @@ Together they take about 2,300 tokens per request (measured on Claude). In a tes
 
 With Pi's codemode on at a session's first request, the session declares only `subagent` and `subagent_wait`, about 1,050 tokens per request, and your agent calls the other seven from codemode scripts; see [Configuration](docs/configuration.md#the-subagent-tools).
 
-Schedules, missions, worktree cleanup, agent files and the other rarely used features are tools of their own that Pi's tool search loads when your agent needs them; see [Rarely used tools](docs/tool-reference.md#rarely-used-tools).
+Schedules, missions, worktree cleanup, agent files and the other rarely used features have their own tools, found through codemode or Pi's tool search; see [Rarely used tools](docs/tool-reference.md#rarely-used-tools).
 
 Installing the extension does not start an automatic reviewer in the background. If you want every implementation reviewed, say so in your prompt or project instructions:
 
@@ -161,7 +161,7 @@ The full reference lives in `docs/`:
 | [Models](https://github.com/nicobailon/pi-subagents/blob/main/docs/models.md) | Single-model selection and launch, defaults, per-role overrides, recommended tiering, thinking levels, model scope enforcement, profiles. |
 | [Workflows](https://github.com/nicobailon/pi-subagents/blob/main/docs/workflows.md) | Orchestration patterns, prompt shortcuts, scripted workflows, worktree isolation, child-to-parent coordination, the recursion guard. |
 | [Watchdog](https://github.com/nicobailon/pi-subagents/blob/main/docs/watchdog.md) | The opt-in adversarial change reviewer, scope monitoring, LSP checks, and child tool permissions. |
-| [Tool reference](https://github.com/nicobailon/pi-subagents/blob/main/docs/tool-reference.md) | The nine tools and their fields, the rarely used tools that tool search loads, launch options, acceptance gates, external CLI runners. |
+| [Tool reference](https://github.com/nicobailon/pi-subagents/blob/main/docs/tool-reference.md) | The nine tools and their fields, rarely used tools, launch options, acceptance gates, external CLI runners. |
 | [Observability](https://github.com/nicobailon/pi-subagents/blob/main/docs/observability.md) | FleetView, the fleet inspector, lifecycle artifacts, events, logs, session sharing. |
 | [Missions and schedules](https://github.com/nicobailon/pi-subagents/blob/main/docs/missions.md) | Durable mission records, delivery receipts, timed and recurring runs. |
 | [Configuration](https://github.com/nicobailon/pi-subagents/blob/main/docs/configuration.md) | Every `config.json` key and environment variable. |
