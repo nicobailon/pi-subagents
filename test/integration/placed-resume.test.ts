@@ -162,6 +162,41 @@ describe("resuming a pane-placed child", { skip: !available ? "pi packages not a
 		}
 	});
 
+	it("stops waiting for the run being resumed when the call is canceled, and neither closes its pane nor starts the resume", { timeout: 30_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async (t) => {
+		const { sourceId, sessionFile, ctx } = await launchSource("lease-canceled");
+		const lease = acquireSessionLease({ sessionFile, runId: sourceId, sourceRunId: "first-run" });
+		const paneRecord = recordPane(sourceId, "block:c1", sessionFile);
+		const ownerFile = path.join(lease.leaseDir, "owner.json");
+		const realReadFileSync = fsDefault.readFileSync;
+		const controller = new AbortController();
+		let looks = 0;
+		// The user presses Esc right after the resume's first look at the lease; the run releases it a moment later.
+		t.mock.method(fsDefault, "readFileSync", function (this: unknown, ...args: Parameters<typeof fsDefault.readFileSync>) {
+			const content = realReadFileSync.apply(this, args);
+			if (args[0] === ownerFile) {
+				looks += 1;
+				if (looks === 1) controller.abort();
+				if (looks === 2) setImmediate(() => lease.release());
+			}
+			return content;
+		} as typeof fsDefault.readFileSync);
+		syncBuiltinESMExports();
+		const callsBefore = calls().length;
+		try {
+			const canceled = await makeAsyncExecutor([makeAgent("worker")])
+				.execute("lease-canceled-resume", { action: "resume", id: sourceId, message: "Again", acceptance: false }, controller.signal, undefined, ctx);
+			assert.equal(canceled.isError, true);
+			assert.equal(canceled.content[0]?.text, "Subagent setup canceled before child launch.");
+			assert.deepEqual(rexCalls().filter((call) => call.includes("block close")), [], "the pane was not closed");
+			assert.equal(JSON.parse(fs.readFileSync(paneRecord, "utf8")).state, "ready");
+			assert.equal(calls().length, callsBefore, "the canceled resume started no child");
+		} finally {
+			t.mock.restoreAll();
+			syncBuiltinESMExports();
+			lease.release();
+		}
+	});
+
 	it("reopens the child's own saved session in a pane on this machine; the fork it started from does not claim to", { timeout: 30_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const { sourceId, sessionFile, ctx } = await launchSource("own-session");
 		mockPi.onCall({ output: "resumed in a pane" });

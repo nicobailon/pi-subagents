@@ -2364,14 +2364,18 @@ async function resumeAsyncRun(input: {
 	// anything. The run being resumed may still hold it while it finishes closing, so that owner is waited for, as the
 	// new runner's own lease attempt does; with no pane to close, that attempt alone refuses a concurrent revival.
 	const paneMatch = { sourceRunId: target.runId, sessionFile: revivalSessionFile };
+	const canceled = () => managementError("Subagent setup canceled before child launch.");
 	let paneClose: { closed: number; failures: string[] };
 	try {
-		if (openPlacedRunPanes(paneMatch).length) await waitForResumedRunLease(target.runId, () => assertSessionLeaseFree(revivalSessionFile));
+		if (openPlacedRunPanes(paneMatch).length) await waitForResumedRunLease(target.runId, () => assertSessionLeaseFree(revivalSessionFile), input.signal);
+		if (input.signal?.aborted) return canceled();
 		paneClose = await closePlacedRunPanes(paneMatch);
 	} catch (error) {
+		if (input.signal?.aborted) return canceled();
 		return managementError(`Cannot resume run '${target.runId}': ${error instanceof Error ? error.message : String(error)}`);
 	}
 	if (paneClose.failures.length) return managementError(`Cannot resume run '${target.runId}': its pane is still open and could not be closed (${paneClose.failures.join("; ")}). Close the pane, then resume again.`);
+	if (input.signal?.aborted) return canceled();
 	const runId = randomUUID();
 	const inheritedResumeRoute = inheritedNestedRoute(input.deps);
 	const topLevelResume = depth === 0 && !inheritedResumeRoute && !input.params.workflowParentRunId;

@@ -154,17 +154,26 @@ const RESUMED_RUN_LEASE_WAIT_MS = 7_000;
 /**
  * Runs a lease step of a resume of `sourceRunId`, such as taking the lease. The run being resumed publishes its result
  * before it shuts its child down and releases the lease, so a conflict with that run is retried for a few seconds;
- * any other owner is a concurrent revival of this session, refused at once.
+ * any other owner is a concurrent revival of this session, refused at once. An aborted `signal` ends the wait with its reason.
  */
-export async function waitForResumedRunLease<T>(sourceRunId: string, step: () => T): Promise<T> {
+export async function waitForResumedRunLease<T>(sourceRunId: string, step: () => T, signal?: AbortSignal): Promise<T> {
 	const deadline = Date.now() + RESUMED_RUN_LEASE_WAIT_MS;
 	for (;;) {
+		signal?.throwIfAborted();
 		try {
 			return step();
 		} catch (error) {
 			if (!(error instanceof SessionLeaseConflictError) || error.owner?.runId !== sourceRunId || Date.now() >= deadline) throw error;
 		}
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		await new Promise<void>((resolve) => {
+			const done = (): void => {
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", done);
+				resolve();
+			};
+			const timer = setTimeout(done, 50);
+			signal?.addEventListener("abort", done, { once: true });
+		});
 	}
 }
 
