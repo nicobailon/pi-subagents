@@ -665,19 +665,21 @@ describe("placed bridge token", () => {
 		process.env[HERDR_PI_MODE_ENV] = "1"; process.env[HERDR_PI_RUN_ENV] = runId; process.env[HERDR_PI_RUNTIME_DIR_ENV] = dir; process.env[HERDR_PI_TOKEN_ENV] = token;
 		const handlers = new Map<string, Function>(), sockets: net.Socket[] = []; let bridge: BridgeChannel | undefined;
 		const pi = { registerTool() {}, registerCommand() {}, on(name: string, handler: Function) { handlers.set(name, handler); }, getActiveTools: () => ["read"], setActiveTools() {} };
-		const connect = async (socketPath: string) => { const socket = net.createConnection(socketPath); sockets.push(socket); socket.on("error", () => {}); await new Promise<void>((resolve) => socket.once("connect", () => resolve())); return socket; };
+		// Every unauthenticated socket reads, so a byte sent to one fails the test instead of keeping the socket open.
+		let strangerBytes = 0;
+		const connect = async (socketPath: string) => { const socket = net.createConnection(socketPath); sockets.push(socket); socket.on("error", () => {}); socket.on("data", (chunk: Buffer) => { strangerBytes += chunk.byteLength; }); await new Promise<void>((resolve) => socket.once("connect", () => resolve())); return socket; };
 		const closed = (socket: net.Socket) => new Promise<void>((resolve) => { if (socket.destroyed) resolve(); else socket.once("close", () => resolve()); });
 		try {
 			registerHerdrPiBridge(pi as never); handlers.get("session_start")?.({}, { sessionManager: { getSessionId: () => "native", getSessionFile: () => "/remote/session" }, isIdle: () => true, hasPendingMessages: () => false });
 			assert.equal(process.env[HERDR_PI_TOKEN_ENV], undefined);
 			const { socketPath } = await bridgeManifest(dir);
-			const squatter = await connect(socketPath); let squatterBytes = 0; squatter.on("data", (chunk: Buffer) => { squatterBytes += chunk.byteLength; });
+			const squatter = await connect(socketPath);
 			const wrong = await connect(socketPath); wrong.write(encodeHerdrPiFrame({ protocol: 1, runId, type: "auth", token: "cd".repeat(32) })); await closed(wrong);
 			const oversized = await connect(socketPath); oversized.write("x".repeat(2048)); await closed(oversized);
 			bridge = new BridgeChannel(socketPath, runId, token);
 			const ready = await Promise.race([new Promise<{ type: string; nativeSessionId?: unknown }>((resolve) => bridge!.listeners.add((frame) => { if (frame.type === "ready") resolve(frame); })), bridge.failure]);
 			assert.equal(ready.nativeSessionId, "native");
-			assert.equal(squatterBytes, 0);
+			assert.equal(strangerBytes, 0);
 			assert.equal(squatter.destroyed, false);
 		} finally {
 			bridge?.close(); for (const socket of sockets) socket.destroy(); handlers.get("session_shutdown")?.();
