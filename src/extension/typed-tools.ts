@@ -4,6 +4,7 @@ import type { ExtensionAPI, ExtensionContext, ToolAnnotations, ToolDefinition, T
 import type { Component } from "@earendil-works/pi-tui";
 import { authorityConfirmTitle, managementActionAuthority, type AuthorityPolicyConfig } from "../policy/authority.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
+import { isSubagentToolName } from "../shared/tool-call.ts";
 import type { Details } from "../shared/types.ts";
 import { stripNullPlaceholders } from "./null-placeholders.ts";
 import { finalizeToolResult } from "./tool-result.ts";
@@ -84,17 +85,20 @@ function scriptRequest(label: string, request: SubagentParamsLike, authorityPoli
 	if (request.workflow === true && request.workflowScript === undefined) {
 		return `${label} reads a \`\`\`js block from the reply, which a codemode script has none of. Pass the script source as script, or a path as file.`;
 	}
-	const action = request.action?.trim();
-	if (action) {
-		const authority = managementActionAuthority(action, request.mode, authorityPolicy);
-		return authority?.decision === "confirm"
-			? `${label} cannot run from a codemode script: authorityPolicy.${authority.authority} is "confirm", so it would wait for the user to confirm.`
-			: request;
-	}
+	const authority = confirmAuthority(request, authorityPolicy);
+	if (authority) return `${label} cannot run from a codemode script: authorityPolicy.${authority} is "confirm", so it would wait for the user to confirm.`;
+	if (request.action?.trim()) return request;
 	if (request.async === false) {
 		return `${label} launches from a codemode script must be async: omit async or pass async:true. A foreground child would block the script until it finished, and be cancelled when the script ends.`;
 	}
 	return { ...request, async: true };
+}
+
+/** The authority setting that makes the user confirm this management action, if any. */
+function confirmAuthority(request: SubagentParamsLike, authorityPolicy: AuthorityPolicyConfig | undefined): string | undefined {
+	const action = request.action?.trim();
+	const authority = action ? managementActionAuthority(action, request.mode, authorityPolicy) : undefined;
+	return authority?.decision === "confirm" ? authority.authority : undefined;
 }
 
 function toolLabel(name: string): string {
@@ -129,6 +133,17 @@ async function runList(
 		return text.includes(ids[index]!) ? text : `${ids[index]}: ${text}`;
 	});
 	return { content: [{ type: "text", text: lines.join("\n") }], ...(results.every((result) => result.isError) ? { isError: true } : {}), details: { mode: "management", results: [] } };
+}
+
+/** Don't expand a role that removed management tools. Launch is independent of management. */
+export function managementRegistry(pi: ExtensionAPI, active: string[]): Set<string> | undefined {
+	const tools = pi.getAllTools();
+	if (!tools) return undefined;
+	const registered = new Set(tools.map((tool) => tool.name));
+	for (const name of registered) {
+		if (name !== "subagent" && isSubagentToolName(name) && !active.includes(name)) return undefined;
+	}
+	return registered;
 }
 
 /** Registers the fronts; returns their names. */
@@ -202,7 +217,18 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 						if (!nested) return await deps.run(toolCallId, one, false, signal, onUpdate, runCtx);
 						const refused = front.scriptRefusal?.(params);
 						const allowed = refused ?? scriptRequest(label, one, deps.authorityPolicy);
-						if (typeof allowed === "string") return errorResult(allowed);
+						if (typeof allowed === "string") {
+							// A call only the model can make (the tool refuses scripts, or the user must confirm it) declares
+							// just this tool for the next request; the direct retry still goes through policy.
+							const direct = front.exposure === "deferred" && (refused !== undefined || confirmAuthority(one, deps.authorityPolicy) !== undefined);
+							if (!direct) return errorResult(allowed);
+							const active = pi.getActiveTools();
+							if (!active.includes(front.name)) {
+								if (!managementRegistry(pi, active)?.has(front.name)) return errorResult(allowed);
+								pi.setActiveTools([...active, front.name]);
+							}
+							return errorResult(`${allowed} Call ${front.name} directly outside codemode.`);
+						}
 						if (signal?.aborted) return errorResult(`${label} call was cancelled before it started; nothing ran.`);
 						return await deps.run(toolCallId, allowed, true, signal, onUpdate, ctx);
 					} catch (error) {

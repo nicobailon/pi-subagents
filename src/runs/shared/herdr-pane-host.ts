@@ -34,21 +34,34 @@ export function ownsHerdrPane(agent: Record<string, unknown>, terminalId: string
 function snapshotAgents(snapshot: Record<string, unknown>): Array<{ terminal_id?: string; pane_id?: string; agent_status?: string }> { return list(snapshot, "agents").filter((agent): agent is Record<string, unknown> => Boolean(agent && typeof agent === "object")).map((agent) => ({ terminal_id: typeof agent.terminal_id === "string" ? agent.terminal_id : undefined, pane_id: typeof agent.pane_id === "string" ? agent.pane_id : undefined, agent_status: typeof agent.agent_status === "string" ? agent.agent_status : undefined })); }
 
 export const HERDR_MAX_OWNED_PANES = 20;
+const HERDR_TAB_LABEL_PREFIX = "subagent-";
 
-export async function provisionHerdrPane(client: HerdrRpcClient, cwd: string, runId: string, runtimeDir: string, environment?: Record<string, string>, allocationKey = cwd): Promise<{ workspaceId: string; tabId: string; paneId: string }> {
+/** Opens the run's no-focus tab: in `parentWorkspaceId` when given (`machine: "local"`), else in the workspace `cwd` selects. */
+export async function provisionHerdrPane(client: HerdrRpcClient, cwd: string, runId: string, runtimeDir: string, environment?: Record<string, string>, allocationKey = cwd, parentWorkspaceId?: string): Promise<{ workspaceId: string; tabId: string; paneId: string }> {
 	return withHerdrPaneAllocationLock(allocationKey, async () => {
 		const snapshot = parseHerdrSessionSnapshot(await client.call("session.snapshot")); const panes = list(snapshot, "panes").filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object")), workspaces = list(snapshot, "workspaces").filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"));
-		const ownedLabel = `pi-subagents-${createHash("sha256").update(cwd).digest("hex").slice(0, 10)}`, owned = workspaces.filter((item) => item.label === ownedLabel); if (owned.length > 1) throw new Error("Herdr deterministic owned workspace identity is ambiguous.");
-		const cwdWorkspaceIds = new Set(panes.filter((item) => item.cwd === cwd || item.foreground_cwd === cwd).map((item) => item.workspace_id).filter((id): id is string => typeof id === "string")), cwdWorkspaces = workspaces.filter((item) => typeof item.workspace_id === "string" && cwdWorkspaceIds.has(item.workspace_id));
-		const selected = owned[0] ?? (cwdWorkspaces.length === 1 ? cwdWorkspaces[0] : undefined), selectedId = selected ? idOf(selected, "workspace_id") : undefined, actual = selectedId ? panes.filter((pane) => pane.workspace_id === selectedId).length : 0;
-		if (actual >= HERDR_MAX_OWNED_PANES) throw new Error(`Herdr workspace pane limit of ${HERDR_MAX_OWNED_PANES} is reached; close an existing pane before launching another placed run.`);
+		const ownedLabel = `pi-subagents-${createHash("sha256").update(cwd).digest("hex").slice(0, 10)}`;
+		let selectedId: string | undefined, actual = 0;
+		if (parentWorkspaceId !== undefined) {
+			if (!workspaces.some((item) => item.workspace_id === parentWorkspaceId)) throw new Error(`Machine 'local' opens the child in this Pi's Herdr workspace ${parentWorkspaceId}, but the Herdr server no longer lists that workspace.`);
+			// The user's own panes there do not count: only the tabs pi-subagents opened, each holding one owned pane.
+			selectedId = parentWorkspaceId; actual = list(snapshot, "tabs").filter((tab) => Boolean(tab && typeof tab === "object") && (tab as Record<string, unknown>).workspace_id === parentWorkspaceId && String((tab as Record<string, unknown>).label).startsWith(HERDR_TAB_LABEL_PREFIX)).length;
+		} else {
+			const owned = workspaces.filter((item) => item.label === ownedLabel); if (owned.length > 1) throw new Error("Herdr deterministic owned workspace identity is ambiguous.");
+			const cwdWorkspaceIds = new Set(panes.filter((item) => item.cwd === cwd || item.foreground_cwd === cwd).map((item) => item.workspace_id).filter((id): id is string => typeof id === "string")), cwdWorkspaces = workspaces.filter((item) => typeof item.workspace_id === "string" && cwdWorkspaceIds.has(item.workspace_id));
+			const selected = owned[0] ?? (cwdWorkspaces.length === 1 ? cwdWorkspaces[0] : undefined); selectedId = selected ? idOf(selected, "workspace_id") : undefined; actual = selectedId ? panes.filter((pane) => pane.workspace_id === selectedId).length : 0;
+		}
+		if (actual >= HERDR_MAX_OWNED_PANES) throw new Error(parentWorkspaceId === undefined
+			? `Herdr workspace pane limit of ${HERDR_MAX_OWNED_PANES} is reached; close an existing pane before launching another placed run.`
+			: `${HERDR_MAX_OWNED_PANES} ${HERDR_TAB_LABEL_PREFIX}… tabs are already open in this Herdr workspace; close finished ones with subagent_dismiss before launching another.`);
 		const env = environment ?? { [HERDR_PI_MODE_ENV]: "1", [HERDR_PI_RUN_ENV]: runId, [HERDR_PI_RUNTIME_DIR_ENV]: runtimeDir };
-		if (selectedId) { const tab = parseHerdrCreated(await client.call("tab.create", { workspace_id: selectedId, cwd, label: `subagent-${runId.slice(-8)}`, env, focus: false }), "tab_created"); return { workspaceId: selectedId, tabId: tab.tabId, paneId: tab.paneId }; }
+		if (selectedId) { const tab = parseHerdrCreated(await client.call("tab.create", { workspace_id: selectedId, cwd, label: `${HERDR_TAB_LABEL_PREFIX}${runId.slice(-8)}`, env, focus: false }), "tab_created"); return { workspaceId: selectedId, tabId: tab.tabId, paneId: tab.paneId }; }
 		const workspace = parseHerdrCreated(await client.call("workspace.create", { cwd, label: ownedLabel, env, focus: false }), "workspace_created"); return { workspaceId: workspace.workspaceId!, tabId: workspace.tabId, paneId: workspace.paneId };
 	});
 }
 
-function provisionHerdrOwnedPane(connection: HerdrForwardedConnection, machine: HerdrPlacementMachine, runId: string, runtimeDir: string, environment?: Record<string, string>): Promise<PlacementOwnedPane> { return provisionHerdrPane(connection.client, machine.cwd, runId, runtimeDir, environment, "target" in machine ? herdrPaneAllocationKey(machine.target, connection.endpoint.session, machine.cwd) : JSON.stringify(["local", machine.socket, connection.endpoint.session, machine.cwd])); }
+/** A saved machine's tab goes where its cwd selects; a `local` one goes in the parent's workspace, so allocation there is serialized per workspace, not per cwd. */
+function provisionHerdrOwnedPane(connection: HerdrForwardedConnection, machine: HerdrPlacementMachine, runId: string, runtimeDir: string, environment?: Record<string, string>): Promise<PlacementOwnedPane> { return "target" in machine ? provisionHerdrPane(connection.client, machine.cwd, runId, runtimeDir, environment, herdrPaneAllocationKey(machine.target, connection.endpoint.session, machine.cwd)) : provisionHerdrPane(connection.client, machine.cwd, runId, runtimeDir, environment, JSON.stringify(["local", machine.socket, connection.endpoint.session, machine.workspaceId]), machine.workspaceId); }
 function asHerdrMachine(machine: PlacementMachineReference): HerdrPlacementMachine { if (machine.provider !== "herdr") throw new Error("The Herdr pane host only places runs on Herdr machines."); return machine; }
 
 /** `machine: "local"` in Herdr: the recorded server on this machine, confirmed by socket and session, reached without SSH. */

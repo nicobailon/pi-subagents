@@ -2185,6 +2185,64 @@ describe("async job tracker", { skip: !available ? "pi packages not available" :
 		}
 	});
 
+	it("does not deliver a queued needs_attention notice once the run is terminal", async () => {
+		const asyncRoot = createTempDir("pi-async-job-tracker-");
+		try {
+			const record = (runId: string) => JSON.stringify({
+				type: "subagent.control",
+				channels: ["event", "intercom"],
+				intercom: { to: "parent", message: "worker needs attention" },
+				event: {
+					type: "needs_attention",
+					to: "needs_attention",
+					reason: "idle",
+					ts: 123,
+					runId,
+					agent: "worker",
+					message: "worker needs attention",
+				},
+			}) + "\n";
+			const run = async (runId: string, state: "running" | "complete") => {
+				const runDir = path.join(asyncRoot, runId);
+				fs.mkdirSync(runDir, { recursive: true });
+				fs.writeFileSync(path.join(runDir, "status.json"), JSON.stringify({
+					runId,
+					mode: "single",
+					state,
+					startedAt: Date.now() - 1000,
+					lastUpdate: Date.now(),
+					...(state === "complete" ? { endedAt: Date.now() } : {}),
+					steps: [{ agent: "worker", status: state }],
+				}), "utf-8");
+				const eventsPath = path.join(runDir, "events.jsonl");
+				fs.writeFileSync(eventsPath, record(runId), "utf-8");
+				const jobs = createState();
+				jobs.asyncJobs.set(runId, {
+					asyncId: runId,
+					asyncDir: runDir,
+					status: "running",
+					agents: ["worker"],
+					startedAt: Date.now() - 1000,
+					updatedAt: Date.now(),
+					controlEventCursor: 0,
+				});
+				const recorder = createEventRecorder();
+				const tracker = createTracker(recorder.pi, jobs as never, asyncRoot, { pollIntervalMs: 10 });
+				tracker.ensurePoller();
+				await waitForCondition(
+					() => (jobs.asyncJobs.get(runId)?.controlEventCursor ?? 0) >= fs.statSync(eventsPath).size,
+					"control event cursor",
+				);
+				return recorder.events.filter((event) => event.channel === "subagent:control-event" || event.channel === "subagent:control-intercom");
+			};
+
+			assert.equal((await run("run-stale-notice", "complete")).length, 0);
+			assert.equal((await run("run-live-notice", "running")).length, 2);
+		} finally {
+			removeTempDir(asyncRoot);
+		}
+	});
+
 	it("does not tail-skip control events for newly tracked large logs", async () => {
 		const asyncRoot = createTempDir("pi-async-job-tracker-");
 		try {
@@ -2351,6 +2409,88 @@ describe("async job tracker", { skip: !available ? "pi packages not available" :
 			assert.equal(job?.currentTool, undefined);
 			assert.equal(job?.currentToolStartedAt, undefined);
 			assert.equal(job?.currentPath, undefined);
+		} finally {
+			removeTempDir(asyncRoot);
+		}
+	});
+
+	it("drops watchdog notices read after their run finished but keeps supervisor requests", async () => {
+		const asyncRoot = createTempDir("pi-async-job-tracker-");
+		try {
+			const runId = "run-finished-notices";
+			const runDir = path.join(asyncRoot, runId);
+			fs.mkdirSync(runDir, { recursive: true });
+			fs.writeFileSync(path.join(runDir, "status.json"), JSON.stringify({
+				runId,
+				mode: "single",
+				state: "complete",
+				startedAt: Date.now() - 1000,
+				lastUpdate: Date.now(),
+				steps: [{ agent: "worker", status: "complete" }],
+			}), "utf-8");
+			const record = (event: Partial<ControlEvent>) => JSON.stringify({
+				type: "subagent.control",
+				channels: ["event", "intercom"],
+				event: { to: event.type, ts: 123, runId, agent: "worker", index: 0, message: "worker notice", ...event },
+				intercom: { to: "main", message: `SUBAGENT ${event.reason}: worker` },
+			});
+			const eventsPath = path.join(runDir, "events.jsonl");
+			fs.writeFileSync(eventsPath, [
+				record({ type: "needs_attention", reason: "idle" }),
+				record({ type: "active_long_running", reason: "check_in" }),
+				record({ type: "needs_attention", reason: "supervisor_request", currentTool: "intercom", toolCallId: "external-call" }),
+			].map((line) => `${line}\n`).join(""), "utf-8");
+
+			const state = createState();
+			const recorder = createEventRecorder();
+			createTracker(recorder.pi, state as never, asyncRoot, { pollIntervalMs: 10 })
+				.handleStarted({ id: runId, asyncDir: runDir, agent: "worker" });
+			const size = fs.statSync(eventsPath).size;
+			await waitForCondition(() => (state.asyncJobs.get(runId)?.controlEventCursor ?? 0) >= size, "control event cursor past every record");
+
+			const delivered = recorder.events
+				.filter((entry) => entry.channel === SUBAGENT_CONTROL_EVENT || entry.channel === SUBAGENT_CONTROL_INTERCOM_EVENT)
+				.map((entry) => [entry.channel, (entry.data as { event: ControlEvent }).event.reason]);
+			assert.deepEqual(delivered, [[SUBAGENT_CONTROL_EVENT, "supervisor_request"], [SUBAGENT_CONTROL_INTERCOM_EVENT, "supervisor_request"]]);
+		} finally {
+			removeTempDir(asyncRoot);
+		}
+	});
+
+	it("drops a watchdog notice for a finished chain step while later steps run", async () => {
+		const asyncRoot = createTempDir("pi-async-job-tracker-");
+		try {
+			const runId = "run-finished-step";
+			const runDir = path.join(asyncRoot, runId);
+			fs.mkdirSync(runDir, { recursive: true });
+			fs.writeFileSync(path.join(runDir, "status.json"), JSON.stringify({
+				runId,
+				mode: "chain",
+				state: "running",
+				currentStep: 1,
+				startedAt: Date.now() - 1000,
+				lastUpdate: Date.now(),
+				steps: [{ agent: "scout", status: "complete" }, { agent: "worker", status: "running" }],
+			}), "utf-8");
+			const record = (agent: string, index: number) => `${JSON.stringify({
+				type: "subagent.control",
+				channels: ["event"],
+				event: { type: "needs_attention", to: "needs_attention", reason: "idle", ts: 123, runId, agent, index, message: `${agent} needs attention` },
+			})}\n`;
+			const eventsPath = path.join(runDir, "events.jsonl");
+			fs.writeFileSync(eventsPath, record("scout", 0) + record("worker", 1), "utf-8");
+
+			const state = createState();
+			const recorder = createEventRecorder();
+			createTracker(recorder.pi, state as never, asyncRoot, { pollIntervalMs: 10 })
+				.handleStarted({ id: runId, asyncDir: runDir, agent: "scout", chain: ["scout", "worker"] });
+			const size = fs.statSync(eventsPath).size;
+			await waitForCondition(() => (state.asyncJobs.get(runId)?.controlEventCursor ?? 0) >= size, "control event cursor past both records");
+
+			const delivered = recorder.events
+				.filter((entry) => entry.channel === SUBAGENT_CONTROL_EVENT)
+				.map((entry) => (entry.data as { event: ControlEvent }).event.agent);
+			assert.deepEqual(delivered, ["worker"]);
 		} finally {
 			removeTempDir(asyncRoot);
 		}

@@ -9,7 +9,7 @@ Rules that hold for every tool:
 - A reply is the result of the call, plus the facts listed under each tool. Replies carry no tips.
 - The tools act on runs this Pi session started. They don't send messages to another Pi session that is already open; use a messaging tool for that.
 - Codemode scripts can call every tool except `subagent_wait`. A launch from a script always runs in the background, even for an agent whose frontmatter sets `async: false`, and `async: false` is refused. Any call whose [`authorityPolicy`](configuration.md#authoritypolicy) decision is `"confirm"` is refused from scripts too, because it would wait for the user. So is `subagent_refine`, because it waits for a foreground reviewer child.
-- When codemode is active at a session's first request, the session declares only `subagent` and `subagent_wait` of the nine; scripts call the others, and `subagent_wait`'s description ends with a sentence that says so. The rarely used tools and `tool_search` are unchanged. This is chosen at the session's first request, and a resumed or reloaded session keeps the choice its earlier requests show; [the subagent tools](configuration.md#the-subagent-tools) has the details. Pi's `codemode.mode: "only"` setting hides the tools scripts can call from the model and lists them in codemode instead; `subagent_wait` stays a model tool.
+- When codemode is active at a session's first request, the session declares only `subagent` and `subagent_wait` of the nine; scripts call the others, and `subagent_wait`'s description ends with a sentence that says so. This is chosen at the session's first request, and a resumed or reloaded session keeps the choice its earlier requests show; [the subagent tools](configuration.md#the-subagent-tools) has the details. Pi's `codemode.mode: "only"` setting hides the tools scripts can call from the model and lists them in codemode instead; `subagent_wait` stays a model tool.
 - Which tools a child gets, and how `disabledFeatures` removes tools, is in [the subagent tools](configuration.md#the-subagent-tools).
 
 ## The nine tools
@@ -114,7 +114,7 @@ A codemode script gets `{ runIds: string[], background: boolean, text: string }`
 
 `subagent` refuses calls in 0.90's shape before anything runs:
 
-- With `action`: `subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have their own subagent_* tools; if one is not in your tool list, find it with tool_search by what you want to do ("schedule").` The text is the same whether or not Pi has tool search.
+- With `action`: `subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have their own subagent_* tools; find them with searchTools in codemode or tool_search ("schedule").` The text is the same whether or not Pi has tool search.
 - With `workflow` or `args`: `subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.` When workflow scripts are turned off, `subagent_workflow` is not there, so the text ends `…pass tasks:[{agent, task}], or steps in order as options.chain.` instead.
 - Any other unknown field gets Pi's own validation error.
 
@@ -309,9 +309,11 @@ subagent_workflow({ file: "./workflows/review.js", validate: true })
 
 ## Rarely used tools
 
-These tools are not declared up front. When a parent session starts, pi-subagents turns on Pi's `tool_search` if Pi registered it and at least one of these tools is registered; `tool_search` adds about 267 tokens per request. The model searches by what it wants to do, for example "schedule", and Pi loads the matching tools. One search loads up to eight of these tools at once: about 2,800 tokens once per session on Claude (about 1,100 on GPT), read from the prompt cache afterwards.
+These tools are not declared up front. When a parent session starts without codemode, pi-subagents turns on Pi's `tool_search` if Pi registered it, unless you or another extension turned off one of the registered management tools (such as `subagent_status`). `tool_search` adds about 267 tokens per request. The model searches by what it wants to do, for example "schedule", and Pi loads the matching tools. One search loads up to eight of these tools at once: about 2,800 tokens once per session on Claude (about 1,100 on GPT), read from the prompt cache afterwards.
 
 Pi registers its built-in tool search by default. With `--no-extensions`, or a `-builtin:tool-search` entry in Pi's settings, it is not there to load these tools, so pi-subagents declares all of them when the session starts instead. They then work like the nine tools, and cost about 4,100 more tokens per request on Claude, read from the prompt cache after the first. To keep them off the request until they are needed, load the built-in with `-e builtin:tool-search` or remove that settings entry.
+
+When codemode is active at a session's start, pi-subagents turns on neither: scripts find these tools with `searchTools("schedule")` and call them. `tool_search` stays on when your settings or another extension turned it on, and a resumed session keeps `tool_search` and the tools its earlier requests declared. Two kinds of call only the model can make: `subagent_refine`, and an action of these tools whose [`authorityPolicy`](configuration.md#authoritypolicy) decision is `"confirm"`. From a script they are refused without running, and the refused tool is declared from the next request on, so the model can call it directly, where the same policy applies. That does not happen when you or another extension turned off one of the registered management tools. Other refusals, such as `subagent_schedule` `create` without a script, are fixed in the script and declare nothing. When codemode turns off during a session, pi-subagents turns on `tool_search`, or declares these tools, as at the start.
 
 They belong to the namespace `subagents`. Only the parent session gets them, and a tool is registered only while its feature is on. Each tool picks its action with `op`; the other fields are flat. `cwd`, where a tool takes it, is the project folder the action works in, and relative paths resolve against it; it defaults to the session's folder.
 
@@ -380,7 +382,7 @@ subagent_agent_edit({ op: "disable", agent: "reviewer" })
 
 ### `subagent_refine`
 
-Manages project-local refinement overlays for one agent. Fields: `agent`, `cwd`. `refine` starts one, `show` shows it, `rollback` undoes it. Refused from codemode scripts, because it waits for a foreground reviewer child to finish. `/subagents-refine <agent>` does the same. See [agents.md](agents.md#refinement-overlays).
+Manages project-local refinement overlays for one agent. Fields: `agent`, `cwd`. `refine` starts one, `show` shows it, `rollback` undoes it. Refused from codemode scripts, because it waits for a foreground reviewer child to finish; the refusal declares the tool so the model can call it directly. `/subagents-refine <agent>` does the same. See [agents.md](agents.md#refinement-overlays).
 
 ### `subagent_watchdog`
 
