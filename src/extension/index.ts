@@ -15,7 +15,7 @@ import { cleanupAllArtifactDirs, cleanupOldArtifacts, getArtifactsDir } from "..
 import { resolveCurrentSessionId } from "../shared/session-identity.ts";
 import { recordSessionReplacement, recordSessionStart } from "../shared/session-succession.ts";
 import { createSessionSwitchGuard } from "./session-switch.ts";
-import { compactionInProgress, compactionInterruptedRun, installCompactionInterruptionCapture, takeCompactionAbort } from "../shared/compaction-interruption.ts";
+import { compactionInProgress, compactionInterruptedRun, installCompactionInterruptionCapture } from "../shared/compaction-interruption.ts";
 import { reportSessionWarning } from "../shared/session-warnings.ts";
 import { expandTilde, getAgentDir, getSubagentSessionRoot, resolveChildCwd } from "../shared/utils.ts";
 import { isStaleExtensionContextError, withCachedUiContext } from "../shared/extension-context.ts";
@@ -326,7 +326,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	// Every notice that wakes the parent goes through parentWake; the watchdog wakes only inside a run.
 	const parentWake = createParentWake(pi);
-	const wakingPi = { events: pi.events, sendMessage: parentWake.sendMessage, isHeld: parentWake.isHeld, on: pi.on, appendEntry: (customType: string, data?: unknown) => pi.appendEntry(customType, data) };
+	const wakingPi = { events: pi.events, sendMessage: parentWake.sendMessage, isHeld: parentWake.isHeld, isIdle: parentWake.isIdle, on: pi.on, appendEntry: (customType: string, data?: unknown) => pi.appendEntry(customType, data) };
 	const supervisorChannel = createNativeSupervisorChannel(pi, state, {
 		// Owner states are created only by scheduled execution, which loads the executor first.
 		getCurrentOwnerStates: () => executor?.getCurrentSupervisorOwnerStates() ?? [],
@@ -792,13 +792,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	pi.on("agent_end", async (_event, ctx) => {
 		try {
-			// The run is still active here, so its signal tells a user stop (Esc) apart from a finished or failed run.
-			// Pi skips agent_before_settle after an abort. Background runs keep going, but they must not restart the parent.
-			if (ctx.hasUI && ctx.signal?.aborted && !takeCompactionAbort(ctx.sessionManager)) {
-				parentWake.userAborted();
-				const active = activeAsyncJobCount();
-				if (active > 0) ctx.ui.notify(`${active} background subagent run${active === 1 ? " is" : "s are"} still active${slashCommandsEnabled ? " · /subagents stop" : ""}`, "info");
-			}
+			parentWake.agentEnded();
 			// A headless host may dispose the session as soon as this turn settles, so hand
 			// finished results to Pi now; Pi runs the queued completion turn after agent_end.
 			// A failed drain rejects without this step so its deadline stays exact.
@@ -1171,9 +1165,17 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	pi.on("message_end", (event) => completionNotifier.messageEnded(event.message));
 
-	pi.on("agent_settled", () => {
-		// Esc also empties Pi's queue, including wakes that had not started (earendil-works/pi#9886).
-		if (parentWake.isHeld()) completionNotifier.appendQueuedWakes();
+	pi.on("agent_settled", (event, ctx) => {
+		// Background runs keep going after the user stops the parent, but they must not restart it.
+		if (parentWake.agentSettled(event.aborted)) {
+			// Esc also empties Pi's queue, including wakes that had not started (earendil-works/pi#9886).
+			completionNotifier.appendQueuedWakes();
+			const active = activeAsyncJobCount();
+			if (active > 0) ctx.ui.notify(`${active} background subagent run${active === 1 ? " is" : "s are"} still active${slashCommandsEnabled ? " · /subagents stop" : ""}`, "info");
+		} else if (!event.aborted) {
+			// The dequeue key and RPC clear_queue also empty Pi's queue, without a stop.
+			completionNotifier.resendDroppedWakes();
+		}
 		resumeWidgetsAfterCompaction();
 		programStatus.agentSettled();
 	});
@@ -1183,9 +1185,10 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	});
 
 	// parentWake only appends wakes during a manual compaction. Once every overlapping compaction has ended, wake
-	// the parent once if a wake was deferred, or if a successful compaction cut off a working parent with
-	// background work (Pi never continues that run). Pi emits session_compact before it clears its compaction
-	// state, so wait until the session is idle and compact() has returned. A run that starts first cancels it.
+	// the parent once if a wake was deferred, if a wake Pi queued in the run the compaction cut off is still in Pi's
+	// queue, or if a successful compaction cut off a working parent with background work (Pi never continues that
+	// run). Pi emits session_compact before it clears its compaction state, so wait until the session is idle and
+	// compact() has returned. A run that starts first cancels it.
 	const wakeAfterCompaction = (completed: boolean) => (event: { reason: string }, ctx: ExtensionContext) => {
 		if (event.reason !== "manual") return;
 		const sessionManager = ctx.sessionManager;
@@ -1209,7 +1212,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			}
 			const interrupted = compactionInterruptedParent && activeAsyncJobCount() > 0 && withLastUiContext(() => true) === true;
 			compactionInterruptedParent = false;
-			if (!parentWake.takeDeferredWake() && !interrupted) return;
+			if (!parentWake.takeDeferredWake() && !interrupted && !completionNotifier.hasWakesQueuedInRun()) return;
 			parentWake.sendMessage(
 				{
 					customType: "subagent-compaction-resume",

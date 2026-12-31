@@ -362,6 +362,207 @@ for (const stopWith of ["abort", "abort, then compact", "escape", "compact"] as 
 	}
 });
 
+type SdkParent = {
+	session: Awaited<ReturnType<typeof createAgentSession>>["session"];
+	/** Each run's trigger, as runTrigger() names it. */
+	prompts: string[];
+	started(id: string): void;
+	/** A failed result skips the completion batch window, so it reaches the parent at once. */
+	complete(id: string): void;
+	/** What the TUI does on Esc while the parent is busy: it empties Pi's queue, then aborts. */
+	escape(): void;
+	/** The parent action of each copy of a result in the conversation. */
+	wording(id: string): string[];
+};
+
+// A real SDK parent with a UI: pi-subagents loads first, so the probe's handlers for an event run after its handlers.
+async function withSdkParent(name: string, options: { responses: Array<() => ReturnType<typeof fauxAssistantMessage>>; settings?: Record<string, unknown>; tokensPerSecond?: number; probe?(api: Parameters<typeof registerSubagentExtension>[0], parent: SdkParent): void }, body: (parent: SdkParent) => Promise<void>) {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), `pi-parent-wake-${name}-`));
+	const agentDir = path.join(root, "agent");
+	fs.mkdirSync(agentDir);
+	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	const sessionManager = SessionManager.inMemory(root);
+	const sessionId = sessionManager.getSessionId();
+	const faux = fauxProvider({ provider: `parent-wake-${name}`, models: [{ id: "local" }], tokensPerSecond: options.tokensPerSecond ?? 100_000 });
+	faux.setResponses(options.responses);
+	let emit = (_event: string, _data: unknown) => {};
+	const copies = (id: string) => parent.session.messages.filter((message) => message.role === "custom" && String(message.content).includes(`${id} needs the parent.`));
+	const parent: SdkParent = {
+		session: undefined as never,
+		prompts: [],
+		started: (id) => emit(SUBAGENT_ASYNC_STARTED_EVENT, { id, sessionId, asyncDir: path.join(root, id), agent: "worker", task: "Keep going." }),
+		complete: (id) => emit(SUBAGENT_ASYNC_COMPLETE_EVENT, { id, sessionId, completionOwnerId: currentCompletionOwnerId(), success: false, summary: `${id} needs the parent.` }),
+		escape() {
+			parent.session.clearQueue();
+			void parent.session.abort();
+		},
+		wording: (id) => copies(id).map((message) => {
+			const content = String(message.content);
+			return content.endsWith("The user stopped the parent turn. Report these results at the user's next prompt and do not resume the stopped task unless asked.") ? "held"
+				: content.includes("Parent action: Read the saved results above and resume the already-authorized parent task") ? "resume" : content;
+		}),
+	};
+	const settingsManager = SettingsManager.inMemory(options.settings ?? {});
+	const resourceLoader = new DefaultResourceLoader({
+		cwd: root, agentDir, settingsManager,
+		noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+		extensionFactories: [registerSubagentExtension, (api) => {
+			api.registerProvider(faux.provider);
+			emit = (event, data) => api.events.emit(event, data);
+			api.on("before_agent_start", (event) => { parent.prompts.push(runTrigger(event)); });
+			options.probe?.(api, parent);
+		}],
+	});
+	const theme = new Proxy({}, { get: () => (...args: unknown[]) => String(args.at(-1) ?? "") });
+	const ignore = () => undefined;
+	const uiContext = {
+		...Object.fromEntries(["select", "confirm", "input", "onTerminalInput", "setStatus", "setWorkingMessage", "setWorkingVisible", "setWorkingIndicator", "setHiddenThinkingLabel", "setWidget", "setFooter", "setHeader", "setTitle", "custom", "pasteToEditor", "setEditorText", "getEditorText", "editor", "addAutocompleteProvider", "setEditorComponent", "getEditorComponent", "getAllThemes", "getTheme", "setTheme", "getToolsExpanded", "setToolsExpanded", "notify"].map((key) => [key, ignore])),
+		theme,
+	};
+	try {
+		await resourceLoader.reload();
+		const modelRuntime = await ModelRuntime.create({ authPath: path.join(agentDir, "auth.json"), modelsPath: path.join(agentDir, "models.json"), allowModelNetwork: false });
+		({ session: parent.session } = await createAgentSession({ cwd: root, agentDir, settingsManager, resourceLoader, modelRuntime, model: faux.getModel("local"), sessionManager, noTools: "builtin" }));
+		await parent.session.bindExtensions({ uiContext: uiContext as never });
+		await body(parent);
+	} finally {
+		if (parent.session) await (parent.session.extensionRunner as unknown as { emit(event: unknown): Promise<unknown> }).emit({ type: "session_shutdown", reason: "quit" });
+		parent.session?.dispose();
+		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+	}
+}
+
+const answer = () => fauxAssistantMessage("Answered.");
+
+it("holds the results of a parent the user stopped after pi-subagents' agent_end hook", { timeout: 30_000 }, async () => {
+	let first = true;
+	await withSdkParent("esc-after-agent-end", {
+		responses: [answer, answer],
+		probe(api, parent) {
+			// Pi has polled its queue for the last time; a result is queued, then the user presses Esc.
+			api.on("agent_end", () => {
+				if (!first) return;
+				first = false;
+				parent.complete("late-child");
+				parent.escape();
+			});
+		},
+	}, async (parent) => {
+		parent.started("still-running");
+		await parent.session.prompt("Start.");
+		assert.deepEqual(parent.wording("late-child"), ["held"], "the result Esc dropped from Pi's queue is added for the next prompt");
+		parent.complete("after-stop");
+		assert.equal(parent.session.isIdle, true, "a result after the stop must not restart the parent");
+		assert.deepEqual(parent.wording("after-stop"), ["held"]);
+		await parent.session.prompt("Continue.");
+		assert.deepEqual(parent.prompts, ["Start.", "Continue."]);
+		assert.deepEqual(parent.wording("late-child"), ["held"]);
+	});
+});
+
+it("keeps a parent the user stopped from being restarted after /reload", { timeout: 30_000 }, async () => {
+	await withSdkParent("esc-then-reload", {
+		responses: [() => fauxAssistantMessage(fauxToolCall("stop_tool", {}), { stopReason: "toolUse" }), answer, answer],
+		probe(api, parent) {
+			api.registerTool({ name: "stop_tool", label: "Stop", description: "The user presses Esc while it runs", parameters: Type.Object({}), async execute() {
+				parent.escape();
+				return { content: [{ type: "text", text: "stopped" }], details: {} };
+			} });
+		},
+	}, async (parent) => {
+		parent.started("still-running");
+		await parent.session.prompt("Start.");
+		await parent.session.reload();
+		parent.complete("after-reload");
+		assert.equal(parent.session.isIdle, true, "a result after the stop and a reload must not restart the parent");
+		assert.deepEqual(parent.wording("after-reload"), ["held"]);
+		await parent.session.prompt("Continue.");
+		assert.deepEqual(parent.prompts, ["Start.", "Continue."]);
+	});
+});
+
+it("gives a result that enters the run the user stopped the held wording", { timeout: 30_000 }, async () => {
+	let first = true;
+	await withSdkParent("esc-while-starting", {
+		responses: [answer, answer],
+		probe(api, parent) {
+			// Esc while the run is still starting, then a result: Pi queues its wake and delivers it into the aborted run.
+			api.on("before_agent_start", () => {
+				if (!first) return;
+				first = false;
+				parent.escape();
+				parent.complete("late-child");
+			});
+		},
+	}, async (parent) => {
+		parent.started("still-running");
+		await parent.session.prompt("Start.");
+		assert.deepEqual(parent.wording("late-child"), ["held"], "the stopped run must not be told to resume its task");
+		parent.complete("after-stop");
+		assert.equal(parent.session.isIdle, true);
+		await parent.session.prompt("Continue.");
+		assert.deepEqual(parent.prompts, ["Start.", "Continue."]);
+		assert.deepEqual(parent.wording("late-child"), ["held"]);
+	});
+});
+
+it("wakes the parent again for a result the dequeue key dropped from Pi's queue", { timeout: 30_000 }, async () => {
+	await withSdkParent("dequeue", {
+		responses: [() => fauxAssistantMessage(fauxToolCall("busy_tool", {}), { stopReason: "toolUse" }), answer, answer, answer],
+		probe(api, parent) {
+			api.registerTool({ name: "busy_tool", label: "Busy", description: "The user presses the dequeue key while it runs", parameters: Type.Object({}), async execute() {
+				parent.complete("queued-child");
+				// What the TUI's dequeue key and RPC clear_queue do: empty Pi's queue without a stop.
+				parent.session.clearQueue();
+				return { content: [{ type: "text", text: "done" }], details: {} };
+			} });
+		},
+	}, async (parent) => {
+		await parent.session.prompt("Start.");
+		assert.deepEqual(parent.prompts, ["Start.", "custom:subagent-notify"], "the dropped result wakes the idle parent");
+		assert.deepEqual(parent.wording("queued-child"), ["resume"]);
+		await parent.session.prompt("Continue.");
+		assert.deepEqual(parent.wording("queued-child"), ["resume"], "the result is in the conversation once");
+	});
+});
+
+it("wakes the parent for a result that a /compact during its reply left in Pi's queue", { timeout: 30_000 }, async () => {
+	let armed = false;
+	let compaction: Promise<unknown> = Promise.resolve();
+	let runs = 0;
+	let wokenRunSettled = () => {};
+	const wokenRun = new Promise<void>((resolve) => { wokenRunSettled = resolve; });
+	await withSdkParent("compact-mid-reply", {
+		settings: { compaction: { keepRecentTokens: 1 } },
+		responses: [answer, () => fauxAssistantMessage("word ".repeat(3_000)), answer, answer],
+		probe(api, parent) {
+			api.on("session_before_compact", (event) => ({
+				compaction: { summary: "Compacted.", firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore },
+			}));
+			// While the reply streams, a result is queued and the user runs /compact, which aborts the reply and keeps Pi's queue.
+			api.on("message_update", (event) => {
+				if (!armed || event.message.role !== "assistant") return;
+				armed = false;
+				parent.complete("queued-child");
+				compaction = parent.session.compact();
+			});
+			api.on("agent_settled", () => { if (++runs === 3) wokenRunSettled(); });
+		},
+	}, async (parent) => {
+		await parent.session.prompt("First.");
+		armed = true;
+		await parent.session.prompt("Start.");
+		await compaction;
+		// The wake follows the compaction on a 50 ms poll; without it no third run ever settles.
+		await Promise.race([wokenRun, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+		assert.deepEqual(parent.prompts, ["First.", "Start.", "custom:subagent-compaction-resume"], "no other background run is active, and the queued result still wakes the parent");
+		assert.deepEqual(parent.wording("queued-child"), ["resume"]);
+	});
+});
+
 it("composes prior drafts, unresolved supervisor and empty completion safeguards through real SDK", { timeout: 30_000 }, async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-settle-compose-"));
 	const agentDir = path.join(root, "agent");

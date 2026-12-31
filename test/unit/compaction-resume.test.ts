@@ -81,7 +81,7 @@ describe("async compaction resume", () => {
 			sent.length = 0;
 			events.emit("subagent:async-complete", { id: "running-2", sessionId: "compact-session", agent: "worker", success: true, summary: "done" });
 			await manualCompact();
-			for (const handler of handlers.get("agent_settled")) await handler();
+			for (const handler of handlers.get("agent_settled")) await handler({ type: "agent_settled", aborted: false }, ctx);
 			if (sent.some((entry) => entry.message?.customType === "subagent-compaction-resume")) throw new Error("resumed without active work");
 
 			events.emit("subagent:async-started", { id: "running-3", pid: 3, sessionId: "compact-session", mode: "single", agent: "worker", asyncDir: path.join(os.tmpdir(), "pi-compaction-test-running-3") });
@@ -96,7 +96,7 @@ describe("async compaction resume", () => {
 			widgets.length = 0;
 			for (const handler of handlers.get("session_before_compact")) await handler({ reason: "overflow", signal: new AbortController().signal });
 			widgets.length = 0;
-			for (const handler of handlers.get("agent_settled")) await handler();
+			for (const handler of handlers.get("agent_settled")) await handler({ type: "agent_settled", aborted: false }, ctx);
 			if (!widgets.some(([_, value]) => value !== undefined)) throw new Error("widgets did not recover after compaction failure");
 
 			sent.length = 0;
