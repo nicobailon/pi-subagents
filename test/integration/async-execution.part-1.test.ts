@@ -1598,6 +1598,24 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		assert.ok(Date.now() - startedAt < 10_000, "agent_settled should trigger bounded child cleanup");
 	});
 
+	it("background reports failed overflow recovery instead of an earlier tool error", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const errorMessage = "Context overflow recovery failed: Summarization failed: generation hit the token cap and the summary is incomplete";
+		mockPi.onCall({ jsonl: [
+			events.toolResult("grep", "Path not found", true),
+			events.toolResult("read", "recovered file contents"),
+			mockAssistantMessage("", "length"),
+			{ type: "agent_end", willRetry: false },
+			{ type: "compaction_start", reason: "overflow" },
+			{ type: "compaction_end", reason: "overflow", aborted: false, willRetry: false, errorMessage },
+			{ type: "agent_settled" },
+		] });
+		const id = `async-overflow-recovery-${Date.now().toString(36)}`;
+		await launchProtocolTest(id);
+		const payload = await readAsyncPayload(id);
+		assert.equal(payload.success, false);
+		assert.equal(payload.results[0]?.error?.split("\n")[0], errorMessage);
+	});
+
 	it("background fails a settled child whose final assistant response hit the length limit", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ jsonl: [mockAssistantMessage("partial async response", "length"), { type: "agent_settled" }], keepAliveAfterFinalMessageMs: 15_000 });
 		const id = `async-lifecycle-length-${Date.now().toString(36)}`;

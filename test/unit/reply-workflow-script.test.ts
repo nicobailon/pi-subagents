@@ -24,7 +24,7 @@ describe("reply workflow block", () => {
 		for (const sibling of [call("call-2", { script: "return 2;" }), call("call-2", { file: "flow.js" }), call("call-2", { name: "review" }), call("call-2", { op: "create", file: "flow.js", every: "1h" }, "subagent_schedule"), call("call-2", { op: "list" }, "subagent_schedule")]) {
 			assert.deepEqual(readReplyWorkflowScript(branch(block, call("call-1"), sibling), "call-1"), { script: "return 1;" }, JSON.stringify(sibling));
 		}
-		for (const sibling of [call("call-2"), call("call-2", { validate: true }), call("call-2", { op: "create", name: "nightly", every: "1h" }, "subagent_schedule")]) {
+		for (const sibling of [call("call-2"), call("call-2", { validate: true }), call("call-2", { file: "null" }), call("call-2", { script: "null" }), call("call-2", { name: "null" }), call("call-2", { name: "true" }), call("call-2", { name: "true", file: "null", script: "null" }), call("call-2", { file: null }), call("call-2", { op: "create", name: "nightly", every: "1h" }, "subagent_schedule"), call("call-2", { op: "create", file: "null", every: "1h" }, "subagent_schedule")]) {
 			const result = readReplyWorkflowScript(branch(block, call("call-1"), sibling), "call-1");
 			assert.ok("error" in result && result.error === "This reply has 2 calls that run its ```js workflow block; a reply can carry only one. Pass the other scripts as script or file.", JSON.stringify(result));
 		}
