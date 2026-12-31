@@ -135,6 +135,7 @@ export interface RunChildSessionResult {
 	currentToolArgs?: string;
 	currentPath?: string;
 	afterCompactionSettlement?: boolean;
+	overflowRecoveryError?: string;
 	abortRecoveryDiagnostic?: string;
 	/** Set by the runner while it finalizes the attempt. */
 	toolBudget?: ToolBudgetState;
@@ -684,6 +685,7 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 					currentToolArgs,
 					currentPath,
 					afterCompactionSettlement: afterCompactionSettlement || undefined,
+					overflowRecoveryError: childLifecycleState.overflowRecoveryError,
 				});
 				resolve(result);
 			});

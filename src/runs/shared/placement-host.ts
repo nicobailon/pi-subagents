@@ -49,7 +49,18 @@ export interface PlacementPaneHost<C extends PlacementSockets = PlacementSockets
 const HERDR_ALLOCATION_LOCK_TIMEOUT_MS = 10_000, HERDR_ALLOCATION_LOCK_POLL_MS = 25;
 export function herdrPaneAllocationKey(target: string, session: string | null, cwd: string): string { return JSON.stringify([target, session, cwd]); }
 function assertPrivateDir(directory: string): void { const stat = fs.lstatSync(directory); if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o777) !== 0o700 || (typeof process.getuid === "function" && stat.uid !== process.getuid())) throw new Error("Herdr allocation path is not a mode-0700 agent-private owned directory."); }
-function ensurePrivateChild(parent: string, name: string): string { const directory = path.join(parent, name); try { fs.mkdirSync(directory, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; } assertPrivateDir(directory); return directory; }
+function ensurePrivateChild(parent: string, name: string): string {
+	const directory = path.join(parent, name);
+	try { fs.mkdirSync(directory, { mode: 0o700 }); } catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		// Earlier releases created the state directory with the default umask (0755). The caller has proven the parent private,
+		// so only this user can swap the entry; tighten a real directory this user owns that no one else can write.
+		const stat = fs.lstatSync(directory);
+		if (stat.isDirectory() && (stat.mode & 0o022) === 0 && typeof process.getuid === "function" && stat.uid === process.getuid()) fs.chmodSync(directory, 0o700);
+	}
+	assertPrivateDir(directory);
+	return directory;
+}
 function allocationLockRoot(): string { const agentDir = getAgentDir(); fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 }); assertPrivateDir(agentDir); const packageDir = ensurePrivateChild(agentDir, "pi-subagents"); return ensurePrivateChild(packageDir, "herdr-allocation-locks"); }
 function livePid(pid: number): boolean { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; } }
 interface AllocationOwner { pid: number; token: string; dev: number; ino: number }

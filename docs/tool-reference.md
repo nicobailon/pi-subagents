@@ -5,6 +5,7 @@ pi-subagents gives the model nine tools to start and manage child agents, and mo
 Rules that hold for every tool:
 
 - Each tool declares every field it takes, with a fixed description, so every model sees the same fields and the declarations never change during a session. Pi refuses a field a tool doesn't declare.
+- Some models fill unused fields with the exact string `"null"`. The tools treat it as omitted in declared optional fields, including those in `tasks` and `options`. Required fields, targets such as `childId` and `to`, and longer strings like `"find the null check"` keep their values.
 - A reply is the result of the call, plus the facts listed under each tool. Replies carry no tips.
 - The tools act on runs this Pi session started. They don't send messages to another Pi session that is already open; use a messaging tool for that.
 - Codemode scripts can call every tool except `subagent_wait`. A launch from a script always runs in the background, even for an agent whose frontmatter sets `async: false`, and `async: false` is refused. Any call whose [`authorityPolicy`](configuration.md#authoritypolicy) decision is `"confirm"` is refused from scripts too, because it would wait for the user. So is `subagent_refine`, because it waits for a foreground reviewer child.
@@ -33,6 +34,8 @@ Every session declares these, plus `contact_supervisor`, except one that starts 
 
 Starts children: one with `agent` and `task`, or several in parallel with `tasks`. Without `async`, the run goes to the background and its completion wakes the session. With `async: false`, the call waits and returns the result.
 
+Foreground launches can't overlap. For parallel foreground children, use one `subagent({ tasks: [...], async: false })` call. If separate calls overlap, the first one keeps running and only the others are rejected, so resend just those. Several background calls can share a reply.
+
 ```ts
 subagent({ agent: "scout", task: "Map the login flow in src/auth and list its entry points" })
 subagent({ agent: "worker", task: "Fix the retry bug in src/login.ts and run npm test", worktree: true, label: "Fix login retry" })
@@ -43,7 +46,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: { 
 
 | Field | Type | Default | What it does |
 |-------|------|---------|--------------|
-| `agent` | string | - | Agent name: scout reads, worker edits, reviewer reviews; `subagent_agents` lists all. Goes with `task`; excludes `tasks`. |
+| `agent` | string | - | Agent name; `subagent_agents` lists all. Goes with `task`; excludes `tasks`. |
 | `task` | string | agent default | The child starts cold: goal, paths, what to return. |
 | `tasks` | array of `{ agent, task, cwd?, model?, label? }`, at least 1 | - | Children that run in parallel; their results come back in order. Use `label` inside each item to name that child. Excludes top-level `agent` and `task`. An item without `model` takes the top-level `model`, else falls back as `model` below. With `workflow-scripts` disabled, see [Chain and tasks without workflow scripts](configuration.md#chain-and-tasks-without-workflow-scripts). |
 | `cwd` | string | session cwd | The child's working directory. With `options.machine`, the directory on that machine. |
