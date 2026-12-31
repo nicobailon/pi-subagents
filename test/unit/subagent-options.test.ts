@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import { SubagentOptionParams } from "../../src/extension/schemas.ts";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { coreFronts } from "../../src/extension/core-tools.ts";
+import { rareFronts } from "../../src/extension/rare-tools.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
 import { resolveDisabledFeatureSurface } from "../../src/shared/disabled-features.ts";
 import { SUBAGENT_CHILD_ENV } from "../../src/runs/shared/child-runtime-config.ts";
@@ -194,27 +195,37 @@ describe("subagent tool options", () => {
 		assert.deepEqual(tools.get("subagent_stop")!.prepare!({ ids: "null", drain: "null" }), { ids: "null" }, "a required field is not silently dropped");
 	});
 
-	it("strips exact \"null\" placeholders at the flat boundary without mutating the input (#3285)", () => {
-		assert.deepEqual(flattenSubagentToolOptions({ agent: "null", task: "null", tasks: "null", cwd: "null", model: "null", context: "null", output: "null", label: "null", timeoutMs: "null", worktree: "null", async: "null", options: "null" }), {});
-		assert.deepEqual(flattenSubagentToolOptions({
-			agent: "null", task: "null",
-			tasks: [{ agent: "a", task: "scan the null", cwd: "null", model: "null", label: "null" }],
-			options: { timeoutMs: "null", fast: "null", skill: "review" },
-			cwd: "null", model: "null", context: "null", output: "null", label: "null", timeoutMs: "null", worktree: "null", async: "null",
-		}), { tasks: [{ agent: "a", task: "scan the null" }], skill: "review" });
-		assert.deepEqual(flattenSubagentToolOptions({ task: "goal", chain: [{ agent: "a", task: "first", cwd: "null", model: "null" }, { parallel: [{ agent: "c", task: "y", cwd: "null" }] }] }), { task: "goal", chain: [{ agent: "a", task: "first" }, { parallel: [{ agent: "c", task: "y" }] }] });
-		assert.deepEqual(flattenSubagentToolOptions({ action: "status", options: { lines: "null", view: "transcript" } }), { action: "status", view: "transcript" });
-		assert.deepEqual(flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { gate: { command: "npm test", output: "null", timeoutMs: "null" }, control: { enabled: true, needsAttentionAfterMs: "null" } } }), { agent: "worker", task: "scan", gate: { command: "npm test" }, control: { enabled: true } });
-		assert.deepEqual(flattenSubagentToolOptions({ action: "reply", replyTo: "null", message: "Approved", to: "null" }), { action: "reply", replyTo: "null", message: "Approved", to: "null" });
-		assert.deepEqual(flattenSubagentToolOptions({ action: "reply", message: "Approved", options: { replyTo: "null", to: "null" } }), { action: "reply", message: "Approved", replyTo: "null", to: "null" });
-		assert.deepEqual(flattenSubagentToolOptions({ action: "steer", id: "null", message: "Approved" }), { action: "steer", id: "null", message: "Approved" });
-		assert.deepEqual(flattenSubagentToolOptions({ action: "stop", id: "wf1", childId: "null", drain: "null" }), { action: "stop", id: "wf1", childId: "null" });
-		assert.deepEqual(flattenSubagentToolOptions({ action: "null", agent: "worker", task: "scan" }), { action: "null", agent: "worker", task: "scan" });
-		assert.deepEqual(flattenSubagentToolOptions({ agent: "worker", task: "find the null check", options: { skill: "nullify" } }), { agent: "worker", task: "find the null check", skill: "nullify" });
-
-		const raw = { agent: "worker", task: "scan", options: { timeoutMs: "null" } };
-		assert.deepEqual(flattenSubagentToolOptions(raw), { agent: "worker", task: "scan" });
-		assert.deepEqual(raw.options, { timeoutMs: "null" }, "the input object is not mutated");
+	it("omits \"null\" in every declared optional field of every tool, keeps it in required and target fields, and leaves the input as sent (#3285)", () => {
+		type Schema = { properties?: Record<string, Schema>; items?: Schema; required?: string[]; anyOf?: Schema[] };
+		// Each declared field as its path from the arguments ("[]" is an array entry), and whether it must keep "null".
+		const fields = (schema: Schema, preserve: readonly string[] = []): Array<{ path: string[]; keeps: boolean }> => {
+			if (schema.items) return fields(schema.items).map((field) => ({ ...field, path: ["[]", ...field.path] }));
+			const object = schema.properties ? schema : schema.anyOf?.find((branch) => branch.properties);
+			return Object.entries(object?.properties ?? {}).flatMap(([key, child]) => [
+				{ path: [key], keeps: Boolean(object?.required?.includes(key) || preserve.includes(key)) },
+				...fields(child).map((field) => ({ ...field, path: [key, ...field.path] })),
+			]);
+		};
+		const build = (path: string[]): unknown => path.length === 0 ? "null" : path[0] === "[]" ? [build(path.slice(1))] : { [path[0]!]: build(path.slice(1)) };
+		const parentOf = (value: unknown, path: string[]) => path.slice(0, -1).reduce<unknown>((node, key) => (node as Record<string, unknown>)?.[key === "[]" ? 0 : key], value);
+		const scriptsOff = resolveDisabledFeatureSurface({ disabledFeatures: ["workflow-scripts"] });
+		let checked = 0;
+		for (const fronts of [coreFronts(), coreFronts({ disabled: scriptsOff }), rareFronts(undefined)]) {
+			const { tools } = frontsWithRecorder(fronts);
+			for (const front of fronts) {
+				const preserve = typeof front.preserveFields === "function" ? front.preserveFields({}) : front.preserveFields;
+				const declared = [...fields(front.parameters as Schema, preserve), ...fields((front.optionSchema ?? {}) as Schema).map((field) => ({ ...field, path: ["options", ...field.path] }))];
+				for (const { path, keeps } of declared) {
+					const raw = build(path);
+					const prepared = tools.get(front.name)!.prepare!(raw);
+					const where = `${front.name} ${path.join(".")}`;
+					assert.equal(Object.hasOwn(parentOf(prepared, path) as object, path.at(-1)!), keeps, where);
+					assert.deepEqual(raw, build(path), `${where}: the input object is not mutated`);
+					checked++;
+				}
+			}
+		}
+		assert.ok(checked > 400, `checked ${checked} fields`);
 	});
 });
 
