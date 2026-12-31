@@ -2,14 +2,14 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { sanitizeDisplayText, truncateDisplayText } from "../../shared/display-text.ts";
 import { decodeUtf8Tail } from "../../shared/utf8.ts";
-import { DIRS, type AsyncStatus, type ForegroundChildControl, type ForegroundResumeChild, type ForegroundResumeRun, type ForegroundRunControl, type NestedRunSummary, type SubagentResultStatus, type SubagentState } from "../../shared/types.ts";
+import { DIRS, type AsyncStatus, type ForegroundResumeChild, type NestedRunSummary, type SubagentResultStatus, type SubagentState } from "../../shared/types.ts";
 import { readStatus } from "../../shared/utils.ts";
 import { readSessionMessagesTail, type SessionTranscriptMessage } from "./fleet-view.ts";
 import { completionReplayPath, readCompletionArchive, readCompletionReplay } from "./completion-replay.ts";
 import { resultPayloadPathForSessionRun } from "./result-files.ts";
 import { resolveSubagentRunId } from "./run-id-resolver.ts";
 import { reconcileAsyncRun, reconcileNestedAsyncDescendants } from "./stale-run-reconciler.ts";
-import { findNestedRun, nestedRunSessionFile, projectNestedEvents, validateNestedSessionFile, type ResolveNestedSource } from "../shared/nested-events.ts";
+import { findNestedRun, nestedRunSessionFile, projectNestedEvents, validateNestedSessionFile, type NestedRoute, type ResolveNestedSource } from "../shared/nested-events.ts";
 import { stripAcceptanceReport } from "../shared/acceptance.ts";
 import { ownsRun } from "../shared/run-ownership.ts";
 
@@ -420,49 +420,11 @@ function foregroundChildStatus(status: SubagentResultStatus): AsyncStatus["state
 	return status;
 }
 
-function foregroundRunStatus(control: ForegroundRunControl | undefined, remembered: ForegroundResumeRun | undefined): AsyncStatus["state"] {
-	if (control && !remembered) return "running";
-	const children = remembered?.children ?? [];
-	if (children.length === 0) return control ? "running" : "complete";
-	if (children.some((child) => child.status === "running" || child.status === "detached")) return "running";
-	if (children.every((child) => child.status === "completed")) return "complete";
-	if (children.some((child) => child.status === "completed")) return "partial";
-	if (children.some((child) => child.status === "stopped")) return "stopped";
-	if (children.some((child) => child.status === "paused")) return "paused";
-	return "failed";
-}
-
-function resolvePendingPath(candidate: string): string | undefined {
-	let current = path.resolve(candidate);
-	const suffix: string[] = [];
-	while (!fs.existsSync(current)) {
-		const parent = path.dirname(current);
-		if (parent === current) return undefined;
-		suffix.unshift(path.basename(current));
-		current = parent;
-	}
-	return path.join(fs.realpathSync(current), ...suffix);
-}
-
-function containedWithin(base: string, candidate: string): boolean {
-	const resolvedBase = path.resolve(base);
-	const resolvedCandidate = path.resolve(candidate);
-	return resolvedCandidate === resolvedBase || resolvedCandidate.startsWith(`${resolvedBase}${path.sep}`);
-}
-
 function validateNestedSessionForInspect(run: NestedRunSummary, trustedRoots: string[], resolveSource: ResolveNestedSource): string | undefined {
 	const rawSessionFile = nestedRunSessionFile(run);
 	if (!rawSessionFile) return undefined;
-	if ((run.state === "running" || run.state === "queued")
-		&& path.isAbsolute(rawSessionFile)
-		&& path.extname(rawSessionFile) === ".jsonl"
-		&& !fs.existsSync(path.resolve(rawSessionFile))) {
-		const pendingReal = resolvePendingPath(rawSessionFile);
-		const realRoots = trustedRoots.filter((root) => fs.existsSync(root)).map((root) => fs.realpathSync(root));
-		if (pendingReal && pendingReal.split(path.sep).includes(run.id) && realRoots.some((root) => containedWithin(root, pendingReal))) {
-			return undefined;
-		}
-	}
+	// A running child may not have written its session file yet; there is nothing to read.
+	if ((run.state === "running" || run.state === "queued") && !fs.existsSync(rawSessionFile)) return undefined;
 	return validateNestedSessionFile(run, trustedRoots, resolveSource);
 }
 
@@ -490,14 +452,16 @@ function inspectNestedForegroundRun(
 	trustedSessionFileRoot: string | undefined,
 ): InspectReply {
 	const sessionFile = validateNestedSessionForInspect(run, trustedRoots, resolveSource);
+	// The validator returns the file's real path, so the reads must trust the roots' real paths too.
+	const realTrustedRoots = trustedRoots.filter((root) => fs.existsSync(root)).map((root) => fs.realpathSync(root));
 	// Nested summaries do not record whether the child ran fresh or forked, so
 	// omit task rather than risking attributing inherited parent history.
-	const transcript = readTranscriptWindow(sessionFile, lineLimit, trustedRoots, trustedSessionFileRoot, false);
+	const transcript = readTranscriptWindow(sessionFile, lineLimit, realTrustedRoots, trustedSessionFileRoot, false);
 	let finalOutputRaw: string | undefined;
 	if (sessionFile && run.state !== "running" && run.state !== "queued") {
 		// Read finalOutput independently of the caller's --lines window so small
 		// windows cannot silently drop earlier parts of a multi-part reply.
-		finalOutputRaw = readSessionBackedOutput(sessionFile, trustedRoots, trustedSessionFileRoot).output;
+		finalOutputRaw = readSessionBackedOutput(sessionFile, realTrustedRoots, trustedSessionFileRoot).output;
 	}
 	const label = run.sessionName ?? run.agent ?? (run.steps?.length === 1 ? run.steps[0]?.sessionName ?? run.steps[0]?.agent : undefined) ?? run.agents?.join(", ") ?? run.id;
 	return finalizeInspectReply({
@@ -518,7 +482,7 @@ function inspectForegroundRun(
 	lineLimit: number,
 	deps: InspectDeps,
 	resolveSource: ResolveNestedSource,
-): InspectReply | { redirectAsyncDir: string } {
+): InspectReply | { redirectAsyncDir: string; route?: NestedRoute } {
 	const control = deps.state?.foregroundControls.get(runId);
 	const remembered = deps.state?.foregroundRuns?.get(runId);
 	if (!control && !remembered) {
@@ -528,8 +492,6 @@ function inspectForegroundRun(
 		return errorReply(request, "foreign_session", "Inspection is only available for runs owned by the current session.");
 	}
 	const trustedRoots = [...(deps.state?.trustedSessionRoots ?? [])];
-	let rememberedChild: ForegroundResumeChild | undefined;
-	let liveChild: ForegroundChildControl | undefined;
 	if (request.childId !== undefined) {
 		const route = control?.nestedRoute
 			?? (deps.state?.retainedNestedLookupRoutes && ownsRun(currentSessionId, deps.state.retainedNestedLookupRoutes.sessionId)
@@ -538,33 +500,15 @@ function inspectForegroundRun(
 			?? deps.state?.retainedForegroundNestedRoutes?.get(runId);
 		const projectedNested = route ? projectNestedEvents(route).children : undefined;
 		const nested = findNestedRun(projectedNested, request.childId) ?? findNestedRun(control?.nestedChildren, request.childId);
-		if (nested) {
-			const nestedResolveSource: ResolveNestedSource = (id) => findNestedRun(projectedNested, id) ?? resolveSource(id);
-			if (!nested.asyncDir) {
-				return inspectNestedForegroundRun(request, nested, lineLimit, trustedRoots, nestedResolveSource, deps.state?.trustedSessionFileRoot);
-			}
-			return { redirectAsyncDir: nested.asyncDir };
-		}
-		const stepMatch = /^step:(\d+)$/.exec(request.childId);
-		if (stepMatch) {
-			const index = Number.parseInt(stepMatch[1]!, 10);
-			rememberedChild = remembered?.children.find((child) => child.index === index);
-			liveChild = control?.activeChildren?.get(index);
-		}
-		if (!rememberedChild && !liveChild) {
-			return errorReply(request, "not_found", `Child '${request.childId}' was not found under run '${runId}'.`);
-		}
-	} else if (remembered) {
-		if (remembered.mode === "single" || remembered.children.length === 1) rememberedChild = remembered.children[0];
-	} else if (control && (control.mode === "single" || control.activeChildren?.size === 1)) {
-		liveChild = control.activeChildren ? [...control.activeChildren.values()][0] : undefined;
+		if (!nested) return errorReply(request, "not_found", `Child '${request.childId}' was not found under run '${runId}'.`);
+		if (nested.asyncDir) return { redirectAsyncDir: nested.asyncDir, ...(route ? { route } : {}) };
+		const nestedResolveSource: ResolveNestedSource = (id) => findNestedRun(projectedNested, id) ?? resolveSource(id);
+		return inspectNestedForegroundRun(request, nested, lineLimit, trustedRoots, nestedResolveSource, deps.state?.trustedSessionFileRoot);
 	}
-
-	const status = rememberedChild
-		? foregroundChildStatus(rememberedChild.status)
-		: liveChild
-			? "running"
-			: foregroundRunStatus(control, remembered);
+	// Only single runs are remembered or record live children, so a run has at most one child.
+	const rememberedChild = remembered?.children[0];
+	const liveChild = rememberedChild ? undefined : [...(control?.activeChildren?.values() ?? [])][0];
+	const status = rememberedChild ? foregroundChildStatus(rememberedChild.status) : "running";
 	const sessionFile = rememberedChild?.sessionFile ?? liveChild?.sessionFile;
 	const childContext = rememberedChild?.context ?? liveChild?.context;
 	const transcript = readTranscriptWindow(sessionFile, lineLimit, trustedRoots, deps.state?.trustedSessionFileRoot, childContext === "fresh");
@@ -613,14 +557,14 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 			return undefined;
 		}
 	};
-	let redirectedAsyncDir: string | undefined;
+	let redirect: { redirectAsyncDir: string; route?: NestedRoute } | undefined;
 	if (!resolved) {
 		const remembered = deps.state?.foregroundRuns?.get(request.asyncId);
 		if (!remembered) return errorReply(request, "not_found", `Subagent run '${request.asyncId}' was not found.`);
 		try {
 			const foregroundReply = inspectForegroundRun(request, remembered.runId, currentSessionId, lineLimit, deps, resolveNestedSource);
 			if (!("redirectAsyncDir" in foregroundReply)) return foregroundReply;
-			redirectedAsyncDir = foregroundReply.redirectAsyncDir;
+			redirect = foregroundReply;
 		} catch {
 			return errorReply(request, "internal", "Inspection could not read the run artifacts.");
 		}
@@ -628,7 +572,7 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 		try {
 			const foregroundReply = inspectForegroundRun(request, resolved.id, currentSessionId, lineLimit, deps, resolveNestedSource);
 			if (!("redirectAsyncDir" in foregroundReply)) return foregroundReply;
-			redirectedAsyncDir = foregroundReply.redirectAsyncDir;
+			redirect = foregroundReply;
 		} catch {
 			return errorReply(request, "internal", "Inspection could not read the run artifacts.");
 		}
@@ -638,9 +582,9 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 		let asyncDir: string;
 		let status: AsyncStatus | null;
 		let childResolved = false;
-		if (redirectedAsyncDir) {
-			asyncDir = redirectedAsyncDir;
-			status = reconcileAsyncRun(asyncDir, { resultsDir, kill: deps.kill, now: deps.now }).status ?? readStatus(asyncDir);
+		if (redirect) {
+			asyncDir = redirect.redirectAsyncDir;
+			status = readStatus(asyncDir);
 			childResolved = true;
 		} else if (resolved?.kind === "nested") {
 			reconcileNestedAsyncDescendants(resolved.match.route, { resultsDir, kill: deps.kill, now: deps.now });
@@ -681,6 +625,11 @@ export function buildInspectReply(request: InspectRequest, deps: InspectDeps = {
 		if (!status) return errorReply(request, "stale", `Async run '${request.asyncId}' artifacts are no longer available.`);
 		if (!ownsRun(currentSessionId, status.sessionId)) {
 			return errorReply(request, "foreign_session", "Inspection is only available for async runs owned by the current session.");
+		}
+		if (redirect?.route) {
+			// A nested async child reconciles into its root's nested results dir, as for a direct nested id.
+			reconcileNestedAsyncDescendants(redirect.route, { resultsDir, kill: deps.kill, now: deps.now });
+			status = readStatus(asyncDir) ?? status;
 		}
 
 		const node: ResolvedNode | { error: string } = request.childId === undefined || childResolved
