@@ -1,7 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { withFileLease } from "./file-lease.ts";
+import { performance } from "node:perf_hooks";
+import { createAtomicJsonWriter } from "./atomic-json.ts";
+import { FileLeaseBusyError, withFileLease } from "./file-lease.ts";
+import { waitForFileSystemRetry } from "./file-system-retry.ts";
 import { isRecord } from "./is-record.ts";
+
+// Pi core's SettingsManager locks settings.json with proper-lockfile's lockSync(path, { realpath: false }): it creates the
+// directory `<path>.lock` and treats one whose mtime is older than 10 s as left by a killed holder.
+const PI_SETTINGS_LOCK_STALE_MS = 10_000;
+const PI_SETTINGS_LOCK_WAIT_MS = 200;
 
 export function readSettingsFileStrict(filePath: string): Record<string, unknown> {
 	if (!fs.existsSync(filePath)) return {};
@@ -51,8 +59,86 @@ export function resolveSettingsWriteTarget(filePath: string): string {
 	}
 }
 
-/** Hold the physical settings file's lease for a whole read-modify-write. */
+function tryPiSettingsLock(lockPath: string): boolean {
+	try {
+		fs.mkdirSync(lockPath);
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	}
+	let mtimeMs: number;
+	try {
+		mtimeMs = fs.statSync(lockPath).mtimeMs;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
+	}
+	if (mtimeMs >= Date.now() - PI_SETTINGS_LOCK_STALE_MS) return false;
+	fs.rmSync(lockPath, { recursive: true, force: true });
+	try {
+		fs.mkdirSync(lockPath);
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+		throw error;
+	}
+}
+
+function withPiSettingsLock<T>(lockPath: string, action: () => T): T {
+	const deadline = performance.now() + PI_SETTINGS_LOCK_WAIT_MS;
+	while (!tryPiSettingsLock(lockPath)) {
+		const remaining = deadline - performance.now();
+		if (remaining <= 0) throw new FileLeaseBusyError(`Timed out waiting for another process to finish updating ${lockPath.slice(0, -".lock".length)}.`);
+		waitForFileSystemRetry(Math.min(10, remaining));
+	}
+	try {
+		return action();
+	} finally {
+		fs.rmSync(lockPath, { recursive: true, force: true });
+	}
+}
+
+/**
+ * Hold the physical settings file's lease, and Pi core's settings lock, for a whole read-modify-write.
+ * Pi locks the path it was given without following a final symlink, so a linked settings file is locked both at the
+ * link, where a Pi given that path locks it, and at its physical target.
+ */
 export function withSettingsFileLease<T>(filePath: string, action: () => T): T {
+	const requested = path.resolve(filePath);
+	fs.mkdirSync(path.dirname(requested), { recursive: true });
+	const target = resolveSettingsWriteTarget(requested);
+	const link = path.join(fs.realpathSync.native(path.dirname(requested)), path.basename(requested));
+	const lockPaths = [...new Set([link, target])].map((file) => `${file}.lock`);
+	return withFileLease(target, () => lockPaths.reduceRight<() => T>((inner, lockPath) => () => withPiSettingsLock(lockPath, inner), action)());
+}
+
+/** Replace the settings file's physical target in one rename, so a reader never sees it empty or half written. */
+export function writeSettingsFile(filePath: string, settings: Record<string, unknown>): void {
 	fs.mkdirSync(path.dirname(filePath), { recursive: true });
-	return withFileLease(resolveSettingsWriteTarget(filePath), action);
+	const targetPath = resolveSettingsWriteTarget(filePath);
+	let existingMode: number | undefined;
+	try {
+		existingMode = fs.statSync(targetPath).mode & 0o7777;
+	} catch (error) {
+		if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+	}
+	if (existingMode !== undefined) fs.accessSync(targetPath, fs.constants.W_OK);
+
+	const tempMode = existingMode === undefined ? undefined : existingMode | 0o200;
+	// Reuse the atomic temp/rename path while retaining settings' newline and existing mode.
+	const writeAtomicSettings = createAtomicJsonWriter({
+		mode: tempMode,
+		fs: {
+			mkdirSync: fs.mkdirSync,
+			writeFileSync: (tempPath, data, options) => {
+				return fs.writeFileSync(tempPath, `${data}\n`, options);
+			},
+			renameSync: (sourcePath, destinationPath) => {
+				if (existingMode !== undefined) fs.chmodSync(sourcePath, existingMode);
+				fs.renameSync(sourcePath, destinationPath);
+			},
+			rmSync: fs.rmSync,
+		},
+	});
+	writeAtomicSettings(targetPath, settings);
 }

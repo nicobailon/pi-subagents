@@ -3,8 +3,7 @@ import { parse as parseYaml } from "yaml";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createAtomicJsonWriter } from "../shared/atomic-json.ts";
-import { readSettingsFileStrict, resolveSettingsWriteTarget, withSettingsFileLease } from "../shared/settings-file-lease.ts";
+import { readSettingsFileStrict, withSettingsFileLease, writeSettingsFile } from "../shared/settings-file-lease.ts";
 import { assertJsonSchemaObject, RUNNER_LAUNCHER_NAME_PATTERN, RUNNER_LAUNCHER_NAME_RULE, type AcceptanceInput, type AcceptanceRole, type AgentRunnerConfig, type JsonSchemaObject, type OutputMode, type ToolBudgetConfig } from "../shared/types.ts";
 import { CODE_OWNED_EXTERNAL_CLI_ADAPTER_LABEL, isCodeOwnedExternalCliAdapterId, parseExternalCliCapabilityNarrowing, validateCodeOwnedProfileRunner } from "../runs/shared/external-cli-contract.ts";
 import { isClaudeCodeAdapterId } from "../runs/shared/claude-code-adapter.ts";
@@ -933,36 +932,6 @@ export function configuredPackageIdentities(cwd: string, projectTrusted: boolean
 function getProjectAgentSettingsPath(cwd: string): string | null {
 	const projectRoot = findConfiguredProjectRoot(cwd);
 	return projectRoot ? path.join(getProjectConfigDir(projectRoot), "settings.json") : null;
-}
-
-function writeSettingsFile(filePath: string, settings: Record<string, unknown>): void {
-	fs.mkdirSync(path.dirname(filePath), { recursive: true });
-	const targetPath = resolveSettingsWriteTarget(filePath);
-	let existingMode: number | undefined;
-	try {
-		existingMode = fs.statSync(targetPath).mode & 0o7777;
-	} catch (error) {
-		if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-	}
-	if (existingMode !== undefined) fs.accessSync(targetPath, fs.constants.W_OK);
-
-	const tempMode = existingMode === undefined ? undefined : existingMode | 0o200;
-	// Reuse the atomic temp/rename path while retaining settings' newline and existing mode.
-	const writeAtomicSettings = createAtomicJsonWriter({
-		mode: tempMode,
-		fs: {
-			mkdirSync: fs.mkdirSync,
-			writeFileSync: (tempPath, data, options) => {
-				return fs.writeFileSync(tempPath, `${data}\n`, options);
-			},
-			renameSync: (sourcePath, destinationPath) => {
-				if (existingMode !== undefined) fs.chmodSync(sourcePath, existingMode);
-				fs.renameSync(sourcePath, destinationPath);
-			},
-			rmSync: fs.rmSync,
-		},
-	});
-	writeAtomicSettings(targetPath, settings);
 }
 
 function parseOverrideStringArrayOrFalse(

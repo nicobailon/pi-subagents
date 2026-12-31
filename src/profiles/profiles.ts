@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { BUILTIN_AGENT_NAMES, validateOptionalMachine } from "../agents/agents.ts";
 import { getPiSpawnCommand } from "../runs/shared/pi-spawn.ts";
 import { findModelInfo, getSupportedThinkingLevels, splitKnownThinkingSuffix, toModelInfo } from "../shared/model-info.ts";
-import { withSettingsFileLease } from "../shared/settings-file-lease.ts";
+import { withSettingsFileLease, writeSettingsFile } from "../shared/settings-file-lease.ts";
 import { getAgentDir } from "../shared/utils.ts";
 
 export const DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS = 7;
@@ -505,7 +505,7 @@ export function applySubagentProfile(name: string): { filePath: string; settings
 			...profile.subagents,
 			agentOverrides,
 		};
-		writeJsonFile(settingsPath, settings);
+		writeSettingsFile(settingsPath, settings);
 	});
 	return { filePath, settingsPath };
 }
