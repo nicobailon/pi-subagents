@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { compactionInProgress } from "./compaction-interruption.ts";
+import { compactionInProgress, takeCompactionAbort } from "./compaction-interruption.ts";
 
 /** Ends a waking notice that reports results. */
 export const COMPLETION_ACTION = "Read the saved results above and resume the already-authorized parent task, or report completion. If approval is required, explicitly ask the user. Do not silently yield, rerun completed work, or infer new authorization.";
@@ -31,8 +31,15 @@ export interface ParentWake {
 	sendMessage(...args: Parameters<ExtensionAPI["sendMessage"]>): boolean;
 	/** True from an idle wake until its run starts or the session shuts down. Past the deadline it holds only while the parent is busy, which may still be the wake's preflight (for example compacting). */
 	isPending(): boolean;
-	bindSession(ctx: Pick<ExtensionContext, "isIdle" | "sessionManager">): void;
+	bindSession(ctx: Pick<ExtensionContext, "isIdle" | "sessionManager"> & Partial<Pick<ExtensionContext, "hasUI" | "signal">>): void;
 	agentStarted(): void;
+	/** At agent_end the run's signal still tells a user stop (Esc) apart from a finished run; it is gone after agent_end. */
+	agentEnded(): void;
+	/**
+	 * At agent_settled: a run that ends aborted in a session with a UI, by anything but a manual compaction, was stopped
+	 * by the user, even if the stop came after agent_end. Returns true while wakes are held.
+	 */
+	agentSettled(aborted: boolean): boolean;
 	/** The user stopped the parent run: hold wakes until the next run starts. */
 	userAborted(): void;
 	isHeld(): boolean;
@@ -42,7 +49,7 @@ export interface ParentWake {
 }
 
 export function createParentWake(pi: Pick<ExtensionAPI, "sendMessage">, now: () => number = Date.now): ParentWake {
-	let ctx!: Pick<ExtensionContext, "isIdle">;
+	let ctx!: Pick<ExtensionContext, "isIdle"> & Partial<Pick<ExtensionContext, "hasUI" | "signal">>;
 	// Captured at bind: Pi's ctx throws once stale, which it can be by session_shutdown.
 	let session: { manager: object; id: string } | undefined;
 	let held = false;
@@ -91,6 +98,14 @@ export function createParentWake(pi: Pick<ExtensionAPI, "sendMessage">, now: () 
 		agentStarted() {
 			reservation().sentAt = undefined;
 			held = deferred = false;
+		},
+		agentEnded() {
+			// A manual compaction aborts the run it interrupts and decides at agent_settled.
+			if (ctx.hasUI === true && ctx.signal?.aborted === true && !(session && compactionInProgress(session.manager))) held = true;
+		},
+		agentSettled(aborted) {
+			if (aborted && ctx.hasUI === true && !(session && takeCompactionAbort(session.manager))) held = true;
+			return held;
 		},
 		userAborted: () => { held = true; },
 		isHeld: () => held,
