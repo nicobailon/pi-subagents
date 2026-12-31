@@ -18,11 +18,20 @@ const WatchdogDiffParams = Type.Object({
 	stat: Type.Optional(Type.Boolean({ description: "Return per-file change counts instead of the full diff." })),
 }, { additionalProperties: false });
 
-type WatchdogDiffParams = Static<typeof WatchdogDiffParams>;
+const ReviewerDiffParams = Type.Object({
+	...WatchdogDiffParams.properties,
+	range: Type.Optional(Type.String({ description: "Committed changes only: A..B compares tips; A...B compares their merge base to B. HEAD is pinned at reviewer launch." })),
+}, { additionalProperties: false });
+
+type ReviewerDiffParams = Static<typeof ReviewerDiffParams>;
 
 function runGit(root: string, args: string[]): { ok: boolean; stdout: string; stderr: string } {
-	const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024, windowsHide: true });
-	return { ok: result.status === 0, stdout: result.stdout ?? "", stderr: (result.stderr ?? "").trim() };
+	const result = spawnSync("git", ["-C", root, ...args], {
+		env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+		encoding: "utf-8", maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+	});
+	const tooLarge = (result.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS";
+	return { ok: result.status === 0, stdout: result.stdout ?? "", stderr: tooLarge ? "the output is over 16 MiB; call again with stat:true or a narrower path" : (result.stderr ?? "").trim() };
 }
 
 const BASELINE_ARGS = ["rev-parse", "--show-toplevel", "HEAD"];
@@ -64,6 +73,23 @@ function validatePath(value: string | undefined): string | undefined {
 	return trimmed;
 }
 
+function resolveRange(baseline: WatchdogDiffBaseline, range: string): string {
+	const parts = range.split(/(\.{2,})/);
+	if (parts.length !== 3 || (parts[1] !== ".." && parts[1] !== "...")) {
+		throw new Error("watchdog_diff range must be A..B or A...B.");
+	}
+	function resolveCommit(ref: string): string {
+		if (!ref || ref.startsWith("-") || /[:\s\0]/.test(ref)) {
+			throw new Error("Invalid watchdog_diff range endpoint.");
+		}
+		const pinned = ref.replace(/^(?:HEAD|@)(?=[~^]|$)/, baseline.ref);
+		const result = runGit(baseline.root, ["rev-parse", "--verify", "--end-of-options", `${pinned}^{commit}`]);
+		if (!result.ok) throw new Error(`Cannot resolve commit: ${ref}`);
+		return result.stdout.trim();
+	}
+	return `${resolveCommit(parts[0]!)}${parts[1]}${resolveCommit(parts[2]!)}`;
+}
+
 function bound(text: string): string {
 	if (text.length <= WATCHDOG_DIFF_MAX_CHARS) return text;
 	const marker = `\n\n[... ${text.length - WATCHDOG_DIFF_MAX_CHARS} characters omitted; call again with a narrower path ...]`;
@@ -73,42 +99,52 @@ function bound(text: string): string {
 /** In a shared cwd, changes already pending when the session started also appear. */
 export function createWatchdogDiffTool(
 	baseline: WatchdogDiffBaseline | undefined,
-	options: { workingTreeAtLaunch?: boolean } = {},
-): AgentTool<typeof WatchdogDiffParams, { chars: number }> {
-	const workingTreeAtLaunch = options.workingTreeAtLaunch === true;
+	mode: "watchdog" | "reviewer" = "watchdog",
+): AgentTool<typeof WatchdogDiffParams | typeof ReviewerDiffParams, { chars: number }> {
+	const reviewer = mode === "reviewer";
 	return {
 		name: WATCHDOG_DIFF_TOOL_NAME,
 		label: "Watchdog diff",
 		description: !baseline
 			? "Report that a Git HEAD diff baseline is unavailable in this cwd. No diff is generated."
-			: workingTreeAtLaunch
-			? "Show the current staged and unstaged working-tree delta against reviewer-launch HEAD, plus untracked file paths, including edits by other sessions in this checkout. Committed ranges are not included. Optional path narrows it; stat:true returns per-file counts only."
+			: reviewer
+			? "Show the current staged and unstaged working-tree delta against reviewer-launch HEAD, plus untracked file paths, including edits by other sessions in this checkout. Pass range for committed changes instead. Optional path narrows it; stat:true returns per-file counts only."
 			: "Show the repository diff since the review baseline, plus untracked file paths, including edits by other sessions in this checkout. Optional path narrows it; stat:true returns per-file counts only.",
-		parameters: WatchdogDiffParams,
+		parameters: reviewer ? ReviewerDiffParams : WatchdogDiffParams,
 		executionMode: "sequential",
-		async execute(_toolCallId, params: WatchdogDiffParams) {
+		async execute(_toolCallId, params: ReviewerDiffParams) {
 			if (!baseline) {
 				return { content: [{ type: "text", text: WATCHDOG_DIFF_UNAVAILABLE_BASELINE }], details: { chars: WATCHDOG_DIFF_UNAVAILABLE_BASELINE.length } };
 			}
 			const pathFilter = validatePath(params.path);
-			const diff = runGit(baseline.root, ["diff", "--no-color", "--no-ext-diff", ...(params.stat === true ? ["--stat"] : []), baseline.ref, "--", ...(pathFilter ? [pathFilter] : [])]);
+			if (params.range !== undefined && !reviewer) throw new Error("Only reviewers can specify a diff range.");
+			const range = params.range === undefined ? undefined : resolveRange(baseline, params.range);
+			const diff = runGit(baseline.root, [
+				"diff", "--no-color", "--no-ext-diff",
+				...(params.stat ? ["--stat"] : []),
+				range ?? baseline.ref, "--", ...(pathFilter ? [pathFilter] : []),
+			]);
 			if (!diff.ok) throw new Error(`git diff failed: ${diff.stderr || "unknown error"}`);
+			if (range) {
+				const text = bound(`Committed range: ${range}\n${diff.stdout || "No changes in this range."}`);
+				return { content: [{ type: "text", text }], details: { chars: text.length } };
+			}
 			const untrackedResult = runGit(baseline.root, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...(pathFilter ? [pathFilter] : [])]);
-			if (workingTreeAtLaunch) {
+			if (reviewer) {
 				const currentHead = runGit(baseline.root, ["rev-parse", "HEAD"]);
 				if (!currentHead.ok || currentHead.stdout.trim() !== baseline.ref) {
-					const text = "Reviewer-launch HEAD changed or is unavailable. Committed changes are unsupported; relaunch the reviewer or supply a diff artifact.";
+					const text = "Reviewer-launch HEAD changed or is unavailable. Relaunch the reviewer for working-tree changes or specify a committed range.";
 					return { content: [{ type: "text", text }], details: { chars: text.length } };
 				}
 			}
 			const untracked = untrackedResult.ok ? untrackedResult.stdout.split("\0").filter(Boolean) : [];
-			const sections = [diff.stdout.trimEnd()];
+			const sections = [diff.stdout.replace(/\n$/, "")];
 			if (untracked.length) {
 				const shown = untracked.slice(0, MAX_UNTRACKED_FILES);
 				sections.push(["Untracked files (use read to inspect):", ...shown.map((file) => ` ${file}`)].join("\n"));
 				if (untracked.length > shown.length) sections.push(`... ${untracked.length - shown.length} more untracked files`);
 			}
-			const text = bound(sections.filter(Boolean).join("\n\n")) || (workingTreeAtLaunch
+			const text = bound(sections.filter(Boolean).join("\n\n")) || (reviewer
 				? `No working-tree changes against reviewer-launch HEAD ${baseline.ref.slice(0, 12)}. Committed changes are not included.`
 				: `No changes since baseline ${baseline.ref.slice(0, 12)}.`);
 			return { content: [{ type: "text", text }], details: { chars: text.length } };

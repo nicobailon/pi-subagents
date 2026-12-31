@@ -12,7 +12,7 @@ function git(...args: string[]): string {
 	return execFileSync("git", args, { cwd: repo, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
 }
 
-async function run(tool: ReturnType<typeof createWatchdogDiffTool>, params: { path?: string; stat?: boolean } = {}): Promise<string> {
+async function run(tool: ReturnType<typeof createWatchdogDiffTool>, params: Parameters<typeof tool.execute>[1] = {}): Promise<string> {
 	const result = await tool.execute("call", params, undefined as never, undefined as never, undefined as never);
 	return result.content.map((part) => (part as { text?: string }).text ?? "").join("\n");
 }
@@ -77,13 +77,13 @@ describe("watchdog diff tool", () => {
 		fs.writeFileSync(path.join(repo, "README.md"), "committed before reviewer launch\n", "utf-8");
 		git("commit", "-q", "-am", "review target already committed");
 		const baseline = captureWatchdogDiffBaseline(repo)!;
-		const tool = createWatchdogDiffTool(baseline, { workingTreeAtLaunch: true });
+		const tool = createWatchdogDiffTool(baseline, "reviewer");
 
 		const clean = await run(tool);
 		assert.match(clean, /^No working-tree changes against reviewer-launch HEAD/);
 		assert.match(clean, /Committed changes are not included\./);
 		assert.doesNotMatch(clean, /committed before reviewer launch/);
-		assert.match(tool.description, /Committed ranges are not included/);
+		assert.ok("range" in tool.parameters.properties);
 
 		fs.writeFileSync(path.join(repo, "src", "a.ts"), "export const a = 2;\n", "utf-8");
 		git("add", "src/a.ts");
@@ -99,17 +99,58 @@ describe("watchdog diff tool", () => {
 
 	it("fails closed when HEAD advances after reviewer launch", async () => {
 		const baseline = captureWatchdogDiffBaseline(repo)!;
-		const tool = createWatchdogDiffTool(baseline, { workingTreeAtLaunch: true });
+		const tool = createWatchdogDiffTool(baseline, "reviewer");
 		fs.writeFileSync(path.join(repo, "README.md"), "committed after reviewer launch\n", "utf-8");
 		git("commit", "-q", "-am", "advance HEAD");
 
 		const result = await run(tool);
 		assert.match(result, /^Reviewer-launch HEAD changed or is unavailable\./);
-		assert.match(result, /Committed changes are unsupported; relaunch the reviewer or supply a diff artifact\./);
 		assert.doesNotMatch(result, /committed after reviewer launch/);
 	});
 
+	it("compares tips or the merge base without mixing in working-tree changes", async () => {
+		fs.writeFileSync(path.join(repo, "README.md"), "side change\n");
+		git("commit", "-qam", "side");
+		git("branch", "side");
+		git("checkout", "-q", "--detach", "HEAD~1");
+		fs.writeFileSync(path.join(repo, "src/a.ts"), "target \t\n");
+		git("commit", "-qam", "target");
+		const baseline = captureWatchdogDiffBaseline(repo)!;
+		const tool = createWatchdogDiffTool(baseline, "reviewer");
+		fs.writeFileSync(path.join(repo, "README.md"), "staged\n");
+		git("add", "README.md");
+		fs.writeFileSync(path.join(repo, "src/a.ts"), "unstaged\n");
+		fs.writeFileSync(path.join(repo, "other.txt"), "untracked\n");
+		const diff = await run(tool, { range: "side...HEAD" });
+		assert.equal(diff.split("\n").slice(1).join("\n"), git("diff", "side...HEAD"));
+		const stat = await run(tool, { range: "side..HEAD", path: "src", stat: true });
+		assert.match(stat, /src\/a\.ts \|/);
+		assert.doesNotMatch(stat, /README|other.txt|diff --git/);
+		const range = "HEAD~1..HEAD";
+		const before = await run(tool, { range });
+		git("commit", "-qm", "later");
+		assert.equal(await run(tool, { range }), before);
+	});
+
+	it("rejects invalid or unresolved ranges and keeps the session watchdog baseline-only", async () => {
+		const baseline = captureWatchdogDiffBaseline(repo)!;
+		const tool = createWatchdogDiffTool(baseline, "reviewer");
+		await assert.rejects(run(tool, { range: "HEAD..HEAD..HEAD" }), /range/);
+		await assert.rejects(run(tool, { range: "--stat..HEAD" }), /endpoint/);
+		await assert.rejects(run(tool, { range: "missing..HEAD" }), /Cannot resolve commit/);
+		const watchdog = createWatchdogDiffTool(baseline);
+		assert.ok(!("range" in watchdog.parameters.properties));
+		await assert.rejects(run(watchdog, { range: "HEAD..HEAD" }), /Only reviewers/);
+	});
+
 	it("rejects traversal and option-like paths and bounds large diffs", async () => {
+		fs.writeFileSync(path.join(repo, "huge.txt"), "0123456789abcde\n".repeat(1_100_000), "utf-8");
+		git("add", "huge.txt");
+		git("commit", "-q", "-m", "huge file");
+		const reviewer = createWatchdogDiffTool(captureWatchdogDiffBaseline(repo)!, "reviewer");
+		await assert.rejects(run(reviewer, { range: "HEAD~1..HEAD" }), /over 16 MiB; call again with stat:true or a narrower path/);
+		assert.match(await run(reviewer, { range: "HEAD~1..HEAD", stat: true }), /huge\.txt/);
+
 		const baseline = captureWatchdogDiffBaseline(repo)!;
 		const tool = createWatchdogDiffTool(baseline);
 		await assert.rejects(() => run(tool, { path: "../etc" }), /must not contain '\.\.'/);

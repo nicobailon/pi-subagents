@@ -1,8 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { Details } from "../shared/types.ts";
+import { DIRS, type Details } from "../shared/types.ts";
+import { isSafeWorkflowChildRunId } from "../workflows/workflow-child-summary.ts";
 import {
+	ACTIVE_WORKFLOW_CHILD_STATUSES,
 	MISSION_STATUSES,
 	type MissionArtifact,
 	type MissionArtifactKind,
@@ -16,6 +18,7 @@ import {
 	type MissionStoreLocation,
 	type MissionTokenBudget,
 	type MissionUpdateInput,
+	type MissionWorkflowChildUpdate,
 } from "./types.ts";
 import { missionStatePath } from "./workflow-state.ts";
 import { finishedMissionStatus, missionAcceptanceStatus, readMissionBinding } from "./lifecycle.ts";
@@ -235,30 +238,112 @@ function validateMissionUpdate(value: unknown): MissionUpdateInput {
 	return update;
 }
 
+function readLinkedStatus(statusPath: string, warnings: string[]): Record<string, unknown> | undefined {
+	if (!fs.existsSync(statusPath)) return undefined;
+	let status: unknown;
+	try {
+		status = JSON.parse(fs.readFileSync(statusPath, "utf-8"));
+	} catch (error) {
+		warnings.push(`Failed to read linked run status '${statusPath}': ${error instanceof Error ? error.message : String(error)}`);
+		return undefined;
+	}
+	if (!status || typeof status !== "object" || Array.isArray(status)) {
+		warnings.push(`Linked run status '${statusPath}' must be an object`);
+		return undefined;
+	}
+	return status as Record<string, unknown>;
+}
+
+/** Out-of-range times (beyond what a Date can hold) are ignored like unparseable ones. */
+function activityTimestampMs(value: unknown): number | undefined {
+	const ms = typeof value === "number" && value > 0 ? new Date(value).getTime() : typeof value === "string" ? Date.parse(value) : Number.NaN;
+	return Number.isNaN(ms) ? undefined : ms;
+}
+
+function latestStatusActivityMs(status: Record<string, unknown>): number | undefined {
+	const candidates: number[] = [];
+	const lastActivityAt = activityTimestampMs(status.lastActivityAt);
+	if (lastActivityAt !== undefined) candidates.push(lastActivityAt);
+	const steps = Array.isArray(status.steps) ? status.steps : [];
+	for (const step of steps) {
+		if (!step || typeof step !== "object" || Array.isArray(step)) continue;
+		const stepActivity = activityTimestampMs((step as Record<string, unknown>).lastActivityAt);
+		if (stepActivity !== undefined) candidates.push(stepActivity);
+	}
+	if (candidates.length === 0) {
+		const lastUpdate = activityTimestampMs(status.lastUpdate);
+		if (lastUpdate !== undefined) candidates.push(lastUpdate);
+	}
+	return candidates.length > 0 ? Math.max(...candidates) : undefined;
+}
+
+function workflowChildStatusPath(workflowAsyncDir: string | undefined, runId: string): string[] {
+	if (!isSafeWorkflowChildRunId(runId)) return [];
+	const paths: string[] = [];
+	if (workflowAsyncDir) paths.push(path.join(path.dirname(workflowAsyncDir), runId, "status.json"));
+	const defaultPath = path.join(DIRS.async, runId, "status.json");
+	if (!paths.includes(defaultPath)) paths.push(defaultPath);
+	return paths;
+}
+
+function refreshWorkflowChildActivity(record: MissionRecord, workflowStatuses: ReadonlyMap<string, Record<string, unknown>>, warnings: string[]): MissionWorkflowChildUpdate[] {
+	const updates: MissionWorkflowChildUpdate[] = [];
+	for (const child of record.workflowChildren) {
+		if (!ACTIVE_WORKFLOW_CHILD_STATUSES.has(child.status)) continue;
+		const workflowRun = record.runs.find((run) => run.runId === child.workflowRunId && run.asyncDir);
+		const workflowStatus = workflowStatuses.get(child.workflowRunId);
+		const steps = Array.isArray(workflowStatus?.steps) ? workflowStatus.steps : [];
+		const step = steps.find((candidate) => candidate && typeof candidate === "object" && !Array.isArray(candidate) && (candidate as Record<string, unknown>).workflowKey === child.key) as Record<string, unknown> | undefined
+			?? (child.runId ? steps.find((candidate) => candidate && typeof candidate === "object" && !Array.isArray(candidate) && (candidate as Record<string, unknown>).runId === child.runId) as Record<string, unknown> | undefined : undefined);
+		const summary = workflowStatus?.workflowChildren;
+		const summaryChildren = summary && typeof summary === "object" && !Array.isArray(summary) && Array.isArray((summary as Record<string, unknown>).children) ? (summary as { children: unknown[] }).children : [];
+		const summaryChild = summaryChildren.find((candidate) => candidate && typeof candidate === "object" && !Array.isArray(candidate) && (candidate as Record<string, unknown>).childId === child.key) as Record<string, unknown> | undefined;
+		const reportedRunId = typeof step?.runId === "string" && step.runId.trim()
+			? step.runId.trim()
+			: typeof summaryChild?.runId === "string" ? summaryChild.runId.trim() : undefined;
+		const runId = isSafeWorkflowChildRunId(reportedRunId) ? reportedRunId : child.runId;
+		const runIdChanged = runId !== undefined && runId !== child.runId;
+		const childStatusPath = runId
+			? workflowChildStatusPath(workflowRun?.asyncDir, runId).find((candidate) => fs.existsSync(candidate))
+			: undefined;
+		const childStatus = childStatusPath ? readLinkedStatus(childStatusPath, warnings) : undefined;
+		const activityCandidates = [
+			activityTimestampMs(step?.lastActivityAt),
+			childStatus ? latestStatusActivityMs(childStatus) : undefined,
+		].filter((value): value is number => value !== undefined);
+		const activityMs = activityCandidates.length > 0 ? Math.max(...activityCandidates) : undefined;
+		const currentMs = activityTimestampMs(child.updatedAt) ?? 0;
+		const advanced = activityMs !== undefined && activityMs > currentMs;
+		if (!advanced && !runIdChanged) continue;
+		const updatedAt = advanced ? new Date(activityMs).toISOString() : undefined;
+		updates.push({
+			workflowRunId: child.workflowRunId,
+			key: child.key,
+			status: child.status,
+			activityOnly: true,
+			...(runIdChanged ? { runId } : {}),
+			...(updatedAt ? { updatedAt, heartbeat: { updatedAt } } : {}),
+		});
+	}
+	return updates;
+}
+
 function refreshLinkedRunStatus(location: MissionStoreLocation, record: MissionRecord): { record: MissionRecord; warnings: string[] } {
 	const warnings: string[] = [];
 	const runAcceptance: Array<{ runId: string; status: string | undefined }> = [];
+	const statuses = new Map<string, Record<string, unknown>>();
 	const updates = record.runs.flatMap((run) => {
 		if (!run.asyncDir) return [];
 		const statusPath = path.join(run.asyncDir, "status.json");
-		if (!fs.existsSync(statusPath)) return [];
-		let status: unknown;
-		try {
-			status = JSON.parse(fs.readFileSync(statusPath, "utf-8"));
-		} catch (error) {
-			warnings.push(`Failed to read linked run status '${statusPath}': ${error instanceof Error ? error.message : String(error)}`);
-			return [];
-		}
-		if (!status || typeof status !== "object" || Array.isArray(status)) {
-			warnings.push(`Linked run status '${statusPath}' must be an object`);
-			return [];
-		}
-		const state = (status as { state?: unknown }).state;
+		const status = readLinkedStatus(statusPath, warnings);
+		if (!status) return [];
+		if (!statuses.has(run.runId)) statuses.set(run.runId, status);
+		const state = status.state;
 		if (typeof state !== "string" || !state.trim()) {
 			warnings.push(`Linked run status '${statusPath}' is missing state`);
 			return [];
 		}
-		runAcceptance.push({ runId: run.runId, status: missionAcceptanceStatus((status as { steps?: unknown }).steps) });
+		runAcceptance.push({ runId: run.runId, status: missionAcceptanceStatus(status.steps) });
 		if (state === run.status) return [];
 		return [{
 			...run,
@@ -266,10 +351,13 @@ function refreshLinkedRunStatus(location: MissionStoreLocation, record: MissionR
 			...(!["queued", "running"].includes(state) && !run.completedAt ? { completedAt: new Date().toISOString() } : {}),
 		}];
 	});
-	if (updates.length === 0) return { record, warnings };
+	const workflowChildUpdates = refreshWorkflowChildActivity(record, statuses, warnings);
+	if (updates.length === 0 && workflowChildUpdates.length === 0) return { record, warnings };
 	const merged = record.runs.map((run) => updates.find((update) => update.runId === run.runId && update.childIndex === run.childIndex) ?? run);
 	const states = merged.map((run) => run.status);
-	const status: MissionStatus = record.status === "completed" || record.status === "failed" || record.status === "cancelled"
+	const status: MissionStatus = updates.length === 0
+		? record.status
+		: record.status === "completed" || record.status === "failed" || record.status === "cancelled"
 		? record.status
 		: record.goal && !states.some((state) => state === "queued" || state === "running" || state === "active")
 		? "active"
@@ -285,7 +373,13 @@ function refreshLinkedRunStatus(location: MissionStoreLocation, record: MissionR
 						// A run without a binding counts as auto-created.
 						? finishedMissionStatus(record, !merged.some((run) => run.asyncDir && readMissionBinding(run.asyncDir)?.autoCreated === false), runAcceptance)
 						: record.status;
-	return { record: updateMission(location, record.id, { status, addRuns: updates }), warnings };
+	return {
+		record: updateMission(location, record.id, {
+			...(updates.length > 0 ? { status, addRuns: updates } : {}),
+			...(workflowChildUpdates.length > 0 ? { upsertWorkflowChildren: workflowChildUpdates } : {}),
+		}),
+		warnings,
+	};
 }
 
 function formatMission(record: MissionRecord): string {
