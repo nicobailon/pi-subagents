@@ -1,9 +1,15 @@
 import { Type, type TSchema } from "typebox";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ToolNamespace } from "@earendil-works/pi-coding-agent";
 import type { DisabledFeatureSurface, SubagentSurfaceFeature } from "../shared/disabled-features.ts";
 import { pinnedDeclarations } from "./declaration-pinning.ts";
 import { SubagentFlatParams } from "./schemas.ts";
 import { managementRegistry, registerFronts, scriptPath, str, strict, type Front, type FrontDeps } from "./typed-tools.ts";
+
+// Rarely used tool families: not declared to the model until tool_search loads them or a script call needs a direct retry.
+const SUBAGENTS_NAMESPACE: ToolNamespace = {
+	name: "subagents",
+	description: "pi-subagents: schedules, missions, worktrees and lanes, agent files, watchdog, panes, spawn budget, child commands",
+};
 
 const FLAT: Record<string, TSchema> = SubagentFlatParams.properties;
 
@@ -31,7 +37,7 @@ interface Family {
 const SCHEDULE: Family = {
 	name: "subagent_schedule",
 	feature: "schedules",
-	description: "Run a workflow script on a schedule. create needs a script (script, file, or with neither this reply's ```js workflow block) and one trigger: at alone (once), every alone (repeats), or every \"day\" or \"week\" with at \"HH:mm\" and timezone (\"week\" also needs on). list and run-due need no id. Other ops take id.",
+	description: "Run a workflow script on a schedule. create needs a script (script, file, or with neither this reply's ```js workflow block) and one trigger: at alone (once), every alone (repeats), or every \"day\" or \"week\" with at \"HH:mm\" and timezone (\"week\" also needs on). Other ops take id.",
 	actions: opActions("schedule.", ["create", "list", "show", "history", "pause", "resume", "run", "run-due", "delete"]),
 	properties: fields(["id", "name", "script", "file", "args", "cwd", "at", "every", "on", "timezone", "catchUp", "overlap", "sessionOnly", "quiet", "missionId", "baseRef", "timeoutMs"], {
 		id: str("Schedule id."),
@@ -101,10 +107,10 @@ const AGENT_EDIT: Family = {
 const REFINE: Family = {
 	name: "subagent_refine",
 	feature: "agent-management",
-	description: "Direct only: a script call like tools.subagent_refine({op:\"show\",agent:\"scout\"}) adds this tool without running it. Refine an agent's prompt from past runs, show the proposal or roll it back.",
+	description: "Improve an agent's prompt from its past runs (refine), show the proposal, or roll it back.",
 	actions: { refine: "refine", show: "refine.show", rollback: "refine.rollback" },
-	properties: { agent: Type.String({ minLength: 1 }), cwd },
-	scriptRefusal: () => "subagent_refine is direct-only. Nothing ran.",
+	properties: fields(["agent", "cwd"], { cwd }),
+	scriptRefusal: () => "subagent_refine cannot run from a codemode script: it waits for a foreground reviewer child to finish.",
 };
 
 const WATCHDOG: Family = {
@@ -164,6 +170,7 @@ function front(family: Family): Front {
 		description: family.description,
 		parameters: strict(single ? family.properties : { op: Type.String({ enum: opValues }), ...family.properties }),
 		exposure: "deferred",
+		namespace: SUBAGENTS_NAMESPACE,
 		...(family.scriptRefusal ? { scriptRefusal: family.scriptRefusal } : {}),
 		call: ({ op, ...rest }) => {
 			const action = family.actions[single ? opValues[0]! : op as string]!;
@@ -177,7 +184,11 @@ export function rareFronts(disabled: DisabledFeatureSurface | undefined): Front[
 	return FAMILIES.filter((family) => !family.feature || !disabled?.features.has(family.feature)).map(front);
 }
 
-/** Set defaults at session startup, before later extensions choose their own tools. */
+/**
+ * Registers the rare tools. A session without codemode turns on tool_search to find them, or declares them all
+ * when Pi has no tool_search. Codemode scripts reach them, so a codemode session adds neither; a resumed session
+ * keeps the ones its transcript declared. Defaults are set at session startup, before later extensions choose their tools.
+ */
 export function registerRareTools(pi: ExtensionAPI, deps: FrontDeps, disabled: DisabledFeatureSurface | undefined): void {
 	const names = registerFronts(pi, rareFronts(disabled), deps);
 	let hadCodemode = false;

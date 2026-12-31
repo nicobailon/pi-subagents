@@ -257,7 +257,7 @@ Disable and restore:
 
 - `disabled: true` hides a builtin from runtime discovery and agent-facing `subagent_agents` output.
 - `subagents.disableBuiltins: true` disables all builtins at once.
-- `subagent_agent_edit({ op: "disable", agent: "reviewer" })` writes the override without editing settings by hand; `subagent_agent_edit({ op: "enable", agent: "reviewer" })` removes it. The model finds `subagent_agent_edit` with tool search (see [Rarely used tools](tool-reference.md#rarely-used-tools)).
+- `subagent_agent_edit({ op: "disable", agent: "reviewer" })` writes the override without editing settings by hand; `subagent_agent_edit({ op: "enable", agent: "reviewer" })` removes it. The model finds `subagent_agent_edit` with tool search, or with `searchTools()` in codemode (see [Rarely used tools](tool-reference.md#rarely-used-tools)).
 - `subagent_agent_edit({ op: "eject", agent: "reviewer" })` copies a bundled builtin or package agent verbatim into the user or project agent dir (default `user`) as an editable custom file that shadows the original.
 - `subagent_agent_edit({ op: "reset", agent: "reviewer" })` deletes the scope's custom agent file and/or settings override entry, restoring the bundled default. It refuses if no bundled default exists (use `op: "delete"` for purely custom agents).
 

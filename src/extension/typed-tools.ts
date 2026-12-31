@@ -6,7 +6,6 @@ import { authorityConfirmTitle, managementActionAuthority, type AuthorityPolicyC
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import { isSubagentToolName } from "../shared/tool-call.ts";
 import type { Details } from "../shared/types.ts";
-import { registerPinnedTool } from "./declaration-pinning.ts";
 import { finalizeToolResult } from "./tool-result.ts";
 
 /**
@@ -18,6 +17,7 @@ export interface Front {
 	description: string;
 	parameters: TSchema;
 	exposure: ToolExposure;
+	namespace?: ToolNamespace;
 	annotations?: ToolAnnotations;
 	/** Refuses a call in an old shape before Pi validates it, so the model reads what replaced it. */
 	prepare?(params: Record<string, unknown>): void;
@@ -67,17 +67,20 @@ function scriptRequest(label: string, request: SubagentParamsLike, authorityPoli
 	if (request.workflow === true && request.workflowScript === undefined) {
 		return `${label} reads a \`\`\`js block from the reply, which a codemode script has none of. Pass the script source as script, or a path as file.`;
 	}
-	const action = request.action?.trim();
-	if (action) {
-		const authority = managementActionAuthority(action, request.mode, authorityPolicy);
-		return authority?.decision === "confirm"
-			? `${label} cannot run from a codemode script: authorityPolicy.${authority.authority} is "confirm", so it would wait for the user to confirm.`
-			: request;
-	}
+	const authority = confirmAuthority(request, authorityPolicy);
+	if (authority) return `${label} cannot run from a codemode script: authorityPolicy.${authority} is "confirm", so it would wait for the user to confirm.`;
+	if (request.action?.trim()) return request;
 	if (request.async === false) {
 		return `${label} launches from a codemode script must be async: omit async or pass async:true. A foreground child would block the script until it finished, and be cancelled when the script ends.`;
 	}
 	return { ...request, async: true };
+}
+
+/** The authority setting that makes the user confirm this management action, if any. */
+function confirmAuthority(request: SubagentParamsLike, authorityPolicy: AuthorityPolicyConfig | undefined): string | undefined {
+	const action = request.action?.trim();
+	const authority = action ? managementActionAuthority(action, request.mode, authorityPolicy) : undefined;
+	return authority?.decision === "confirm" ? authority.authority : undefined;
 }
 
 function toolLabel(name: string): string {
@@ -125,11 +128,6 @@ export function managementRegistry(pi: ExtensionAPI, active: string[]): Set<stri
 	return registered;
 }
 
-const SUBAGENTS_NAMESPACE: ToolNamespace = {
-	name: "subagents",
-	description: "Child agents and runs. A script call to a direct-only tool makes it available for direct retry without running it.",
-};
-
 /** Registers the fronts; returns their names. */
 export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps: FrontDeps): string[] {
 	const names = new Set(fronts.map((front) => front.name));
@@ -168,7 +166,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 			description: front.description,
 			parameters: front.parameters,
 			exposure: front.exposure,
-			namespace: SUBAGENTS_NAMESPACE,
+			...(front.namespace ? { namespace: front.namespace } : {}),
 			...(front.annotations ? { annotations: front.annotations } : {}),
 			...(front.outputSchema ? { outputSchema: front.outputSchema } : {}),
 			...(front.prepareLoadout ? { prepareLoadout: front.prepareLoadout } : {}),
@@ -202,8 +200,10 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 						const refused = front.scriptRefusal?.(params);
 						const allowed = refused ?? scriptRequest(label, one, deps.authorityPolicy);
 						if (typeof allowed === "string") {
-							if (front.exposure !== "deferred") return errorResult(allowed);
-							// Declare just this tool for the next model call. The direct retry still goes through policy.
+							// A call only the model can make (the tool refuses scripts, or the user must confirm it) declares
+							// just this tool for the next request; the direct retry still goes through policy.
+							const direct = front.exposure === "deferred" && (refused !== undefined || confirmAuthority(one, deps.authorityPolicy) !== undefined);
+							if (!direct) return errorResult(allowed);
 							const active = pi.getActiveTools();
 							if (!active.includes(front.name)) {
 								if (!managementRegistry(pi, active)?.has(front.name)) return errorResult(allowed);
@@ -228,8 +228,7 @@ export function registerFronts(pi: ExtensionAPI, fronts: readonly Front[], deps:
 			...(renderResult ? { renderResult: (...args: Parameters<NonNullable<ToolDefinition<TSchema, Details>["renderResult"]>>) => renderResult(front.name, ...args) } : {}),
 			...(renderCall ? { renderCall: (args: unknown, theme: Parameters<NonNullable<FrontDeps["renderCall"]>>[2]) => renderCall(front.name, args as Record<string, unknown>, theme) } : {}),
 		};
-		if (front.exposure === "deferred") registerPinnedTool(pi, tool);
-		else pi.registerTool(tool);
+		pi.registerTool(tool);
 	}
 	return [...names];
 }

@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Fresh sessions with `codemode` active now find rarely used tools in the `subagents` namespace without turning on `tool_search`. If you enabled `tool_search` yourself, it stays on. By [@mmalecki](https://github.com/mmalecki) (#3605).
+- A new session with `codemode` active turned on `tool_search` (about 270 tokens per request on Claude), or declared all twelve rarely used tools when Pi had no tool search (about 4,100), although scripts already reach those tools with `searchTools()`. It now adds neither. When a script calls `subagent_refine` or an action you have to confirm, which only the model can make, just that tool is added so the model can call it directly. If you turned `tool_search` on yourself, it stays on, and a resumed session keeps the tools it already declared. By [@mmalecki](https://github.com/mmalecki) (#3605).
 
 ### Fixed
 

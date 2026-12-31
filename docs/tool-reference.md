@@ -111,7 +111,7 @@ A codemode script gets `{ runIds: string[], background: boolean, text: string }`
 
 `subagent` refuses calls in 0.90's shape before anything runs:
 
-- With `action`: the error names the replacement tools and explains how to find rarely used ones with `searchTools` in codemode or `tool_search`.
+- With `action`: `subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait (not from scripts), subagent_reply. Schedules, missions, worktrees, agent files and the rest have their own subagent_* tools; find them with searchTools in codemode or tool_search ("schedule").` The text is the same whether or not Pi has tool search.
 - With `workflow` or `args`: `subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.` When workflow scripts are turned off, `subagent_workflow` is not there, so the text ends `…pass tasks:[{agent, task}], or steps in order as options.chain.` instead.
 - Any other unknown field gets Pi's own validation error.
 
@@ -304,9 +304,11 @@ subagent_workflow({ file: "./workflows/review.js", validate: true })
 
 ## Rarely used tools
 
-With codemode active, use `searchTools("schedule")` to find a tool and call it from a script. If the script cannot run it (`subagent_refine` or an action that requires confirmation), the call fails without running the action. If the session has the full set of management tools, Pi adds just that tool to the next request for a direct retry. The same confirmation policy applies.
+These tools are not declared up front. When a parent session starts without codemode, pi-subagents turns on Pi's `tool_search` if Pi registered it and the session has all of the subagent management tools; a session whose tools were narrowed is left as it is. `tool_search` adds about 267 tokens per request. The model searches by what it wants to do, for example "schedule", and Pi loads the matching tools. One search loads up to eight of these tools at once: about 2,800 tokens once per session on Claude (about 1,100 on GPT), read from the prompt cache afterwards.
 
-Without codemode, pi-subagents turns on Pi's `tool_search` when the management tools are active. It leaves restricted selections alone. A search like "schedule" loads up to eight matches for direct calls. If another extension or your settings already enabled `tool_search`, it stays available alongside codemode. If codemode is off and `tool_search` is not installed, the same fallback declares the rarely used tools up front.
+Pi registers its built-in tool search by default. With `--no-extensions`, or a `-builtin:tool-search` entry in Pi's settings, it is not there to load these tools, so pi-subagents declares all of them when the session starts instead. They then work like the nine tools, and cost about 4,100 more tokens per request on Claude, read from the prompt cache after the first. To keep them off the request until they are needed, load the built-in with `-e builtin:tool-search` or remove that settings entry.
+
+When codemode is active at a session's start, pi-subagents turns on neither: scripts find these tools with `searchTools("schedule")` and call them. `tool_search` stays on when your settings or another extension turned it on, and a resumed session keeps `tool_search` and the tools its earlier requests declared. Two kinds of call only the model can make: `subagent_refine`, and an action whose [`authorityPolicy`](configuration.md#authoritypolicy) decision is `"confirm"`. From a script they are refused without running and, in a session with all of the subagent management tools, the refused tool is declared from the next request on, so the model can call it directly, where the same policy applies. Other refusals, such as `subagent_schedule` `create` without a script, are fixed in the script and declare nothing. When codemode turns off during a session, pi-subagents turns on `tool_search`, or declares these tools, as at the start.
 
 They belong to the namespace `subagents`. Only the parent session gets them, and a tool is registered only while its feature is on. Each tool picks its action with `op`; the other fields are flat. `cwd`, where a tool takes it, is the project folder the action works in, and relative paths resolve against it; it defaults to the session's folder.
 
@@ -335,7 +337,7 @@ subagent_schedule({ op: "list" })
 subagent_schedule({ op: "pause", id: "<schedule-id>" })
 ```
 
-`create` takes a script as `script` or `file`; with neither, it reads the reply's ```` ```js workflow ```` block. A single child is `runs.run("main", { agent, task })`. It needs exactly one trigger: `at` alone runs once, after a delay like `+10m` or at an ISO time with a timezone; `every` alone repeats at a fixed interval such as `30m`, `6h`, `2d` or `2w`; `every: "day"` or `"week"` repeats at `at: "HH:mm"` in `timezone` (an IANA name or `UTC`), and both must be given. Weekly `on` is a list of `mon` to `sun`; daily schedules leave it out, and `on` or `timezone` without `every: "day"` or `"week"` is refused. Missing local times are skipped; repeated times fire once. `catchUp` is `latest` (default) or `none`; `overlap: "skip"` skips a fire while the previous one runs. `sessionOnly: true` ties the schedule to the session that made it. `quiet: true` keeps successful automatic fires from waking the parent; failed, stopped or paused runs still wake it. `missionId` attaches each fire to an existing mission. `baseRef` is the Git ref that worktree children of each fire start from, as in `subagent`'s `options.baseRef`. `timeoutMs` is a deadline for each fire. `list` and `run-due` need no `id`. The other ops take `id`. See [missions and schedules](missions.md#schedules).
+`create` takes a script as `script` or `file`; with neither, it reads the reply's ```` ```js workflow ```` block. A single child is `runs.run("main", { agent, task })`. It needs exactly one trigger: `at` alone runs once, after a delay like `+10m` or at an ISO time with a timezone; `every` alone repeats at a fixed interval such as `30m`, `6h`, `2d` or `2w`; `every: "day"` or `"week"` repeats at `at: "HH:mm"` in `timezone` (an IANA name or `UTC`), and both must be given. Weekly `on` is a list of `mon` to `sun`; daily schedules leave it out, and `on` or `timezone` without `every: "day"` or `"week"` is refused. Missing local times are skipped; repeated times fire once. `catchUp` is `latest` (default) or `none`; `overlap: "skip"` skips a fire while the previous one runs. `sessionOnly: true` ties the schedule to the session that made it. `quiet: true` keeps successful automatic fires from waking the parent; failed, stopped or paused runs still wake it. `missionId` attaches each fire to an existing mission. `baseRef` is the Git ref that worktree children of each fire start from, as in `subagent`'s `options.baseRef`. `timeoutMs` is a deadline for each fire. The other ops take `id`. See [missions and schedules](missions.md#schedules).
 
 ### `subagent_mission`
 
@@ -375,7 +377,7 @@ subagent_agent_edit({ op: "disable", agent: "reviewer" })
 
 ### `subagent_refine`
 
-Manages project-local refinement overlays for one agent. Every op needs `agent`. `cwd` is optional. `refine` starts one, `show` shows it, `rollback` undoes it. All three are direct-only. `/subagents-refine <agent>` does the same. See [agents.md](agents.md#refinement-overlays).
+Manages project-local refinement overlays for one agent. Fields: `agent`, `cwd`. `refine` starts one, `show` shows it, `rollback` undoes it. Refused from codemode scripts, because it waits for a foreground reviewer child to finish; the refusal declares the tool so the model can call it directly. `/subagents-refine <agent>` does the same. See [agents.md](agents.md#refinement-overlays).
 
 ### `subagent_watchdog`
 

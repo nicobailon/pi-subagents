@@ -25,12 +25,11 @@ const pinsByApi = new WeakMap<ExtensionAPI, Pins>();
  * A recorded description without the text a host appends to each declared tool, such as Pi's
  * codemode note on script-callable tools. The host decorates whatever is registered, so reusing a
  * decorated description would add the note again on every session start (#2889). Drops a repeated
- * trailing paragraph and recognizes the codemode note even if the description has changed.
+ * trailing paragraph, then a trailing paragraph added after the current description.
  */
 function undecorated(recorded: string, current: string): string {
 	const paragraphs = recorded.split("\n\n");
 	while (paragraphs.length > 1 && paragraphs.at(-1) === paragraphs.at(-2)) paragraphs.pop();
-	if (paragraphs.length > 1 && paragraphs.at(-1)?.startsWith("Codemode: `tools.")) paragraphs.pop();
 	const stripped = paragraphs.join("\n\n");
 	return stripped.startsWith(`${current}\n\n`) ? current : stripped;
 }

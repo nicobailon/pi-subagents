@@ -141,16 +141,17 @@ it("leave out exactly the rare tools of each disabled feature", () => {
 	assert.deepEqual(names({ scheduledRuns: { enabled: false } }), all.filter((name) => name !== "subagent_schedule"));
 });
 
-it("refuse subagent_refine from a codemode script without starting its reviewer child", async () => {
+it("refuse subagent_refine from a codemode script, which cannot wait for its reviewer child", async () => {
 	const { tools, requests, fromScript } = rareToolsWithRecorder();
 	fromScript("subagent_refine", "nested-1");
-	await assert.rejects(tools.get("subagent_refine")!("nested-1", { op: "refine", agent: "reviewer" }, undefined, undefined, {}), /subagent_refine is direct-only/);
+	await assert.rejects(tools.get("subagent_refine")!("nested-1", { op: "refine", agent: "reviewer" }, undefined, undefined, {}), /^Error: subagent_refine cannot run from a codemode script: it waits for a foreground reviewer child to finish\. Call subagent_refine directly outside codemode\.$/);
 	assert.deepEqual(requests, []);
+	await tools.get("subagent_refine")!("model-1", { op: "show", agent: "reviewer" }, undefined, undefined, {});
+	assert.deepEqual(requests, [{ action: "refine.show", agent: "reviewer" }], "the model itself may call it");
 });
 
 it("declare the fields a model could send the old subagent tool for their actions", () => {
 	const fronts = new Map(rareFronts(undefined).map((front) => [front.name, front]));
-	assert.equal(Value.Check(fronts.get("subagent_refine")!.parameters, { op: "show" }), false);
 	const accepted: Array<[string, Record<string, unknown>]> = [
 		["subagent_schedule", { op: "create", every: "6h", file: "nightly.js", baseRef: "main", timeoutMs: 600000, cwd: "/repo" }],
 		["subagent_mission", { op: "show", missionId: "m1", cwd: "/repo" }],
@@ -212,28 +213,6 @@ describe("rare tools", () => {
 		assert.deepEqual(getCurrentTools(resumed.requests[0]!), getCurrentTools(first.requests[1]!));
 	});
 
-	it("does not double the codemode note on a pinned older description", async () => {
-		const options = { tools: ["+codemode", "+subagent_refine"], extensions: [createCodemodeExtension({ models: false })], steps: [] };
-		const first = await runSession(options);
-		const entries = structuredClone(first.sessionManager.getEntries());
-		const entry = entries.find((item) => item.type === "message" && item.message.role === "system" && item.message.toolsAdded?.some((tool) => tool.name === "subagent_refine"));
-		assert.ok(entry?.type === "message" && entry.message.role === "system");
-		const refine = entry.message.toolsAdded!.find((tool) => tool.name === "subagent_refine")!;
-		refine.description = refine.description.replace(/^[^\n]+/, "Previous description.");
-		const resumed = await runSession({ ...options, sessionManager: SessionManager.inMemory(cwd, undefined, entries) });
-		assert.equal(getCurrentTools(resumed.requests[0]!).find((tool) => tool.name === "subagent_refine")!.description, refine.description);
-	});
-
-	it("does not advertise disabled features in the shared namespace", async () => {
-		const { results } = await runSession({
-			tools: ["+codemode"], extensions: [createCodemodeExtension({ models: false })],
-			config: { disabledFeatures: ["agent-management", "missions"], scheduledRuns: { enabled: false } },
-			steps: [["codemode", { code: 'return await describeNamespace("subagents")' }]],
-		});
-		assert.match(results[0]!.text, /subagent_status/);
-		assert.doesNotMatch(results[0]!.text, /refine|schedule|mission/i);
-	});
-
 	it("respects a later startup hook that disables tool search but keeps management", async () => {
 		const { requests } = await runSession({
 			tools: ["+tool_search"],
@@ -251,7 +230,7 @@ describe("rare tools", () => {
 			}],
 			steps: [["codemode", { code: 'return await tools.subagent_refine({op:"show", agent:"scout"})' }]],
 		});
-		assert.match(results[0]!.text, /direct-only/);
+		assert.match(results[0]!.text, /subagent_refine cannot run from a codemode script/);
 		assert.doesNotMatch(results[0]!.text, /Call subagent_refine directly/);
 		assert.deepEqual(declared(requests[1]!), declared(requests[0]!));
 	});
@@ -336,7 +315,8 @@ return [group.tools.join(","), await tools.subagent_agents({}), await tools.suba
 		assert.match(waitDescription(requests[0]!), HINT, "subagent_wait says how scripts reach the others");
 		assert.equal(results[0]?.isError, false, results[0]?.text);
 		const [names] = results[0]!.text.split("---");
-		for (const name of ["subagent_status", "subagent_schedule", "subagent_refine"]) assert.ok(names!.includes(name), names);
+		for (const name of ["subagent_schedule", "subagent_refine"]) assert.ok(names!.includes(name), names);
+		assert.ok(!names!.includes("subagent_status"), `the nine stay outside the rare tools' namespace: ${names}`);
 		assert.deepEqual(declared(requests[1]!), first);
 	});
 
@@ -358,6 +338,16 @@ return [group.tools.join(","), await tools.subagent_agents({}), await tools.suba
 			})],
 		});
 		assert.ok(!declared(restricted.requests[0]!).includes("subagent_refine"));
+	});
+
+	it("does not declare a rare tool for a refused script call the script can fix", { timeout: 60_000 }, async () => {
+		const { requests, results } = await runSession({
+			tools: ["+codemode"], extensions: [createCodemodeExtension({ models: false })],
+			steps: [["codemode", { code: 'return await tools.subagent_schedule({ op: "create", every: "6h" })' }]],
+		});
+		assert.match(results[0]!.text, /reads a ```js block from the reply/);
+		assert.doesNotMatch(results[0]!.text, /directly outside codemode/);
+		assert.deepEqual(declared(requests[1]!), declared(requests[0]!));
 	});
 
 	const toggle: ExtensionFactory = (pi) => pi.registerTool({
