@@ -28,6 +28,7 @@ const REQUESTS_DIR = "requests";
 const REPLIES_DIR = "replies";
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const DEFAULT_ASK_TIMEOUT_MS = 10 * 60 * 1000;
+const SUPERVISOR_ASK_TIMEOUT_ERROR = "Timed out waiting for supervisor reply.";
 const CHANNEL_POLL_MS = Math.min(POLL_INTERVAL_MS, 500);
 const CHANNEL_SAFETY_POLL_MS = 5000;
 const STALE_EMPTY_CHANNEL_AGE_MS = 60 * 1000;
@@ -192,23 +193,30 @@ function extendedDeadline(requestFile: string, deadline: number): number {
 	}
 }
 
+function readReply(file: string, requestId: string): SupervisorReply | undefined {
+	if (!fs.existsSync(file)) return undefined;
+	const parsed = JSON.parse(fs.readFileSync(file, "utf-8")) as Partial<SupervisorReply>;
+	if (parsed.type !== "subagent.supervisor.reply" || parsed.requestId !== requestId || typeof parsed.message !== "string") return undefined;
+	if (typeof parsed.error === "string") throw new Error(parsed.error);
+	return parsed as SupervisorReply;
+}
+
 async function waitForReply(channelDir: string, requestId: string, initialDeadline: number, signal?: AbortSignal): Promise<SupervisorReply> {
 	const file = replyPath(channelDir, requestId);
 	const request = requestPath(channelDir, requestId);
 	let deadline = initialDeadline;
 	while (Date.now() <= deadline) {
 		if (signal?.aborted) throw new Error("Supervisor request cancelled.");
-		if (fs.existsSync(file)) {
-			const parsed = JSON.parse(fs.readFileSync(file, "utf-8")) as Partial<SupervisorReply>;
-			if (parsed.type === "subagent.supervisor.reply" && parsed.requestId === requestId && typeof parsed.message === "string") {
-				if (typeof parsed.error === "string") throw new Error(parsed.error);
-				return parsed as SupervisorReply;
-			}
-		}
+		const reply = readReply(file, requestId);
+		if (reply) return reply;
 		await delay(250, signal);
 		deadline = extendedDeadline(request, deadline);
 	}
-	throw new Error("Timed out waiting for supervisor reply.");
+	// The parent accepts a reply while the request file exists, so one written during the last delay is read here.
+	removeRequestFile(request);
+	const late = readReply(file, requestId);
+	if (late) return late;
+	throw new Error(SUPERVISOR_ASK_TIMEOUT_ERROR);
 }
 
 async function sendSupervisorRequest(params: ContactSupervisorParams, metadata: ChildSupervisorMetadata, signal?: AbortSignal, toolCallId?: string): Promise<AgentToolResult<Record<string, unknown>>> {

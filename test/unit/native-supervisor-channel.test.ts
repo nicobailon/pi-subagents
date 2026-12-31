@@ -1465,4 +1465,44 @@ describe("native supervisor channel", () => {
 		const waited = Date.now() - started;
 		assert.ok(waited >= 300 && waited < 1500, `a parent that stops extending lets the child time out at the last deadline (waited ${waited} ms)`);
 	});
+
+	it("delivers a reply the parent accepted while the child waited out its last poll before the deadline", async () => {
+		const runId = `run-${randomUUID()}`;
+		const owner = `session-${randomUUID()}`;
+		const channelDir = resolveSupervisorChannelDir(runId, "worker", 0);
+		createdChannels.push(channelDir);
+		const tools = new Map<string, { execute(id: string, params: unknown): Promise<{ content: Array<{ text?: string }> }> }>();
+		registerNativeSupervisorClient({
+			getAllTools: () => [...tools.keys()].map((name) => ({ name })),
+			registerTool: (tool: { name: string; execute(id: string, params: unknown): Promise<{ content: Array<{ text?: string }> }> }) => tools.set(tool.name, tool),
+		} as never, { channelDir, runId, agent: "worker", childIndex: 0, orchestratorSessionId: owner });
+		const channel = createNativeSupervisorChannel({ getAllTools: () => [], registerTool() {}, sendMessage: () => true, on: () => () => {}, appendEntry() {} } as never,
+			makeState(owner, { sessionManager: { getSessionId: () => owner } }), { getChannelDirs: () => ({ dirs: [channelDir] }) });
+		const replies = path.join(channelDir, "replies");
+		const exists = fsDefault.existsSync;
+		const now = Date.now;
+		let answered: ReturnType<typeof channel.runParentAction> | undefined;
+		let answering = false;
+		// At the child's first look for a reply, the parent answers within the deadline, and the child's 250 ms
+		// delay then ends past it.
+		fsDefault.existsSync = ((target: fs.PathLike) => {
+			const found = exists(target);
+			if (answering || found || typeof target !== "string" || path.dirname(target) !== replies) return found;
+			answering = true;
+			answered = channel.runParentAction({ action: "reply", replyTo: path.basename(target, ".json"), message: "Use option B." });
+			Date.now = () => now() + 11 * 60_000;
+			return found;
+		}) as typeof fsDefault.existsSync;
+		syncBuiltinESMExports();
+		try {
+			const result = await tools.get("contact_supervisor")!.execute("ask", { reason: "need_decision", message: "Option A or B?" });
+			assert.match((await answered!).content[0]?.text ?? "", /^Replied to supervisor request /);
+			assert.match(result.content[0]?.text ?? "", /Reply from supervisor:\*\*\nUse option B\./);
+		} finally {
+			fsDefault.existsSync = exists;
+			syncBuiltinESMExports();
+			Date.now = now;
+			channel.dispose();
+		}
+	});
 });
