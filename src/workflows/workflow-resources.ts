@@ -14,6 +14,23 @@ export const MAX_ARGS_FIELDS = 16;
 export const MAX_ARGS_ITEMS = 64;
 export const MAX_ARGS_DEPTH = 8;
 const MAX_STRING_BYTES = 16 * 1024;
+export const MAX_TASK_ARGS_BYTES = 2 * 1024 * 1024;
+const MAX_TASK_STRING_BYTES = 1024 * 1024;
+
+interface WorkflowArgsLimits {
+	maxBytes: number;
+	maxStringBytes: number;
+}
+
+const DEFAULT_ARGS_LIMITS: WorkflowArgsLimits = {
+	maxBytes: MAX_ARGS_BYTES,
+	maxStringBytes: MAX_STRING_BYTES,
+};
+
+const TASK_ARGS_LIMITS: WorkflowArgsLimits = {
+	maxBytes: MAX_TASK_ARGS_BYTES,
+	maxStringBytes: MAX_TASK_STRING_BYTES,
+};
 
 export interface ResolvedWorkflowResource {
 	script: string;
@@ -98,12 +115,12 @@ function jsonByteLength(value: unknown): number {
 	}
 }
 
-function validatePlainJson(value: unknown, path: string, depth = 0): void {
+function validatePlainJson(value: unknown, path: string, depth = 0, maxStringBytes = MAX_STRING_BYTES): void {
 	if (depth > MAX_ARGS_DEPTH) throw new Error(`${path} is too deeply nested.`);
 	if (value === null || typeof value === "boolean") return;
 	if (typeof value === "string") {
 		if (!value.trim()) throw new Error(`${path} must not be empty.`);
-		if (Buffer.byteLength(value, "utf8") > MAX_STRING_BYTES) throw new Error(`${path} exceeds ${MAX_STRING_BYTES} bytes.`);
+		if (Buffer.byteLength(value, "utf8") > maxStringBytes) throw new Error(`${path} exceeds ${maxStringBytes} bytes.`);
 		return;
 	}
 	if (typeof value === "number") {
@@ -112,23 +129,23 @@ function validatePlainJson(value: unknown, path: string, depth = 0): void {
 	}
 	if (Array.isArray(value)) {
 		if (value.length > MAX_ARGS_ITEMS) throw new Error(`${path} contains too many items.`);
-		for (const [index, entry] of value.entries()) validatePlainJson(entry, `${path}[${index}]`, depth + 1);
+		for (const [index, entry] of value.entries()) validatePlainJson(entry, `${path}[${index}]`, depth + 1, maxStringBytes);
 		return;
 	}
 	if (!isPlainRecord(value)) throw new Error(`${path} must contain plain JSON data.`);
 	if (Object.keys(value).length > MAX_ARGS_FIELDS) throw new Error(`${path} contains too many fields.`);
 	for (const [key, entry] of Object.entries(value)) {
 		if (!key.trim()) throw new Error(`${path} contains an empty field name.`);
-		validatePlainJson(entry, `${path}.${key}`, depth + 1);
+		validatePlainJson(entry, `${path}.${key}`, depth + 1, maxStringBytes);
 	}
 }
 
-export function normalizeWorkflowArgs(value: unknown): { args: Record<string, unknown> } | { error: string } {
+export function normalizeWorkflowArgs(value: unknown, limits: WorkflowArgsLimits = DEFAULT_ARGS_LIMITS): { args: Record<string, unknown> } | { error: string } {
 	if (value === undefined) return { args: {} };
 	if (!isPlainRecord(value)) return { error: "workflow args must be a plain JSON object." };
 	try {
-		validatePlainJson(value, "workflow args");
-		if (jsonByteLength(value) > MAX_ARGS_BYTES) return { error: `workflow args exceed ${MAX_ARGS_BYTES} bytes.` };
+		validatePlainJson(value, "workflow args", 0, limits.maxStringBytes);
+		if (jsonByteLength(value) > limits.maxBytes) return { error: `workflow args exceed ${limits.maxBytes} bytes.` };
 		return { args: JSON.parse(JSON.stringify(value)) };
 	} catch (error) {
 		return { error: error instanceof Error ? error.message : String(error) };
@@ -224,6 +241,12 @@ export function resolveStructuredWorkflowResource(input: { kind: "tasks" | "chai
 	}
 }
 
+export function isWorkflowResourceLookupError(error: string): boolean {
+	return error === "workflow must be a non-empty resource name."
+		|| error === "workflow must use a safe resource name."
+		|| error.startsWith("Unknown workflow resource '");
+}
+
 /** Resolve only extension-owned resources so policy can distinguish them from raw scripts; caller-provided script text is never consulted. */
 export function resolveWorkflowResource(nameValue: unknown, argsValue?: unknown, sessionId?: string): WorkflowResourceResolution {
 	try {
@@ -240,7 +263,7 @@ function resolveResource(nameValue: unknown, argsValue?: unknown, sessionId?: st
 	if (!RESOURCE_NAME_PATTERN.test(name)) return { ok: false, error: "workflow must use a safe resource name." };
 	const resource = findWorkflowResource(name) ?? (sessionId ? registry().bySession.get(sessionId)?.get(name) : undefined);
 	if (!resource) return { ok: false, error: `Unknown workflow resource '${name}'. Available resources: ${listWorkflowResourceNames().join(", ")}.` };
-	const normalizedArgs = normalizeWorkflowArgs(argsValue);
+	const normalizedArgs = normalizeWorkflowArgs(argsValue, name === "parallel" ? TASK_ARGS_LIMITS : DEFAULT_ARGS_LIMITS);
 	if ("error" in normalizedArgs) return { ok: false, error: normalizedArgs.error };
 	const resolved = resource.resolve(normalizedArgs.args);
 	if (resolved && typeof (resolved as { then?: unknown }).then === "function") {
