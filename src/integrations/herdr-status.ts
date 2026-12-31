@@ -4,6 +4,7 @@ import {
 	SUBAGENT_CONTROL_EVENT,
 } from "../shared/types.ts";
 import { previewDisplayText, sanitizeDisplayText } from "../shared/display-text.ts";
+import { isRecord } from "../shared/is-record.ts";
 
 export const HERDR_FOREGROUND_CONTROL_CHANGED_EVENT = "pi-subagents:herdr:foreground-control-changed";
 const DEFAULT_SOURCE = "pi-subagents:herdr";
@@ -64,10 +65,6 @@ export interface HerdrStatusBridge {
 	agentStarted(): void;
 	flush(): Promise<void>;
 	dispose(): void;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function boundedTaskLabel(value: unknown): string | undefined {

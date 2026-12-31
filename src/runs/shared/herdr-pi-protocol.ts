@@ -1,5 +1,3 @@
-import * as path from "node:path";
-
 export const HERDR_PI_PROTOCOL = 1;
 export const HERDR_PI_MAX_FRAME_BYTES = 1024 * 1024;
 export const HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES = 256 * 1024;
@@ -15,12 +13,9 @@ export function validateHerdrPiRunId(value: unknown): string {
 	return value;
 }
 
-export function herdrPiRuntimeRoot(agentDir: string): string {
-	return path.join(agentDir, "pi-subagents", "herdr-runs");
-}
-
-export function herdrPiRunDir(agentDir: string, runId: string): string {
-	return path.join(herdrPiRuntimeRoot(agentDir), validateHerdrPiRunId(runId));
+/** The named pipe a child serves its bridge on, and its parent accepts, on Windows. */
+export function herdrPiBridgePipe(runId: string): string {
+	return `\\\\.\\pipe\\pi-subagents-bridge-${runId}`;
 }
 
 export interface HerdrPiFrame {

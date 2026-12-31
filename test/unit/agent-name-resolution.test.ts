@@ -54,7 +54,7 @@ describe("resolveDiscoveredAgent", () => {
 		const diagnostic = makeDiagnostic("reviewer", "project");
 		const resolved = resolveDiscoveredAgent("reviewer", { agents: [fallback], agentDiagnostics: [diagnostic] });
 
-		assert.deepEqual(resolved, { diagnostic });
+		assert.deepEqual(resolved, { diagnostic, error: `Agent 'reviewer' has invalid configuration: ${diagnostic.error}` });
 	});
 
 	it("keeps a valid higher-priority agent over a lower-priority same-name diagnostic", () => {
@@ -82,7 +82,7 @@ describe("resolveDiscoveredAgent", () => {
 	it("matches packaged diagnostics by runtime name without blocking an un-packaged local name", () => {
 		const diagnostic = makeDiagnostic("reviewer", "project", { runtimeName: "acme.reviewer", packageSpecified: true });
 		const packagedFallback = makeAgent("acme.reviewer", "reviewer", "package");
-		assert.deepEqual(resolveDiscoveredAgent("acme.reviewer", { agents: [packagedFallback], agentDiagnostics: [diagnostic] }), { diagnostic });
+		assert.equal(resolveDiscoveredAgent("acme.reviewer", { agents: [packagedFallback], agentDiagnostics: [diagnostic] }).diagnostic, diagnostic);
 
 		const plain = makeAgent("reviewer", undefined, "user");
 		const resolved = resolveDiscoveredAgent("reviewer", { agents: [plain], agentDiagnostics: [diagnostic] });
@@ -92,10 +92,10 @@ describe("resolveDiscoveredAgent", () => {
 
 	it("compares diagnostics against every candidate of an ambiguous name", () => {
 		const blocking = makeDiagnostic("dup", "project");
-		assert.deepEqual(resolveDiscoveredAgent("dup", {
+		assert.equal(resolveDiscoveredAgent("dup", {
 			agents: [makeAgent("dup-a", "dup", "user"), makeAgent("dup-b", "dup", "user")],
 			agentDiagnostics: [blocking],
-		}), { diagnostic: blocking });
+		}).diagnostic, blocking);
 
 		const lower = makeDiagnostic("dup", "user");
 		assert.deepEqual(resolveDiscoveredAgent("dup", {

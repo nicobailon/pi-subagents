@@ -18,7 +18,7 @@ import { readStatus } from "../../shared/utils.ts";
 import { formatNestedRunStatusLines } from "../shared/nested-render.ts";
 import { contextModeLabel, summarizeContextModes } from "../shared/context-mode.ts";
 import { formatAsyncRunOutputPath, formatAsyncRunProgressLabel, listAsyncRuns, type AsyncRunSummary } from "./async-status.ts";
-import { isTrustedRecordedSessionFile } from "../../shared/session-file-trust.ts";
+import { isTrustedRecordedSessionFile, pathWithin } from "../../shared/session-file-trust.ts";
 import { toolCall } from "../../shared/tool-call.ts";
 
 const DEFAULT_TRANSCRIPT_LINES = 80;
@@ -88,12 +88,6 @@ function fleetStepDisplayName(step: Pick<AsyncJobStep, "agent" | "sessionName" |
 function resolveMaybeRelative(asyncDir: string, filePath: string | undefined): string | undefined {
 	if (!filePath) return undefined;
 	return path.resolve(asyncDir, filePath);
-}
-
-function pathWithin(base: string, candidate: string): boolean {
-	const resolvedBase = path.resolve(base);
-	const resolvedCandidate = path.resolve(candidate);
-	return resolvedCandidate === resolvedBase || resolvedCandidate.startsWith(`${resolvedBase}${path.sep}`);
 }
 
 function getErrorMessage(error: unknown): string {

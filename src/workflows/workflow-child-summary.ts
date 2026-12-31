@@ -20,9 +20,7 @@ export function isSafeWorkflowChildRunId(value: unknown): value is string {
 		&& Boolean(runId)
 		&& runId !== "."
 		&& Buffer.byteLength(runId, "utf8") <= MAX_WORKFLOW_CHILD_RUN_ID_BYTES
-		&& path.basename(runId) === runId
 		&& path.win32.basename(runId) === runId
-		&& !/[\\/]/.test(runId)
 		&& !runId.includes("..")
 		&& !/[\u0000-\u001f\u007f]/.test(runId);
 }

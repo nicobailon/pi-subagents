@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { ExternalJobProviderError, type ExternalJobHandle, type ExternalJobResult, type ExternalJobState } from "../../api/external-job-provider.ts";
 import type { ExternalJobStatus } from "../../shared/types.ts";
 import { requestExternalJobOperation } from "./external-job-bridge.ts";
+import { isRecord } from "../../shared/is-record.ts";
 
 const STATUS_POLL_INTERVAL_MS = 1_000;
 
@@ -60,10 +61,6 @@ function formatError(error: ExternalJobProviderError, provider: string): string 
 
 function isNotFound(error: unknown): boolean {
 	return typeof error === "object" && error !== null && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function malformedStatus(statusPath: string): ExternalJobProviderError {

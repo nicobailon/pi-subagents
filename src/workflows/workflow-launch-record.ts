@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { parseSubagentCapabilityCeiling, type ResolvedSubagentCapabilityCeiling } from "../runs/shared/capability-ceiling.ts";
 import { runLaunchDir } from "../runs/shared/run-launch-folder.ts";
 import { writeAtomicJson } from "../shared/atomic-json.ts";
+import { isRecord } from "../shared/is-record.ts";
 
 const WORKFLOW_LAUNCH_RECORD_FILE = "launch.json";
 
@@ -36,10 +37,6 @@ export function writeWorkflowLaunchRecord(asyncDirRoot: string, runId: string, r
 	writeAtomicJson(launchRecordPath(asyncDirRoot, runId), record);
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
 function invalid(error: string): WorkflowLaunchRecordRead {
 	return { ok: false, missing: false, error };
 }
@@ -58,7 +55,7 @@ export function readWorkflowLaunchRecord(asyncDirRoot: string, runId: string): W
 	} catch (error) {
 		return invalid(`not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
 	}
-	if (!isPlainObject(value)) return invalid("not a JSON object");
+	if (!isRecord(value)) return invalid("not a JSON object");
 	if (value.version !== 2) return invalid("version must be 2");
 	if (typeof value.scriptDigest !== "string" || !value.scriptDigest) return invalid("scriptDigest must be a non-empty string");
 	if (typeof value.sessionId !== "string" || !value.sessionId) return invalid("sessionId must be a non-empty string");
@@ -76,6 +73,6 @@ export function readWorkflowLaunchRecord(asyncDirRoot: string, runId: string): W
 	};
 	if (value.source === "structured" || value.source === "internal") return { ok: true, record: { ...owner, source: value.source } };
 	if (value.source !== "script" && value.source !== "resource") return invalid("source must be \"script\", \"resource\", \"structured\", or \"internal\"");
-	if (!isPlainObject(value.params)) return invalid("params must be an object");
+	if (!isRecord(value.params)) return invalid("params must be an object");
 	return { ok: true, record: { ...owner, source: value.source, params: value.params } };
 }

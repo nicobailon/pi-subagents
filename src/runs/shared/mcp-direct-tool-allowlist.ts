@@ -11,6 +11,7 @@ import {
 	planMcpDirectToolGrant,
 } from "./mcp-direct-tool-grant.ts";
 import type { McpToolPrefix, ResolvedMcpDirectToolSelection } from "./mcp-direct-tool-grant.ts";
+import { isRecord } from "../../shared/is-record.ts";
 
 export { formatUnresolvedMcpDirectToolSelectors } from "./mcp-direct-tool-grant.ts";
 export type { ResolvedMcpDirectToolSelection } from "./mcp-direct-tool-grant.ts";
@@ -505,10 +506,6 @@ export function computeMcpServerHash(definition: ServerEntry): string {
 
 function isImportKind(value: unknown): value is ImportKind {
 	return typeof value === "string" && Object.hasOwn(IMPORT_PATHS, value);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function interpolateEnvRecord(values: Record<string, string> | undefined): Record<string, string> | undefined {

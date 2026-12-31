@@ -7,6 +7,7 @@ import type {
 	WorkflowGraphSnapshot,
 	WorkflowNodeStatus,
 } from "../../shared/types.ts";
+import { isRecord } from "../../shared/is-record.ts";
 
 export const HOST_STEP_MAX_ID_CHARS = 128;
 export const HOST_STEP_MAX_LABEL_CHARS = 80;
@@ -40,10 +41,6 @@ const HOST_STEP_FIELDS = new Set([
 ]);
 
 const FRESHNESS_FIELDS = new Set(["expectedRef", "observedRef", "stale"]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function assertBoundedString(value: unknown, field: string, maxChars: number, source: string, required = false): asserts value is string {
 	if (value === undefined && !required) return;

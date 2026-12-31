@@ -176,7 +176,7 @@ function front(family: Family): Front {
 		exposure: "deferred",
 		namespace: SUBAGENTS_NAMESPACE,
 		...(family.scriptRefusal ? { scriptRefusal: family.scriptRefusal } : {}),
-		...(family.preserveFields ? { preserveFields: (params: Record<string, unknown>) => family.preserveFields!(params) } : {}),
+		...(family.preserveFields ? { preserveFields: family.preserveFields } : {}),
 		call: ({ op, ...rest }) => {
 			const action = family.actions[single ? opValues[0]! : op as string]!;
 			return family.call ? family.call(rest, action) : { ...rest, action };

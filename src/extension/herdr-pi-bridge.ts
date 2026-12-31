@@ -7,7 +7,7 @@ import { Type } from "typebox";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import packageJson from "../../package.json" with { type: "json" };
-import { encodeHerdrPiFrame, HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES, HERDR_PI_MAX_FRAME_BYTES, HERDR_PI_PROTOCOL, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV, HERDR_PI_TOKEN_ENV, HerdrPiFrameDecoder, validateHerdrPiRunId, type HerdrPiFrame } from "../runs/shared/herdr-pi-protocol.ts";
+import { encodeHerdrPiFrame, HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES, HERDR_PI_MAX_FRAME_BYTES, HERDR_PI_PROTOCOL, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV, HERDR_PI_TOKEN_ENV, herdrPiBridgePipe, HerdrPiFrameDecoder, validateHerdrPiRunId, type HerdrPiFrame } from "../runs/shared/herdr-pi-protocol.ts";
 import { configuredPackageIdentities, discoverAgents, plainPackageIdentity, resolveDiscoveredAgent } from "../agents/agents.ts";
 import { buildSkillInjection, resolveSkills } from "../agents/skills.ts";
 import { buildAgentMemoryInjection } from "../agents/agent-memory.ts";
@@ -76,8 +76,8 @@ export function assertMachineLoadsSubagentOnlyExtensions(agentName: string, sour
 
 export function resolveRemoteHerdrResources(cwd: string, resources: { agent: string; skills?: string[]; toolCeiling?: string[]; reads?: string[] | false }, remoteDefaultTools: string[] = [], projectTrusted = false): { agent: string; skills: string[]; tools: string[]; systemPrompt: string; inheritProjectContext: boolean; inheritGlobalContext: boolean; inheritSkills: boolean } {
 	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(resources.agent) || resources.skills?.some((name) => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name)) || resources.toolCeiling?.some((name) => !/^[A-Za-z0-9_-]{1,64}$/u.test(name)) || (resources.reads !== undefined && resources.reads !== false && (!Array.isArray(resources.reads) || resources.reads.some((name) => typeof name !== "string")))) throw new Error("Remote logical resource names are invalid.");
-	const { agent, diagnostic } = resolveDiscoveredAgent(resources.agent, discoverAgents(cwd, "both"));
-	if (diagnostic) throw new Error(`Agent '${resources.agent}' has invalid configuration: ${diagnostic.error}`);
+	const { agent, diagnostic, error } = resolveDiscoveredAgent(resources.agent, discoverAgents(cwd, "both"));
+	if (diagnostic) throw new Error(error);
 	if (!agent) throw new Error(`Remote agent '${resources.agent}' was not found unambiguously in ${cwd}.`);
 	const names = resources.skills ?? agent.skills ?? [];
 	assertMachineLoadsSubagentOnlyExtensions(agent.name, agent.subagentOnlyExtensions ?? [], () => configuredPackageIdentities(cwd, projectTrusted));
@@ -93,10 +93,10 @@ export function resolveRemoteHerdrResources(cwd: string, resources: { agent: str
 export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 	const runId = validateHerdrPiRunId(process.env[HERDR_PI_RUN_ENV]);
 	const runDir = process.env[HERDR_PI_RUNTIME_DIR_ENV];
-	if (!runDir || !path.isAbsolute(runDir) || fs.lstatSync(runDir).isSymbolicLink()) throw new Error("Herdr bridge runtime directory was not authoritatively provisioned.");
+	if (!runDir || !path.isAbsolute(runDir) || fs.lstatSync(runDir).isSymbolicLink()) throw new Error("Herdr bridge runtime directory is missing, relative or a symlink; the parent Pi must launch this child.");
 	// Windows has no unix socket files, so the bridge endpoint is a named pipe there; the parent reads whichever
 	// name the manifest carries, so both sides agree without another environment variable.
-	const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\pi-subagents-bridge-${runId}` : path.join(runDir, "bridge.sock");
+	const socketPath = process.platform === "win32" ? herdrPiBridgePipe(runId) : path.join(runDir, "bridge.sock");
 	const manifestPath = path.join(runDir, "manifest.json");
 	// An in-process SDK session (createAgentSession without a resourceLoader) runs this factory again in the same child and may
 	// start its own session, so the factory touches no files: the first session to start claims the runtime directory for the process.
@@ -171,7 +171,7 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 		if (claims.has(runDir)) return;
 		// Only a Windows parent sets a token, and a Windows child never serves its pipe without one.
 		const provided = process.env[HERDR_PI_TOKEN_ENV];
-		if ((provided !== undefined || process.platform === "win32") && !/^[a-f0-9]{64}$/u.test(provided ?? "")) throw new Error("Herdr bridge token was not authoritatively provisioned.");
+		if ((provided !== undefined || process.platform === "win32") && !/^[a-f0-9]{64}$/u.test(provided ?? "")) throw new Error("Herdr bridge token is missing or malformed; the parent Pi must launch this child.");
 		context = ctx; nativeSessionId = sessionId(ctx);
 		if (!nativeSessionId) throw new Error("Pane-native Pi bridge requires a persisted native session identity.");
 		claims.add(runDir); claimed = true;

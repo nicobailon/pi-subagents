@@ -14,6 +14,7 @@ import { resolveNodeExecutable } from "../shared/node-executable.ts";
 import { encodeSessionRoots } from "./session-roots-codec.ts";
 import { formatShellCommand, shellFlavorFor } from "./shell-command.ts";
 import type { InspectorAction, InspectorContext, InspectorLaunch, InspectorParams, InspectorPlugin, InspectorTarget } from "./types.ts";
+import { pathWithin } from "../shared/session-file-trust.ts";
 
 export { INSPECTOR_ACTIONS } from "./types.ts";
 export type { InspectorAction, InspectorParams, InspectorPlugin } from "./types.ts";
@@ -30,11 +31,6 @@ function result(text: string, isError = false): AgentToolResult<Details> {
 	return response;
 }
 
-function pathWithin(base: string, candidate: string): boolean {
-	const resolvedBase = path.resolve(base);
-	const resolvedCandidate = path.resolve(candidate);
-	return resolvedCandidate === resolvedBase || resolvedCandidate.startsWith(`${resolvedBase}${path.sep}`);
-}
 function trustedDir(dir: string, deps: InspectorDispatcherDeps): boolean {
 	try {
 		if (fs.lstatSync(dir).isSymbolicLink() || !fs.statSync(dir).isDirectory()) return false;

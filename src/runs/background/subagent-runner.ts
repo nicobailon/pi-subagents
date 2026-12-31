@@ -100,11 +100,11 @@ import { claimRunFanoutBatch, getRunFanoutBudgetSnapshot } from "../shared/run-f
 import { nestedSummaryFromAsyncStatus, projectNestedEvents, resolveNestedAsyncDir, writeNestedEvent } from "../shared/nested-events.ts";
 import { isContextOverflow } from "../shared/model-resolution.ts";
 import { processTerminalPath, writeProcessTerminalCandidate, type ProcessTerminalCandidate } from "./process-terminal.ts";
-import { persistRunnerStartupFailure } from "./runner-startup-failure.ts";
+import { persistConfiguredRunnerStartupFailure } from "./runner-startup-failure.ts";
 import { currentRecordedPid } from "./boot-id.ts";
 import type { RecordedPid } from "./stale-run-reconciler.ts";
 import { createSteeringStatus, recordSteeringRequest, steeringStatus, terminalSteeringNoticeState, unconsumedSteerReason, updateSteeringTarget } from "./steering.ts";
-import { PROMPT_REDACTED, SUBAGENT_STOPPED_MESSAGE, SUBAGENT_TIMED_OUT_MESSAGE, TRUNCATED_RESPONSE_ERROR, detectSubagentError, extractTextFromContent, extractToolArgsPreview, formatEmptyTerminalAssistantResponseError, getAgentDir, getTerminalAssistantStopReason, hasEmptyTerminalAssistantResponse, readStatus } from "../../shared/utils.ts";
+import { PROMPT_REDACTED, SUBAGENT_STOPPED_MESSAGE, SUBAGENT_TIMED_OUT_MESSAGE, TRUNCATED_RESPONSE_ERROR, compactOptional, detectSubagentError, emptyUsage, extractTextFromContent, extractToolArgsPreview, formatEmptyTerminalAssistantResponseError, getAgentDir, getTerminalAssistantStopReason, hasEmptyTerminalAssistantResponse, readStatus } from "../../shared/utils.ts";
 import { planAbortRecovery } from "../shared/abort-recovery.ts";
 import {
 	createMutatingFailureState,
@@ -117,7 +117,7 @@ import {
 	shouldEscalateMutatingFailures,
 	summarizeRecentMutatingFailures,
 } from "../shared/long-running-guard.ts";
-import { parseSessionTokens } from "../../shared/session-tokens.ts";
+import { findLatestSessionFile, parseSessionTokens } from "../../shared/session-tokens.ts";
 import type { JsonSchemaObject, TokenUsage } from "../../shared/types.ts";
 import type { SubagentWorktreeSetupSettings } from "../../agents/agents.ts";
 import {
@@ -402,25 +402,6 @@ function appendDiagnosticJsonl(filePath: string, line: string, droppedEventType?
 	state.diagnosticsTruncated = true;
 }
 
-function findLatestSessionFile(sessionDir: string): string | null {
-	try {
-		const files = fs
-			.readdirSync(sessionDir)
-			.filter((f) => f.endsWith(".jsonl"))
-			.map((f) => path.join(sessionDir, f));
-		if (files.length === 0) return null;
-		files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-		return files[0] ?? null;
-	} catch {
-		// Session lookup is optional metadata.
-		return null;
-	}
-}
-
-function emptyUsage(): Usage {
-	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
-}
-
 function tokenUsageFromUsage(usage: Usage | undefined): TokenUsage | null {
 	const input = usage?.input ?? 0;
 	const output = usage?.output ?? 0;
@@ -456,23 +437,6 @@ function omitUndefinedProperties<const T extends object>(value: T): UndefinedOmi
 		if (value[key] === undefined) delete value[key];
 	}
 	return value as UndefinedOmitted<T>;
-}
-
-type WithUndefinedOptionals<T extends object> = {
-	[K in keyof T]: {} extends Pick<T, K> ? T[K] | undefined : T[K];
-};
-
-type RequiredKeysAllowingUndefined<T extends object> = {
-	[K in keyof T]-?: {} extends Pick<T, K> ? never : undefined extends T[K] ? K : never;
-}[keyof T];
-
-function compactOptional<T extends object>(
-	value: WithUndefinedOptionals<T> & (RequiredKeysAllowingUndefined<T> extends never ? unknown : never),
-): T {
-	for (const key of Object.keys(value) as Array<keyof T>) {
-		if (value[key] === undefined) delete value[key];
-	}
-	return value as T;
 }
 
 function setOptionalProperty<T extends object, K extends keyof T>(target: T, key: K, value: T[K]): void {
@@ -1412,7 +1376,7 @@ export async function runSingleStepInner(
 		? extractChildWrittenOutput(finalResult?.messages, step.outputPath, step.cwd ?? ctx.cwd)
 		: undefined;
 	const outputState: SubagentOutputState = finalResult?.outputState === "present"
-		|| (finalResult as (RunChildSessionResult & { structuredOutput?: unknown }) | undefined)?.structuredOutput !== undefined
+		|| finalResult?.structuredOutput !== undefined
 		|| Boolean(childWrittenOutput?.trim())
 		? "present"
 		: resolvedOutput.savedPath
@@ -1523,7 +1487,7 @@ export async function runSingleStepInner(
 				...(capabilityAudit ? { capabilityCeiling: capabilityAudit.ceiling, capabilityAudit } : {}),
 				launchContractDigest: actualLaunchContractDigest,
 				launchResolvedExtensions,
-				...((finalResult as (RunChildSessionResult & { runtimeAcknowledgedExtensions?: RuntimeAcknowledgedChildExtensions }) | undefined)?.runtimeAcknowledgedExtensions ? { runtimeAcknowledgedExtensions: (finalResult as RunChildSessionResult & { runtimeAcknowledgedExtensions?: RuntimeAcknowledgedChildExtensions }).runtimeAcknowledgedExtensions } : {}),
+				...(finalResult?.runtimeAcknowledgedExtensions ? { runtimeAcknowledgedExtensions: finalResult.runtimeAcknowledgedExtensions } : {}),
 				...(transcriptWriter ? { transcriptPath: artifactPaths.transcriptPath } : {}),
 				transcriptError: transcriptWriter?.getError(),
 				skills: step.skills,
@@ -1565,8 +1529,8 @@ export async function runSingleStepInner(
 		timeoutRecovery,
 		toolBudget,
 		toolBudgetBlocked: toolBudgetBlocked || undefined,
-		...((finalResult as (RunChildSessionResult & { effects?: import("../../shared/types.ts").EffectsProjection }) | undefined)?.effects ? { effects: (finalResult as RunChildSessionResult & { effects?: import("../../shared/types.ts").EffectsProjection }).effects } : {}),
-		structuredOutput: (finalResult as (RunChildSessionResult & { structuredOutput?: unknown }) | undefined)?.structuredOutput,
+		...(finalResult?.effects ? { effects: finalResult.effects } : {}),
+		structuredOutput: finalResult?.structuredOutput,
 		structuredOutputFailed: finalResult?.structuredOutputFailed,
 		structuredOutputPath: effectiveStructuredOutput?.outputPath,
 		structuredOutputSchemaPath: effectiveStructuredOutput?.schemaPath,
@@ -1574,7 +1538,7 @@ export async function runSingleStepInner(
 		watchdog: finalResult?.watchdog,
 		...(capabilityAudit ? { capabilityCeiling: capabilityAudit.ceiling, capabilityAudit } : {}),
 		launchResolvedExtensions,
-		...((finalResult as (RunChildSessionResult & { runtimeAcknowledgedExtensions?: RuntimeAcknowledgedChildExtensions }) | undefined)?.runtimeAcknowledgedExtensions ? { runtimeAcknowledgedExtensions: (finalResult as RunChildSessionResult & { runtimeAcknowledgedExtensions?: RuntimeAcknowledgedChildExtensions }).runtimeAcknowledgedExtensions } : {}),
+		...(finalResult?.runtimeAcknowledgedExtensions ? { runtimeAcknowledgedExtensions: finalResult.runtimeAcknowledgedExtensions } : {}),
 	});
 	return isAgentContract(step.agentContract) ? attachContractProjections(result as unknown as import("../../shared/types.ts").SingleResult) as unknown as typeof result : result;
 }
@@ -1634,6 +1598,53 @@ type RunnerStatusPayload = Omit<AsyncStatus, "steps" | "parallelGroups" | "pid" 
 	shareError?: string;
 	error?: string;
 };
+
+/** What a parallel or dynamic group reports for one child. */
+function groupChildResult(child: StepResult) {
+	return {
+		agent: child.agent,
+		context: child.context,
+		agentContract: child.agentContract,
+		launchContractDigest: child.launchContractDigest,
+		launchResolvedExtensions: child.launchResolvedExtensions,
+		output: child.output,
+		outputState: child.outputState,
+		outputPartial: child.outputPartial,
+		error: child.error,
+		success: child.stopped !== true && child.interrupted !== true && child.exitCode === 0 && child.execution?.status !== "partial",
+		exitCode: child.interrupted === true ? 0 : child.exitCode,
+		skipped: child.skipped,
+		interrupted: child.interrupted,
+		timedOut: child.timedOut,
+		stopped: child.stopped,
+		toolBudget: child.toolBudget,
+		toolBudgetBlocked: child.toolBudgetBlocked,
+		sessionFile: child.sessionFile,
+		intercomTarget: child.intercomTarget,
+		model: child.model,
+		thinking: child.thinking,
+		requestedModel: child.requestedModel,
+		contextOverflow: child.contextOverflow,
+		totalCost: child.totalCost,
+		usage: child.usage,
+		artifactPaths: child.artifactPaths,
+		savedOutputPath: child.savedOutputPath,
+		outputSaveError: child.outputSaveError,
+		artifactOutputSaveFailed: child.artifactOutputSaveFailed,
+		transcriptPath: child.transcriptPath,
+		transcriptError: child.transcriptError,
+		effects: child.effects,
+		execution: child.execution,
+		review: child.review,
+		timeoutRecovery: child.timeoutRecovery,
+		structuredOutput: child.structuredOutput,
+		structuredOutputFailed: child.structuredOutputFailed,
+		structuredOutputPath: child.structuredOutputPath,
+		structuredOutputSchemaPath: child.structuredOutputSchemaPath,
+		acceptance: child.acceptance,
+		watchdog: child.watchdog,
+	};
+}
 
 function requiredStatusStep(statusPayload: RunnerStatusPayload, index: number): RunnerStatusStep {
 	const step = statusPayload.steps[index];
@@ -2444,18 +2455,20 @@ export async function runSubagent(
 	};
 	const isNestedControlDescendant = (run: NestedRunSummary): boolean =>
 		!config.nestedSelf || run.path.some((entry) => entry.runId === id);
-	const interruptNestedAsyncDescendants = (): void => {
+	const deliverToNestedAsyncDescendants = (kind: "interrupt" | "stop" | "timeout", deliver: (asyncDir: string, run: NestedRunSummary) => void): void => {
 		if (!config.nestedRoute) return;
+		const logFailure = (error: unknown, targetRunId?: string): void => appendJsonl(eventsPath, JSON.stringify({
+			type: `subagent.nested.${kind}_failed`,
+			ts: Date.now(),
+			runId: id,
+			targetRunId,
+			message: error instanceof Error ? error.message : String(error),
+		}));
 		let registry: ReturnType<typeof projectNestedEvents>;
 		try {
 			registry = projectNestedEvents(config.nestedRoute);
 		} catch (error) {
-			appendJsonl(eventsPath, JSON.stringify({
-				type: "subagent.nested.interrupt_failed",
-				ts: Date.now(),
-				runId: id,
-				message: error instanceof Error ? error.message : String(error),
-			}));
+			logFailure(error);
 			return;
 		}
 		for (const run of nestedRuns(registry.children)) {
@@ -2463,79 +2476,18 @@ export async function runSubagent(
 			const nestedAsyncDir = run.asyncDir ?? resolveNestedAsyncDir(config.nestedRoute.rootRunId, run);
 			if (!nestedAsyncDir) continue;
 			try {
-				deliverInterruptRequest({ asyncDir: nestedAsyncDir, source: "ancestor-interrupt" });
+				deliver(nestedAsyncDir, run);
 			} catch (error) {
-				appendJsonl(eventsPath, JSON.stringify({
-					type: "subagent.nested.interrupt_failed",
-					ts: Date.now(),
-					runId: id,
-					targetRunId: run.id,
-					message: error instanceof Error ? error.message : String(error),
-				}));
+				logFailure(error, run.id);
 			}
 		}
 	};
-	const stopNestedAsyncDescendants = (): void => {
-		if (!config.nestedRoute) return;
-		let registry: ReturnType<typeof projectNestedEvents>;
-		try {
-			registry = projectNestedEvents(config.nestedRoute);
-		} catch (error) {
-			appendJsonl(eventsPath, JSON.stringify({
-				type: "subagent.nested.stop_failed",
-				ts: Date.now(),
-				runId: id,
-				message: error instanceof Error ? error.message : String(error),
-			}));
-			return;
-		}
-		for (const run of nestedRuns(registry.children)) {
-			if (!isNestedControlDescendant(run) || (run.state !== "running" && run.state !== "queued")) continue;
-			const nestedAsyncDir = run.asyncDir ?? resolveNestedAsyncDir(config.nestedRoute.rootRunId, run);
-			if (!nestedAsyncDir) continue;
-			try {
-				deliverStopRequest(omitUndefinedProperties({ asyncDir: nestedAsyncDir, pid: run.pid, source: "ancestor-stop" }));
-			} catch (error) {
-				appendJsonl(eventsPath, JSON.stringify({
-					type: "subagent.nested.stop_failed",
-					ts: Date.now(),
-					runId: id,
-					targetRunId: run.id,
-					message: error instanceof Error ? error.message : String(error),
-				}));
-			}
-		}
-	};
-	const timeoutNestedAsyncDescendants = (): void => {
-		if (!config.nestedRoute) return;
-		let registry: ReturnType<typeof projectNestedEvents>;
-		try {
-			registry = projectNestedEvents(config.nestedRoute);
-		} catch (error) {
-			appendJsonl(eventsPath, JSON.stringify({
-				type: "subagent.nested.timeout_failed",
-				ts: Date.now(),
-				runId: id,
-				message: error instanceof Error ? error.message : String(error),
-			}));
-			return;
-		}
-		for (const run of nestedRuns(registry.children)) {
-			if (!isNestedControlDescendant(run) || (run.state !== "running" && run.state !== "queued")) continue;
-			const nestedAsyncDir = run.asyncDir ?? resolveNestedAsyncDir(config.nestedRoute.rootRunId, run);
-			if (!nestedAsyncDir) continue;
-			try {
-				deliverTimeoutRequest(omitUndefinedProperties({ asyncDir: nestedAsyncDir, pid: run.pid, source: "ancestor-timeout" }));
-			} catch (error) {
-				appendJsonl(eventsPath, JSON.stringify({
-					type: "subagent.nested.timeout_failed",
-					ts: Date.now(),
-					runId: id,
-					targetRunId: run.id,
-					message: error instanceof Error ? error.message : String(error),
-				}));
-			}
-		}
+	/** Records a parallel child that never started: exit code 1 for a failure, -1 for a fail-fast skip. */
+	const markStepNotStarted = (flatIndex: number, error: string, exitCode: 1 | -1): number => {
+		const now = Date.now();
+		Object.assign(requiredStatusStep(statusPayload, flatIndex), { status: "failed", error, startedAt: now, endedAt: now, durationMs: 0, exitCode } satisfies Partial<RunnerStatusStep>);
+		statusPayload.lastUpdate = now;
+		return now;
 	};
 	const pausedStepResult = (agent: string, context?: "fresh" | "fork", sessionName?: string): SingleStepResult => omitUndefinedProperties({
 		agent,
@@ -3520,7 +3472,7 @@ export async function runSubagent(
 			ts: now,
 			runId: id,
 		}));
-		interruptNestedAsyncDescendants();
+		deliverToNestedAsyncDescendants("interrupt", (asyncDir) => deliverInterruptRequest({ asyncDir, source: "ancestor-interrupt" }));
 		interruptActiveChildren();
 	};
 	const stopRunner = () => {
@@ -3554,7 +3506,7 @@ export async function runSubagent(
 			message: stopMessage,
 		}));
 		stopAbortController.abort();
-		stopNestedAsyncDescendants();
+		deliverToNestedAsyncDescendants("stop", (asyncDir, { pid }) => deliverStopRequest(omitUndefinedProperties({ asyncDir, pid, source: "ancestor-stop" })));
 		stopActiveChildren();
 	};
 	const timeoutRunner = () => {
@@ -3588,7 +3540,7 @@ export async function runSubagent(
 			message,
 		}));
 		timeoutAbortController.abort();
-		timeoutNestedAsyncDescendants();
+		deliverToNestedAsyncDescendants("timeout", (asyncDir, { pid }) => deliverTimeoutRequest(omitUndefinedProperties({ asyncDir, pid, source: "ancestor-timeout" })));
 		timeoutActiveChildren();
 	};
 	process.on(ASYNC_INTERRUPT_SIGNAL, interruptRunner);
@@ -3898,15 +3850,8 @@ export async function runSubagent(
 				const fi = groupStartFlatIndex + taskIdx;
 				refreshUsageBudget();
 				if (statusPayload.usageBudget?.exhausted) {
-					const skippedAt = Date.now();
 					const message = usageBudgetExceededMessage(statusPayload.usageBudget);
-					requiredStatusStep(statusPayload, fi).status = "failed";
-					requiredStatusStep(statusPayload, fi).error = message;
-					requiredStatusStep(statusPayload, fi).startedAt = skippedAt;
-					requiredStatusStep(statusPayload, fi).endedAt = skippedAt;
-					requiredStatusStep(statusPayload, fi).durationMs = 0;
-					requiredStatusStep(statusPayload, fi).exitCode = 1;
-					statusPayload.lastUpdate = skippedAt;
+					const skippedAt = markStepNotStarted(fi, message, 1);
 					usageBudgetExceeded = true;
 					writeStatusPayload();
 					appendJsonl(eventsPath, JSON.stringify({ type: "subagent.step.failed", ts: skippedAt, runId: id, stepIndex: fi, agent: task.agent, exitCode: 1, durationMs: 0 }));
@@ -3917,14 +3862,7 @@ export async function runSubagent(
 				if (childStopRequests.has(fi)) return childStopResult(fi, task.agent, task.context);
 				if (interrupted) return pausedStepResult(task.agent, task.context, task.sessionName);
 				if (aborted && failFast) {
-					const skippedAt = Date.now();
-					requiredStatusStep(statusPayload, fi).status = "failed";
-					requiredStatusStep(statusPayload, fi).error = "Skipped due to fail-fast";
-					requiredStatusStep(statusPayload, fi).startedAt = skippedAt;
-					requiredStatusStep(statusPayload, fi).endedAt = skippedAt;
-					requiredStatusStep(statusPayload, fi).durationMs = 0;
-					requiredStatusStep(statusPayload, fi).exitCode = -1;
-					statusPayload.lastUpdate = skippedAt;
+					markStepNotStarted(fi, "Skipped due to fail-fast", -1);
 					writeStatusPayload();
 					return omitUndefinedProperties({ agent: task.agent, ...(task.sessionName ? { sessionName: task.sessionName } : {}), context: task.context, output: "(skipped — fail-fast)", exitCode: -1 as number | null, skipped: true });
 				}
@@ -4000,49 +3938,9 @@ export async function runSubagent(
 			flatIndex += dynamicSteps.length;
 			for (const pr of parallelResults) {
 				results.push(omitUndefinedProperties({
-					agent: pr.agent,
-					...(pr.sessionName ? { sessionName: pr.sessionName } : {}),
-					context: pr.context,
-					agentContract: pr.agentContract,
-					launchContractDigest: pr.launchContractDigest,
-					launchResolvedExtensions: pr.launchResolvedExtensions,
+					...groupChildResult(pr),
+					sessionName: pr.sessionName || undefined,
 					runtimeAcknowledgedExtensions: pr.runtimeAcknowledgedExtensions,
-					output: pr.output,
-					outputState: pr.outputState,
-					outputPartial: pr.outputPartial,
-					error: pr.error,
-					success: pr.stopped !== true && pr.interrupted !== true && pr.exitCode === 0 && pr.execution?.status !== "partial",
-					exitCode: pr.interrupted === true ? 0 : pr.exitCode,
-					skipped: pr.skipped,
-					interrupted: pr.interrupted,
-					timedOut: pr.timedOut,
-					stopped: pr.stopped,
-					toolBudget: pr.toolBudget,
-					toolBudgetBlocked: pr.toolBudgetBlocked,
-					sessionFile: pr.sessionFile,
-					intercomTarget: pr.intercomTarget,
-					model: pr.model,
-					thinking: pr.thinking,
-					requestedModel: pr.requestedModel,
-					contextOverflow: pr.contextOverflow,
-					totalCost: pr.totalCost,
-					usage: pr.usage,
-					artifactPaths: pr.artifactPaths,
-					savedOutputPath: pr.savedOutputPath,
-					outputSaveError: pr.outputSaveError,
-					artifactOutputSaveFailed: pr.artifactOutputSaveFailed,
-					transcriptPath: pr.transcriptPath,
-					transcriptError: pr.transcriptError,
-					effects: pr.effects,
-					execution: pr.execution,
-					review: pr.review,
-					timeoutRecovery: pr.timeoutRecovery,
-					structuredOutput: pr.structuredOutput,
-					structuredOutputFailed: pr.structuredOutputFailed,
-					structuredOutputPath: pr.structuredOutputPath,
-					structuredOutputSchemaPath: pr.structuredOutputSchemaPath,
-					acceptance: pr.acceptance,
-					watchdog: pr.watchdog,
 					capabilityCeiling: pr.capabilityCeiling,
 					capabilityAudit: pr.capabilityAudit,
 				}));
@@ -4252,16 +4150,9 @@ export async function runSubagent(
 						const fi = groupStartFlatIndex + taskIdx;
 						refreshUsageBudget();
 						if (statusPayload.usageBudget?.exhausted) {
-							const skippedAt = Date.now();
 							const message = usageBudgetExceededMessage(statusPayload.usageBudget);
-							requiredStatusStep(statusPayload, fi).status = "failed";
-							requiredStatusStep(statusPayload, fi).error = message;
-							requiredStatusStep(statusPayload, fi).startedAt = skippedAt;
-							requiredStatusStep(statusPayload, fi).endedAt = skippedAt;
-							requiredStatusStep(statusPayload, fi).durationMs = 0;
-							requiredStatusStep(statusPayload, fi).exitCode = 1;
+							const skippedAt = markStepNotStarted(fi, message, 1);
 							delete requiredStatusStep(statusPayload, fi).activityState;
-							statusPayload.lastUpdate = skippedAt;
 							usageBudgetExceeded = true;
 							writeStatusPayload();
 							appendJsonl(eventsPath, JSON.stringify({
@@ -4274,15 +4165,8 @@ export async function runSubagent(
 						if (childStopRequests.has(fi)) return childStopResult(fi, task.agent, task.context);
 						if (interrupted) return pausedStepResult(task.agent, task.context, task.sessionName);
 						if (aborted && failFast) {
-							const skippedAt = Date.now();
-							requiredStatusStep(statusPayload, fi).status = "failed";
-							requiredStatusStep(statusPayload, fi).error = "Skipped due to fail-fast";
-							requiredStatusStep(statusPayload, fi).startedAt = skippedAt;
-							requiredStatusStep(statusPayload, fi).endedAt = skippedAt;
-							requiredStatusStep(statusPayload, fi).durationMs = 0;
-							requiredStatusStep(statusPayload, fi).exitCode = -1;
+							const skippedAt = markStepNotStarted(fi, "Skipped due to fail-fast", -1);
 							delete requiredStatusStep(statusPayload, fi).activityState;
-							statusPayload.lastUpdate = skippedAt;
 							writeStatusPayload();
 							appendJsonl(eventsPath, JSON.stringify({
 								type: "subagent.step.failed", ts: skippedAt, runId: id, stepIndex: fi, agent: task.agent, exitCode: -1, durationMs: 0,
@@ -4408,49 +4292,7 @@ export async function runSubagent(
 				writeStatusPayload();
 
 				for (const pr of parallelResults) {
-					results.push(omitUndefinedProperties({
-						agent: pr.agent,
-						context: pr.context,
-						agentContract: pr.agentContract,
-						launchContractDigest: pr.launchContractDigest,
-						launchResolvedExtensions: pr.launchResolvedExtensions,
-						output: pr.output,
-						outputState: pr.outputState,
-						outputPartial: pr.outputPartial,
-						error: pr.error,
-						success: pr.stopped !== true && pr.interrupted !== true && pr.exitCode === 0 && pr.execution?.status !== "partial",
-						exitCode: pr.interrupted === true ? 0 : pr.exitCode,
-						skipped: pr.skipped,
-						interrupted: pr.interrupted,
-						timedOut: pr.timedOut,
-						stopped: pr.stopped,
-						toolBudget: pr.toolBudget,
-						toolBudgetBlocked: pr.toolBudgetBlocked,
-						sessionFile: pr.sessionFile,
-						intercomTarget: pr.intercomTarget,
-						model: pr.model,
-						thinking: pr.thinking,
-						requestedModel: pr.requestedModel,
-						contextOverflow: pr.contextOverflow,
-						totalCost: pr.totalCost,
-						usage: pr.usage,
-						artifactPaths: pr.artifactPaths,
-						savedOutputPath: pr.savedOutputPath,
-						outputSaveError: pr.outputSaveError,
-						artifactOutputSaveFailed: pr.artifactOutputSaveFailed,
-						transcriptPath: pr.transcriptPath,
-						transcriptError: pr.transcriptError,
-						effects: pr.effects,
-						execution: pr.execution,
-						review: pr.review,
-						timeoutRecovery: pr.timeoutRecovery,
-						structuredOutput: pr.structuredOutput,
-						structuredOutputFailed: pr.structuredOutputFailed,
-						structuredOutputPath: pr.structuredOutputPath,
-						structuredOutputSchemaPath: pr.structuredOutputSchemaPath,
-						acceptance: pr.acceptance,
-						watchdog: pr.watchdog,
-					}));
+					results.push(omitUndefinedProperties(groupChildResult(pr)));
 				}
 				pendingParallelUsageCost = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
 				refreshUsageBudget();
@@ -5248,19 +5090,7 @@ export async function runConfiguredSubagentExecution(config: SubagentRunConfig, 
 		childSessions = await loadRunnerChildSessionFactory(config, options);
 	} catch (error) {
 		try {
-			persistRunnerStartupFailure({
-				asyncDir: config.asyncDir,
-				runId: config.id,
-				runnerProcessInstanceId: config.runnerProcessInstanceId ?? "unknown-runner-instance",
-				message: `Subagent runner startup failed: ${error instanceof Error ? error.message : String(error)}`,
-				resultPath: config.resultPath,
-				...(config.sessionId ? { sessionId: config.sessionId } : {}),
-				...(config.completionOwnerId ? { completionOwnerId: config.completionOwnerId } : {}),
-				candidate: {
-					...(config.revivalLease?.sessionFile ? { sessionFile: config.revivalLease.sessionFile } : {}),
-					...(config.revivalLeaseToken ? { revivalLeaseToken: config.revivalLeaseToken } : {}),
-				},
-			});
+			persistConfiguredRunnerStartupFailure(config, error);
 		} catch (persistenceError) {
 			console.error("Failed to persist runner setup failure:", persistenceError);
 		}

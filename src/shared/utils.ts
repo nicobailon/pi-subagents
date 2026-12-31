@@ -17,6 +17,43 @@ export const PROMPT_REDACTED = "[prompt redacted]";
 export const SUBAGENT_STOPPED_MESSAGE = "Subagent stopped.";
 export const SUBAGENT_TIMED_OUT_MESSAGE = "Subagent timed out.";
 
+export function emptyUsage(): Usage {
+	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
+}
+
+export function addUsage(target: Usage, source: Usage): void {
+	for (const key of ["input", "output", "cacheRead", "cacheWrite", "cost", "turns"] as const) target[key] += source[key];
+}
+
+type WithUndefinedOptionals<T extends object> = {
+	[K in keyof T]: {} extends Pick<T, K> ? T[K] | undefined : T[K];
+};
+
+type RequiredKeysAllowingUndefined<T extends object> = {
+	[K in keyof T]-?: {} extends Pick<T, K> ? never : undefined extends T[K] ? K : never;
+}[keyof T];
+
+/** Deletes the undefined fields of its argument, so pass a fresh object literal or shallow copy. */
+export function compactOptional<T extends object>(
+	value: WithUndefinedOptionals<T> & (RequiredKeysAllowingUndefined<T> extends never ? unknown : never),
+): T {
+	for (const key of Object.keys(value) as Array<keyof T>) {
+		if (value[key] === undefined) delete value[key];
+	}
+	return value as T;
+}
+
+export function expandTilde(filePath: string): string {
+	return filePath.startsWith("~/") ? path.join(os.homedir(), filePath.slice(2)) : filePath;
+}
+
+/** The folder next to a parent's session file (`abc123.jsonl` → `abc123/`) that holds its runs' sessions, or a new temp folder without one. */
+export function getSubagentSessionRoot(parentSessionFile: string | null): string {
+	return parentSessionFile
+		? path.join(path.dirname(parentSessionFile), path.basename(parentSessionFile, ".jsonl"))
+		: fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-session-"));
+}
+
 export function resolveWatchPath(
 	watchPath: string,
 	nativeRealpath: (filePath: string) => string = fs.realpathSync.native,

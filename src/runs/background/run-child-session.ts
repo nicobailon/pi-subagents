@@ -7,7 +7,7 @@
  */
 import type { Message } from "@earendil-works/pi-ai";
 import type { ChildTranscriptWriter } from "../../shared/child-transcript.ts";
-import { SUBAGENT_STOPPED_MESSAGE, SUBAGENT_TIMED_OUT_MESSAGE, assistantMessageError, extractTextFromContent, extractToolArgsPreview, getFinalOutput, hasEmptyTerminalAssistantResponse } from "../../shared/utils.ts";
+import { SUBAGENT_STOPPED_MESSAGE, SUBAGENT_TIMED_OUT_MESSAGE, assistantMessageError, emptyUsage, extractTextFromContent, extractToolArgsPreview, getFinalOutput, hasEmptyTerminalAssistantResponse } from "../../shared/utils.ts";
 import { qualifyModelWithProvider } from "../../shared/model-info.ts";
 import type { EffectsProjection, RuntimeAcknowledgedChildExtensions, SteeringFailureKind, SubagentOutputState, ToolBudgetState, Usage } from "../../shared/types.ts";
 import {
@@ -157,10 +157,6 @@ function assistantStartsToolCall(message: Message): boolean {
 
 function isTerminalAssistantStop(message: Message): boolean {
 	return (message as { stopReason?: string }).stopReason === "stop" && !assistantStartsToolCall(message);
-}
-
-function emptyUsage(): Usage {
-	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
 }
 
 function omitUndefined<T extends object>(value: T): T {
@@ -630,10 +626,8 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 			if (!finalError && promptErrorMessage !== undefined) {
 				finalError = promptErrorMessage;
 			}
-			// A child launched without the ambient extensions resolves a provider
-			// extension's model as "not found". Annotate only a creation/prompt failure
-			// that produced no turn; keep the core error and add the rule and the
-			// remedies that load the extension for this child.
+			// A child launched without the ambient extensions resolves a provider extension's model as
+			// "not found", so keep the core error and add the rule and the remedies that load it.
 			if (promptErrorMessage !== undefined
 				&& finalError === promptErrorMessage
 				&& isChildModelResolutionFailure(promptErrorMessage)

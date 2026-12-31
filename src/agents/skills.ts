@@ -120,7 +120,7 @@ function extractSkillPathsFromPackageRoot(packageRoot: string, source: SkillSour
 
 let cachedGlobalNpmRoot: string | null = null;
 
-function getGlobalNpmRoot(): string | null {
+export function getGlobalNpmRoot(): string | null {
 	const offline = process.env.PI_OFFLINE?.toLowerCase();
 	if (offline === "1" || offline === "true" || offline === "yes") return null;
 	if (cachedGlobalNpmRoot !== null) return cachedGlobalNpmRoot;
@@ -250,7 +250,7 @@ function stripGitRef(repoPath: string): string {
 	return refIndex === undefined ? repoPath : repoPath.slice(0, refIndex);
 }
 
-function parseGitPackagePath(source: string): { host: string; repoPath: string } | undefined {
+export function parseGitPackagePath(source: string): { host: string; repoPath: string } | undefined {
 	const spec = source.slice(4).trim();
 	if (!spec) return undefined;
 
@@ -282,7 +282,7 @@ function parseGitPackagePath(source: string): { host: string; repoPath: string }
 	return { host, repoPath: normalizedPath };
 }
 
-function resolveSettingsPackageRoot(source: string, baseDir: string): string | undefined {
+export function resolveSettingsPackageRoot(source: string, baseDir: string): string | undefined {
 	const trimmed = source.trim();
 	if (!trimmed) return undefined;
 	if (trimmed.startsWith("git:")) {
@@ -773,4 +773,5 @@ export function discoverAvailableSkills(cwd: string): Array<{
 export function clearSkillCache(): void {
 	skillCache.clear();
 	loadSkillsCache = null;
+	cachedGlobalNpmRoot = null;
 }

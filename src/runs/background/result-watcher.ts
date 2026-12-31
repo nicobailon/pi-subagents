@@ -486,22 +486,21 @@ export function createResultWatcher(
 
 			const completionKey = buildCompletionKey(data, `result:${file}`);
 			const alreadyDelivered = hasDeliveredNotification(data);
-			const lastSeenAt = state.completionSeen.get(completionKey);
-			if (lastSeenAt !== undefined && Date.now() - lastSeenAt > completionTtlMs) {
-				state.completionSeen.delete(completionKey);
-			} else if (lastSeenAt !== undefined) {
+			const retireDelivered = (): void => {
 				if (!observerSucceeded) {
 					scheduleResult(file, triggerTurn, RETRY_DELAY_MS);
 					return;
 				}
-				if (!ownsCompletion(sessionId, completionOwnerId, epoch)) return;
-				if (markReplacedPayload()) return;
+				if (!ownsCompletion(sessionId, completionOwnerId, epoch) || markReplacedPayload()) return;
 				deps.onResultDelivered?.(runId);
-				if (!completionPersisted) {
-					scheduleResult(file, triggerTurn, RETRY_DELAY_MS);
-					return;
-				}
-				removeDeliveredResult(file, triggerTurn, read);
+				if (completionPersisted) removeDeliveredResult(file, triggerTurn, read);
+				else scheduleResult(file, triggerTurn, RETRY_DELAY_MS);
+			};
+			const lastSeenAt = state.completionSeen.get(completionKey);
+			if (lastSeenAt !== undefined && Date.now() - lastSeenAt > completionTtlMs) {
+				state.completionSeen.delete(completionKey);
+			} else if (lastSeenAt !== undefined) {
+				retireDelivered();
 				return;
 			}
 
@@ -553,18 +552,7 @@ export function createResultWatcher(
 
 			if (alreadyDelivered) {
 				markSeenWithTtl(state.completionSeen, completionKey, Date.now(), completionTtlMs);
-				if (!observerSucceeded) {
-					scheduleResult(file, triggerTurn, RETRY_DELAY_MS);
-					return;
-				}
-				if (!ownsCompletion(sessionId, completionOwnerId, epoch)) return;
-				if (markReplacedPayload()) return;
-				deps.onResultDelivered?.(runId);
-				if (!completionPersisted) {
-					scheduleResult(file, triggerTurn, RETRY_DELAY_MS);
-					return;
-				}
-				removeDeliveredResult(file, triggerTurn, read);
+				retireDelivered();
 				return;
 			}
 
@@ -606,13 +594,7 @@ export function createResultWatcher(
 				if (!intercomDelivered) reportResultWatcherWarning(state, `Subagent async grouped result intercom delivery was not acknowledged for '${resultPath}'.`);
 			}
 
-			const delivery = notifier.deliver({
-				...data,
-				id: data.id ?? runId,
-				runId,
-				completionOwnerId,
-				triggerTurn,
-				intercomDelivered,
+			const enrichedChildren = () => ({
 				...(nestedChildren?.length ? { nestedChildren } : {}),
 				...(Array.isArray(data.results) ? {
 					results: hasResultChildren ? normalizedChildren.map((child, index) => ({
@@ -626,6 +608,15 @@ export function createResultWatcher(
 						children: child.children,
 					})) : [],
 				} : {}),
+			});
+			const delivery = notifier.deliver({
+				...data,
+				id: data.id ?? runId,
+				runId,
+				completionOwnerId,
+				triggerTurn,
+				intercomDelivered,
+				...enrichedChildren(),
 			});
 			if (deliveringPending > 0) notifier.flush?.();
 			const accepted = await delivery;
@@ -657,19 +648,7 @@ export function createResultWatcher(
 					runId,
 					triggerTurn,
 					intercomDelivered,
-					...(nestedChildren?.length ? { nestedChildren } : {}),
-					...(Array.isArray(data.results) ? {
-						results: hasResultChildren ? normalizedChildren.map((child, index) => ({
-							...data.results![index],
-							agent: child.agent,
-							status: child.status,
-							summary: child.summary,
-							index: child.index,
-							artifactPath: child.artifactPath,
-							sessionPath: child.sessionPath,
-							children: child.children,
-						})) : [],
-					} : {}),
+					...enrichedChildren(),
 				});
 			} catch (error) {
 				reportResultWatcherWarning(state, `Completion observer failed for '${resultPath}'`, error);
@@ -709,10 +688,7 @@ export function createResultWatcher(
 		if (elapsed < SLOW_RESULT_SCAN_MS) return;
 		const resultScanLogging = deps.resultScanLogging ?? "activity";
 		if (resultScanLogging === "off") return;
-		// A scan that inspected and scheduled nothing is a quiet no-op (e.g. the
-		// healthy periodic rescan while no async runs are pending). Under
-		// "activity", skip it so empty scans do not burn context tokens in the
-		// session transcript.
+		// The periodic rescan is usually empty; logging it would only spend transcript tokens.
 		if (resultScanLogging === "activity" && stats.files === 0 && stats.scheduled === 0) return;
 		reportSessionWarning(state, `Subagent result scan inspected ${stats.files} indexed result file(s), scheduled ${stats.scheduled} in ${elapsed}ms (${resultsDir}).`, "slow-result-scan");
 	};

@@ -36,15 +36,9 @@ function controlIsLiveInWorkflow(control: ForegroundRunControl, workflowRunId: s
 		&& (control.activeChildren?.size ?? 0) > 0;
 }
 
-export function formatBoundedWorkflowSteeringTargets(
-	targets: readonly string[],
-	overflowHint: string,
-): string {
-	const shown = targets.slice(0, 5);
-	const omitted = targets.length - shown.length;
-	return omitted > 0
-		? `${shown.join(", ")} (+${omitted} more; ${overflowHint})`
-		: shown.join(", ");
+export function formatBoundedWorkflowSteeringTargets(targets: readonly string[], overflowHint: string): string {
+	const shown = targets.slice(0, 5).join(", ");
+	return targets.length > 5 ? `${shown} (+${targets.length - 5} more; ${overflowHint})` : shown;
 }
 
 export function resolveWorkflowForegroundSteeringTarget(input: {
@@ -77,10 +71,7 @@ export function resolveWorkflowForegroundSteeringTarget(input: {
 			controls.map((control) => control.runId),
 			`run ${toolCall("subagent_status", { id: workflowRunId })} to see every "Steer live foreground child" ID`,
 		);
-		return {
-			ok: false,
-			message: `Workflow '${workflowRunId}' has ${controls.length} live foreground children; steer one child run ID instead: ${ids}.`,
-		};
+		return { ok: false, message: `Workflow '${workflowRunId}' has ${controls.length} live foreground children; steer one child run ID instead: ${ids}.` };
 	}
 	return { ok: true, target: { control: controls[0]!, workflowRunId, sourceRunId: workflowRunId } };
 }

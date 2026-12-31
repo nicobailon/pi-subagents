@@ -22,7 +22,7 @@ import type {
 	WorktreeSetupProgress,
 	WorktreeCleanupIntent,
 } from "./worktree.ts";
-import { cleanupWorktrees, isWorktreeCleanupTaskDone, withWorktreeTransaction } from "./worktree.ts";
+import { cleanupWorktrees, isWorktreeCleanupTaskDone, preservedWorktreeTask, withWorktreeTransaction } from "./worktree.ts";
 import { assertWorkflowLaneKey, normalizeWorkflowLaneMetadata } from "./lane-metadata.ts";
 import { formatKeptBranchLines } from "./kept-branch-text.ts";
 
@@ -617,18 +617,7 @@ function writeParallelHandoffGroupUnlocked(input: {
 		cleanup: input.cleanup ?? {
 			state: "partial",
 			pruned: false,
-			tasks: input.setup.worktrees.map((worktree) => ({
-				index: worktree.index,
-				path: worktree.path,
-				branch: worktree.branch,
-				...(worktree.provider ? { provider: worktree.provider } : {}),
-				...(worktree.naming ? { naming: worktree.naming } : {}),
-				...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
-				worktreeRemoved: false,
-				branchRemoved: false,
-				preserved: true,
-				reason: "cleanup pending durable handoff capture",
-			})),
+			tasks: input.setup.worktrees.map((worktree) => preservedWorktreeTask(worktree, "cleanup pending durable handoff capture")),
 		},
 	};
 	for (const task of group.cleanup.tasks) {

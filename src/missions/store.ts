@@ -480,15 +480,12 @@ export function updateMission(location: MissionStoreLocation, missionId: string,
 			const existing = workflowChildren[existingIndex]!;
 			if (!ACTIVE_WORKFLOW_CHILD_STATUSES.has(existing.status)) continue;
 			const candidateUpdatedAt = candidate.updatedAt !== undefined ? timestamp(candidate.updatedAt, "mission.update.upsertWorkflowChildren[].updatedAt") : existing.updatedAt;
-			const candidateHeartbeatAt = candidate.heartbeat?.updatedAt !== undefined
-				? timestamp(candidate.heartbeat.updatedAt, "mission.update.upsertWorkflowChildren[].heartbeat.updatedAt")
-				: candidateUpdatedAt;
 			workflowChildren[existingIndex] = parseWorkflowChild({
 				...existing,
 				...(candidate.runId !== undefined ? { runId: candidate.runId } : {}),
 				updatedAt: laterTimestamp(existing.updatedAt, candidateUpdatedAt),
 				...(existing.heartbeat ? {
-					heartbeat: { ...existing.heartbeat, updatedAt: laterTimestamp(existing.heartbeat.updatedAt, candidateHeartbeatAt) },
+					heartbeat: { ...existing.heartbeat, updatedAt: laterTimestamp(existing.heartbeat.updatedAt, candidateUpdatedAt) },
 				} : {}),
 			}, "mission.update.upsertWorkflowChildren[]");
 			continue;

@@ -56,7 +56,10 @@ async function importAgentsFresh() {
 	const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 	const modulePath = path.resolve(projectRoot, "src/agents/agents.ts");
 	const bust = `${Date.now()}-${Math.random()}`;
-	return await import(`${pathToFileURL(modulePath).href}?bust=${bust}`) as typeof import("../../src/agents/agents.ts");
+	const agents = await import(`${pathToFileURL(modulePath).href}?bust=${bust}`) as typeof import("../../src/agents/agents.ts");
+	// A fresh agents module still shares the one skills module, which remembers the global npm root.
+	(await import("../../src/agents/skills.ts")).clearSkillCache();
+	return agents;
 }
 
 describe("skills filesystem fallback", () => {
@@ -389,7 +392,7 @@ describe("skills filesystem fallback", () => {
 				stdio: "pipe",
 			},
 		);
-		assert.deepEqual(fs.readFileSync(marker, "utf-8").trim().split(/\r?\n/), ["npm-root-called", "npm-root-called"]);
+		assert.equal(fs.readFileSync(marker, "utf-8").trim(), "npm-root-called", "skill and agent discovery share one npm lookup");
 	});
 
 	it("keeps optional global discovery silent when no package manager is available", () => {

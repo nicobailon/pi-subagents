@@ -4,6 +4,7 @@ import { writePrivateAtomicJson } from "../../shared/atomic-json.ts";
 import type { AsyncStatus } from "../../shared/types.ts";
 import { readProcessTerminalCandidate, type ProcessTerminalCandidate } from "./process-terminal-candidate.ts";
 import { resultPayloadPathForSessionRun, withResultRunLease, writeAsyncResultFile } from "./result-files.ts";
+import type { SubagentRunConfig } from "./subagent-runner.ts";
 
 interface RunnerStartupFailureInput {
 	asyncDir: string;
@@ -17,22 +18,13 @@ interface RunnerStartupFailureInput {
 	candidate?: Partial<Pick<ProcessTerminalCandidate, "sessionFile" | "revivalLeaseToken">>;
 }
 
-function publishedStartupResultExists(resultPath: string, sessionId: string, runId: string): boolean {
-	try {
-		if (fs.statSync(resultPath).isFile()) return true;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-	}
-	return resultPayloadPathForSessionRun(path.dirname(resultPath), sessionId, runId) !== undefined;
-}
-
 function publishStartupFailureResult(input: RunnerStartupFailureInput, status: Partial<AsyncStatus>, now: number): void {
 	const resultPath = input.resultPath;
 	const sessionId = input.sessionId ?? (typeof status.sessionId === "string" ? status.sessionId : undefined);
 	if (!resultPath || !sessionId) return;
 	const resultsDir = path.dirname(resultPath);
 	withResultRunLease(resultsDir, input.runId, () => {
-		if (publishedStartupResultExists(resultPath, sessionId, input.runId)) return;
+		if (fs.statSync(resultPath, { throwIfNoEntry: false })?.isFile() || resultPayloadPathForSessionRun(resultsDir, sessionId, input.runId)) return;
 		const startedAt = typeof status.startedAt === "number" ? status.startedAt : now;
 		const steps = status.steps?.length ? status.steps : [{ agent: "subagent" }];
 		const agent = steps[status.currentStep ?? 0]?.agent ?? steps[0]?.agent ?? "subagent";
@@ -50,12 +42,7 @@ function publishStartupFailureResult(input: RunnerStartupFailureInput, status: P
 			success: false,
 			state: "failed",
 			summary: input.message,
-			results: steps.map((step) => ({
-				agent: step.agent,
-				output: input.message,
-				error: input.message,
-				success: false,
-			})),
+			results: steps.map((step) => ({ agent: step.agent, output: input.message, error: input.message, success: false })),
 			exitCode: 1,
 			timestamp: now,
 			durationMs: Math.max(0, now - startedAt),
@@ -106,4 +93,21 @@ export function persistRunnerStartupFailure(input: RunnerStartupFailureInput): v
 		...(input.candidate?.revivalLeaseToken ? { revivalLeaseToken: input.candidate.revivalLeaseToken } : {}),
 	});
 	publishStartupFailureResult(input, status, now);
+}
+
+/** The startup failure of a configured runner, from its bootstrap or from the loaded execution module. */
+export function persistConfiguredRunnerStartupFailure(config: SubagentRunConfig, error: unknown): void {
+	persistRunnerStartupFailure({
+		asyncDir: config.asyncDir,
+		runId: config.id,
+		runnerProcessInstanceId: config.runnerProcessInstanceId ?? "unknown-runner-instance",
+		message: `Subagent runner startup failed: ${error instanceof Error ? error.message : String(error)}`,
+		resultPath: config.resultPath,
+		...(config.sessionId ? { sessionId: config.sessionId } : {}),
+		...(config.completionOwnerId ? { completionOwnerId: config.completionOwnerId } : {}),
+		candidate: {
+			...(config.revivalLease?.sessionFile ? { sessionFile: config.revivalLease.sessionFile } : {}),
+			...(config.revivalLeaseToken ? { revivalLeaseToken: config.revivalLeaseToken } : {}),
+		},
+	});
 }

@@ -1,4 +1,5 @@
 import { toolCall } from "../shared/tool-call.ts";
+import { isRecord } from "../shared/is-record.ts";
 
 export const SUPERVISOR_REQUEST_MESSAGE_TYPE = "subagent_supervisor_request";
 export const SUPERVISOR_REPLY_ENTRY_TYPE = "subagent_supervisor_reply";
@@ -32,10 +33,6 @@ export interface SupervisorReplyEntryData {
 
 export function supervisorReplyHint(requestId: string): string {
 	return toolCall("subagent_reply", { replyTo: requestId, message: "..." });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function isSupervisorReason(value: unknown): value is SupervisorReason {

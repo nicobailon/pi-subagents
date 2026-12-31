@@ -36,9 +36,10 @@ describe("child lifecycle final drain", () => {
 	});
 
 	it("still drains a final message or settled session without resumed work", () => {
-		assert.equal(projectChildLifecycle({ type: "message_end" }, true), "start-drain");
-		assert.equal(projectChildLifecycle({ type: "agent_settled" }), "start-drain");
-		assert.equal(projectChildLifecycle({ type: "message_update" }), "none");
+		const state: ChildLifecycleState = { compactionRetryActive: false };
+		assert.equal(projectChildLifecycle({ type: "message_end" }, true, state), "start-drain");
+		assert.equal(projectChildLifecycle({ type: "agent_settled" }, false, state), "start-drain");
+		assert.equal(projectChildLifecycle({ type: "message_update" }, false, state), "none");
 	});
 
 	it("cancels the final drain on a plain agent_end", () => {

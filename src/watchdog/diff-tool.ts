@@ -75,13 +75,9 @@ function validatePath(value: string | undefined): string | undefined {
 
 function resolveRange(baseline: WatchdogDiffBaseline, range: string): string {
 	const parts = range.split(/(\.{2,})/);
-	if (parts.length !== 3 || (parts[1] !== ".." && parts[1] !== "...")) {
-		throw new Error("watchdog_diff range must be A..B or A...B.");
-	}
+	if (parts.length !== 3 || (parts[1] !== ".." && parts[1] !== "...")) throw new Error("watchdog_diff range must be A..B or A...B.");
 	function resolveCommit(ref: string): string {
-		if (!ref || ref.startsWith("-") || /[:\s\0]/.test(ref)) {
-			throw new Error("Invalid watchdog_diff range endpoint.");
-		}
+		if (!ref || ref.startsWith("-") || /[:\s\0]/.test(ref)) throw new Error("Invalid watchdog_diff range endpoint.");
 		const pinned = ref.replace(/^(?:HEAD|@)(?=[~^]|$)/, baseline.ref);
 		const result = runGit(baseline.root, ["rev-parse", "--verify", "--end-of-options", `${pinned}^{commit}`]);
 		if (!result.ok) throw new Error(`Cannot resolve commit: ${ref}`);

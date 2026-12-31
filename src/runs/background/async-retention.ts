@@ -14,6 +14,7 @@ import { ACTIVE_RUN_INDEX_DIR } from "./active-run-index.ts";
 import { encodeIndexSegment } from "./index-segment.ts";
 import { reconcileAsyncRun } from "./stale-run-reconciler.ts";
 import { recoveryDescriptorPath, runLaunchDir } from "../shared/run-launch-folder.ts";
+import { isRecord } from "../../shared/is-record.ts";
 
 const ASYNC_RETENTION_DAYS = 30;
 export const ASYNC_RETENTION_BATCH_SIZE = 100;
@@ -619,10 +620,6 @@ function increment(record: Record<string, number>, key: string): void {
 
 
 class RetentionCancelledError extends Error {}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function safeRelative(relative: string): boolean {
 	return relative.length > 0 && !path.isAbsolute(relative) && !relative.split(path.sep).includes("..");

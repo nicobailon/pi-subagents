@@ -1783,6 +1783,6 @@ describe("subagents-inspect-rpc command", { skip: !available ? "slash-commands.t
 		const { ctx, widgetCalls, notifications } = makeInspectCtx("tui");
 		await commands.get("subagents-inspect-rpc")!.handler("req-tui run-itest-tui", ctx);
 		assert.equal(widgetCalls.length, 0);
-		assert.match(notifications[0] ?? "", /RPC surfaces/);
+		assert.match(notifications[0] ?? "", /for RPC hosts/);
 	});
 });

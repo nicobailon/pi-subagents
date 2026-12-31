@@ -18,7 +18,7 @@ import {
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import { findModelInfo, toModelInfo } from "../shared/model-info.ts";
 import { shortenPath } from "../shared/formatters.ts";
-import { canRenderComponents } from "../shared/extension-context.ts";
+import { canRenderComponents, isStaleExtensionContextError } from "../shared/extension-context.ts";
 import { listAsyncRuns, formatAsyncRunProgressLabel, type AsyncRunSummary } from "../runs/background/async-status.ts";
 import { encodeInspectReply, handleInspectRpcArgs, INSPECT_WIDGET_KEY } from "../runs/background/inspect-rpc.ts";
 import { listScheduledRunSummaries } from "../runs/background/scheduled-runs.ts";
@@ -146,6 +146,10 @@ const makeProviderCompletions = (state: SubagentState) => (prefix: string) => {
 		.filter((provider) => provider.startsWith(prefix))
 		.map((provider) => ({ value: provider, label: provider }));
 };
+
+const nameCompletions = (prefix: string, names: () => readonly string[]) => prefix.includes(" ") ? null : names()
+	.filter((name) => name.startsWith(prefix))
+	.map((name) => ({ value: name, label: name }));
 
 function sendSlashText(pi: ExtensionAPI, text: string): void {
 	pi.sendMessage({ customType: SLASH_TEXT_RESULT_TYPE, content: text, display: true, details: SLASH_TEXT_VIEW_ONLY_DETAILS });
@@ -333,21 +337,23 @@ class SubagentsStopSelector implements Component {
 	}
 }
 
-function parseSingleRequiredArg(args: string, usage: string): { ok: true; value: string } | { ok: false; message: string } {
-	const parts = args.trim().split(/\s+/).filter(Boolean);
-	if (parts.length !== 1) return { ok: false, message: usage };
-	return { ok: true, value: parts[0]! };
+/** Runs a command that takes exactly one argument, showing `status` while it works, and posts the lines it returns. */
+async function runSingleArgCommand(pi: ExtensionAPI, ctx: ExtensionContext, args: string, usage: string, status: string, run: (value: string) => Promise<string[]>): Promise<void> {
+	const [value, ...extra] = args.trim().split(/\s+/);
+	if (!value || extra.length > 0) {
+		ctx.ui.notify(usage, "error");
+		return;
+	}
+	try {
+		await withSlashStatus(ctx, `${status} ${value}…`, async () => sendSlashText(pi, (await run(value)).join("\n")));
+	} catch (error) {
+		ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+	}
 }
 
 function getProfileWorkerModel(profile: { subagents?: { agentOverrides?: Record<string, { model?: string }> } }): string | undefined {
 	const model = profile.subagents?.agentOverrides?.worker?.model;
 	return typeof model === "string" && model.trim() ? model.trim() : undefined;
-}
-
-function isStaleExtensionContextError(error: unknown): boolean {
-	return error instanceof Error
-		&& (error.message.includes("This extension ctx is stale")
-			|| error.message.includes("Extension context no longer active"));
 }
 
 function slashHasUI(ctx: ExtensionContext): boolean | undefined {
@@ -703,10 +709,6 @@ export function registerSlashCommands(
 			if (!state.baseCwd) { ctx.ui.notify("Subagent session cwd is not initialized yet", "error"); return; }
 			const discovered = discoverSlashAgents(pi, state.baseCwd, "both");
 			const resolvedAgent = resolveDiscoveredAgent(agentName, discovered);
-			if (resolvedAgent.diagnostic) {
-				ctx.ui.notify(`Agent '${agentName}' has invalid configuration: ${resolvedAgent.diagnostic.error}`, "error");
-				return;
-			}
 			if (resolvedAgent.error || !resolvedAgent.agent) {
 				ctx.ui.notify(resolvedAgent.error ?? formatUnknownAgentError(agentName, discovered.unknownAgentDiagnosticContext), "error");
 				return;
@@ -750,7 +752,7 @@ export function registerSlashCommands(
 		description: "Host integration bridge: answer an async child inspection request with a correlated widget payload (no model turn)",
 		handler: async (args, ctx) => {
 			if (ctx.mode === "tui") {
-				ctx.ui.notify(`Inspection replies are emitted only on RPC surfaces. Use /subagents fleet or ${toolCall("subagent_status", { view: "transcript" })} interactively.`, "info");
+				ctx.ui.notify(`This command is for RPC hosts. Use /subagents fleet or ${toolCall("subagent_status", { view: "transcript" })} here.`, "info");
 				return;
 			}
 			if (!ctx.hasUI) return;
@@ -765,9 +767,7 @@ export function registerSlashCommands(
 
 	commands.set("guide", {
 		description: "Show a packaged subagents guide topic",
-		getArgumentCompletions: (prefix) => prefix.includes(" ") ? null : SUBAGENT_GUIDE_TOPICS
-			.filter((topic) => topic.startsWith(prefix))
-			.map((topic) => ({ value: topic, label: topic })),
+		getArgumentCompletions: (prefix) => nameCompletions(prefix, () => SUBAGENT_GUIDE_TOPICS),
 		handler: async (args, ctx) => {
 			const topic = args.trim();
 			if (topic.includes(" ")) {
@@ -977,55 +977,37 @@ export function registerSlashCommands(
 
 	commands.set("load-profile", {
 		description: "Load a subagent profile into ~/.pi/agent/settings.json",
-		getArgumentCompletions: (prefix) => {
-			if (prefix.includes(" ")) return null;
-			return listSubagentProfiles()
-				.filter((name) => name.startsWith(prefix))
-				.map((name) => ({ value: name, label: name }));
-		},
-		handler: async (args, ctx) => {
-			const parsed = parseSingleRequiredArg(args, "Usage: /subagents load-profile <name>");
-			if (parsed.ok === false) {
-				ctx.ui.notify(parsed.message, "error");
-				return;
-			}
-			try {
-				await withSlashStatus(ctx, `Loading profile ${parsed.value}…`, async () => {
-					const { profile } = readSubagentProfile(parsed.value);
-					const workerModel = getProfileWorkerModel(profile);
-					const result = applySubagentProfile(parsed.value);
-					const lines = [
-						`Loaded subagent profile: ${parsed.value}`,
-						`Profile: ${result.filePath}`,
-						`Updated: ${result.settingsPath}`,
-					];
+		getArgumentCompletions: (prefix) => nameCompletions(prefix, listSubagentProfiles),
+		handler: (args, ctx) => runSingleArgCommand(pi, ctx, args, "Usage: /subagents load-profile <name>", "Loading profile", async (name) => {
+			const workerModel = getProfileWorkerModel(readSubagentProfile(name).profile);
+			const result = applySubagentProfile(name);
+			const lines = [
+				`Loaded subagent profile: ${name}`,
+				`Profile: ${result.filePath}`,
+				`Updated: ${result.settingsPath}`,
+			];
 
-					if (workerModel && typeof pi.setModel === "function" && typeof ctx.modelRegistry?.find === "function" && typeof ctx.modelRegistry?.getAvailable === "function") {
-						const shouldSwitch = await ctx.ui.confirm(
-							"",
-							`Profile loaded. Also switch this session to the profile worker model?\n\n${workerModel}`,
-						);
-						if (shouldSwitch) {
-							const modelInfo = findModelInfo(workerModel, ctx.modelRegistry.getAvailable().map(toModelInfo));
-							const model = modelInfo ? ctx.modelRegistry.find(modelInfo.provider, modelInfo.id) : undefined;
-							if (!modelInfo || !model) {
-								lines.push(`Could not switch current session model: '${workerModel}' is not available in the current model registry.`);
-							} else {
-								const success = await pi.setModel(model);
-								if (success) lines.push(`Current session model switched to: ${modelInfo.fullId}`);
-								else lines.push(`Could not switch current session model to '${workerModel}': no API key or provider access is available.`);
-							}
-						}
-					} else if (workerModel) {
-						lines.push(`Profile worker model: ${workerModel}`);
+			if (workerModel && typeof pi.setModel === "function" && typeof ctx.modelRegistry?.find === "function" && typeof ctx.modelRegistry?.getAvailable === "function") {
+				const shouldSwitch = await ctx.ui.confirm(
+					"",
+					`Profile loaded. Also switch this session to the profile worker model?\n\n${workerModel}`,
+				);
+				if (shouldSwitch) {
+					const modelInfo = findModelInfo(workerModel, ctx.modelRegistry.getAvailable().map(toModelInfo));
+					const model = modelInfo ? ctx.modelRegistry.find(modelInfo.provider, modelInfo.id) : undefined;
+					if (!modelInfo || !model) {
+						lines.push(`Could not switch current session model: '${workerModel}' is not available in the current model registry.`);
+					} else {
+						const success = await pi.setModel(model);
+						if (success) lines.push(`Current session model switched to: ${modelInfo.fullId}`);
+						else lines.push(`Could not switch current session model to '${workerModel}': no API key or provider access is available.`);
 					}
-
-					sendSlashText(pi, lines.join("\n"));
-				});
-			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+				}
+			} else if (workerModel) {
+				lines.push(`Profile worker model: ${workerModel}`);
 			}
-		},
+			return lines;
+		}),
 	});
 
 	commands.set("refresh-provider-models", {
@@ -1035,101 +1017,64 @@ export function registerSlashCommands(
 			const trimmed = args.trim();
 			const force = /(?:^|\s)--force$/.test(trimmed) || /(?:^|\s)force$/.test(trimmed);
 			const withoutForce = trimmed.replace(/(?:^|\s)(?:--force|force)$/, "").trim();
-			const parsed = parseSingleRequiredArg(withoutForce, "Usage: /subagents refresh-provider-models <provider> [--force]");
-			if (parsed.ok === false) {
-				ctx.ui.notify(parsed.message, "error");
-				return;
-			}
-			try {
-				await withSlashStatus(ctx, `Refreshing provider models for ${parsed.value}…`, async () => {
-					const result = await refreshProviderModelCatalog(pi, ctx, parsed.value, { force, maxAgeDays: DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS });
-					const lines = [
-						"Provider model catalog",
-						`Provider: ${parsed.value}`,
-						`Status: ${result.reused ? "fresh cache reused" : "refreshed"}`,
-						`File: ${result.filePath}`,
-						`Models: ${result.catalog.models.length}`,
-						`Refreshed at: ${result.catalog.refreshedAt}`,
-					];
-					if (result.heuristicFallbackCount > 0) {
-						lines.push(`Warning: ${result.heuristicFallbackCount} model${result.heuristicFallbackCount === 1 ? " was" : "s were"} classified with name heuristics fallback.`);
-					}
-					sendSlashText(pi, lines.join("\n"));
-				});
-			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
-			}
+			await runSingleArgCommand(pi, ctx, withoutForce, "Usage: /subagents refresh-provider-models <provider> [--force]", "Refreshing provider models for", async (provider) => {
+				const result = await refreshProviderModelCatalog(pi, ctx, provider, { force, maxAgeDays: DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS });
+				const lines = [
+					"Provider model catalog",
+					`Provider: ${provider}`,
+					`Status: ${result.reused ? "fresh cache reused" : "refreshed"}`,
+					`File: ${result.filePath}`,
+					`Models: ${result.catalog.models.length}`,
+					`Refreshed at: ${result.catalog.refreshedAt}`,
+				];
+				if (result.heuristicFallbackCount > 0) {
+					lines.push(`Warning: ${result.heuristicFallbackCount} model${result.heuristicFallbackCount === 1 ? " was" : "s were"} classified with name heuristics fallback.`);
+				}
+				return lines;
+			});
 		},
 	});
 
 	commands.set("generate-profiles", {
 		description: "Generate <provider>.quota and <provider>.quality subagent profiles",
 		getArgumentCompletions: makeProviderCompletions(state),
-		handler: async (args, ctx) => {
-			const parsed = parseSingleRequiredArg(args, "Usage: /subagents generate-profiles <provider>");
-			if (parsed.ok === false) {
-				ctx.ui.notify(parsed.message, "error");
-				return;
+		handler: (args, ctx) => runSingleArgCommand(pi, ctx, args, "Usage: /subagents generate-profiles <provider>", "Generating profiles for", async (provider) => {
+			const result = await generateProfilesForProvider(pi, ctx, provider, { maxAgeDays: DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS });
+			const lines = [
+				"Generated subagent profiles",
+				`Provider: ${provider}`,
+				`Catalog: ${result.catalogPath}`,
+				`Quota: ${result.quotaPath}`,
+				`  cheap=${result.quotaModels.cheap}`,
+				`  medium=${result.quotaModels.medium}`,
+				`  strong=${result.quotaModels.strong}`,
+				`Quality: ${result.qualityPath}`,
+				`  cheap=${result.qualityModels.cheap}`,
+				`  medium=${result.qualityModels.medium}`,
+				`  strong=${result.qualityModels.strong}`,
+			];
+			if (result.selectedHeuristicFallbackCount > 0) {
+				lines.push(`Warning: generated profiles depend on heuristic-only classification for ${result.selectedHeuristicFallbackCount} selected model${result.selectedHeuristicFallbackCount === 1 ? "" : "s"}.`);
+			} else if (result.heuristicFallbackCount > 0) {
+				lines.push(`Warning: provider catalog still contains ${result.heuristicFallbackCount} heuristic-classified model${result.heuristicFallbackCount === 1 ? "" : "s"}.`);
 			}
-			try {
-				await withSlashStatus(ctx, `Generating profiles for ${parsed.value}…`, async () => {
-					const result = await generateProfilesForProvider(pi, ctx, parsed.value, { maxAgeDays: DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS });
-					const lines = [
-						"Generated subagent profiles",
-						`Provider: ${parsed.value}`,
-						`Catalog: ${result.catalogPath}`,
-						`Quota: ${result.quotaPath}`,
-						`  cheap=${result.quotaModels.cheap}`,
-						`  medium=${result.quotaModels.medium}`,
-						`  strong=${result.quotaModels.strong}`,
-						`Quality: ${result.qualityPath}`,
-						`  cheap=${result.qualityModels.cheap}`,
-						`  medium=${result.qualityModels.medium}`,
-						`  strong=${result.qualityModels.strong}`,
-					];
-					if (result.selectedHeuristicFallbackCount > 0) {
-						lines.push(`Warning: generated profiles depend on heuristic-only classification for ${result.selectedHeuristicFallbackCount} selected model${result.selectedHeuristicFallbackCount === 1 ? "" : "s"}.`);
-					} else if (result.heuristicFallbackCount > 0) {
-						lines.push(`Warning: provider catalog still contains ${result.heuristicFallbackCount} heuristic-classified model${result.heuristicFallbackCount === 1 ? "" : "s"}.`);
-					}
-					sendSlashText(pi, lines.join("\n"));
-				});
-			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
-			}
-		},
+			return lines;
+		}),
 	});
 
 	commands.set("check-profile", {
 		description: "Check whether a saved profile still points to usable models",
-		getArgumentCompletions: (prefix) => {
-			if (prefix.includes(" ")) return null;
-			return listSubagentProfiles()
-				.filter((name) => name.startsWith(prefix))
-				.map((name) => ({ value: name, label: name }));
-		},
-		handler: async (args, ctx) => {
-			const parsed = parseSingleRequiredArg(args, "Usage: /subagents check-profile <name>");
-			if (parsed.ok === false) {
-				ctx.ui.notify(parsed.message, "error");
-				return;
-			}
-			try {
-				await withSlashStatus(ctx, `Checking profile ${parsed.value}…`, async () => {
-					const result = await checkSubagentProfile(pi, ctx, parsed.value);
-					const lines = [
-						"Subagent profile check",
-						`Profile: ${result.profileName}`,
-						`File: ${result.filePath}`,
-						"",
-						...result.results.map((entry) => `${entry.agent} → ${entry.model} — registry ${entry.inRegistry ? "ok" : "missing"}; probe ${entry.probe.status}${entry.probe.message ? ` (${entry.probe.message.split(/\r?\n/, 1)[0]})` : ""}`),
-					];
-					sendSlashText(pi, lines.join("\n"));
-				});
-			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
-			}
-		},
+		getArgumentCompletions: (prefix) => nameCompletions(prefix, listSubagentProfiles),
+		handler: (args, ctx) => runSingleArgCommand(pi, ctx, args, "Usage: /subagents check-profile <name>", "Checking profile", async (name) => {
+			const result = await checkSubagentProfile(pi, ctx, name);
+			return [
+				"Subagent profile check",
+				`Profile: ${result.profileName}`,
+				`File: ${result.filePath}`,
+				"",
+				...result.results.map((entry) => `${entry.agent} → ${entry.model} — registry ${entry.inRegistry ? "ok" : "missing"}; probe ${entry.probe.status}${entry.probe.message ? ` (${entry.probe.message.split(/\r?\n/, 1)[0]})` : ""}`),
+			];
+		}),
 	});
 
 	if (options.watchdogCommand) commands.set("watchdog", options.watchdogCommand);

@@ -12,6 +12,7 @@ import { createAtomicJsonWriter, writePrivateAtomicJson } from "../../shared/ato
 import { childCacheRetentionEnv } from "../../shared/child-cache-retention.ts";
 import { buildEffectiveSystemPrompt } from "../shared/effective-system-prompt.ts";
 import { currentCompletionOwnerId } from "../../shared/completion-owner.ts";
+import { isStaleExtensionContextError } from "../../shared/extension-context.ts";
 import { planChildLaunch, projectChainOutputSchemas, resolveStepBehavior, suppressProgressForReadOnlyTask, type ResolvedStepBehavior } from "../shared/child-launch-plan.ts";
 import { formatHerdrMachineRunnerUnsupported, PLACED_RESTORE_UNSUPPORTED, resolveMachinePlacement } from "../shared/herdr-machine.ts";
 import { REX_LOCAL_MACHINE } from "../shared/rex-machine.ts";
@@ -584,16 +585,8 @@ async function waitForRunnerStartup(startupPath: string, expectedState: RunnerSt
 	return { ok: false, error: `Timed out after ${timeoutMs}ms waiting for the async runner startup state '${expectedState}'.`, startupDidNotProceed: true };
 }
 
-const writePrivateStartupControlJson = createAtomicJsonWriter({ mode: 0o600, ignoreCleanupErrorAfterSuccess: true });
-
-function writeRunnerStartupControl(filePath: string, payload: { action: "ack" | "confirm" | "proceed"; token: string }): void {
-	// Delegate to the shared atomic JSON writer (temp file + rename, retrying
-	// transient Windows EPERM/EBUSY/EACCES locks and cleaning up the temp file
-	// on failure), so the startup handshake gets the same locking resilience as
-	// every other async control/result file. This is exercised by
-	// test/unit/atomic-json.test.ts.
-	writePrivateStartupControlJson(filePath, payload);
-}
+const writeRunnerStartupControl: (filePath: string, payload: { action: "ack" | "confirm" | "proceed"; token: string }) => void
+	= createAtomicJsonWriter({ mode: 0o600, ignoreCleanupErrorAfterSuccess: true });
 
 function runnerIsAlive(pid: number): boolean {
 	try {
@@ -760,10 +753,6 @@ interface SpawnRunnerResult {
 	startupDidNotProceed?: boolean;
 	/** The error is the call's own cwd failing its preflight, not a runner that could not start. */
 	inputRefused?: boolean;
-}
-
-function isStaleExtensionContextError(error: unknown): boolean {
-	return error instanceof Error && /extension ctx is stale|stale after session replacement or reload/i.test(error.message);
 }
 
 export function emitProcessTerminalEvent(ctx: AsyncExecutionContext, proof: unknown): void {

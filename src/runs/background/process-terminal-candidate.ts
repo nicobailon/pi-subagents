@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { writePrivateAtomicJson } from "../../shared/atomic-json.ts";
+import { isRecord } from "../../shared/is-record.ts";
 import type { ProcessInstanceExit } from "../../shared/types.ts";
 
 export interface ProcessTerminalCandidate {
@@ -12,10 +13,6 @@ export interface ProcessTerminalCandidate {
 	sessionFile?: string;
 	revivalLeaseToken?: string;
 	revivalLeaseReleaseAcknowledged?: boolean;
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 export function validProcessInstance(value: unknown, kind?: "runner" | "pi-writer"): value is ProcessInstanceExit {

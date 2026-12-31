@@ -4,7 +4,8 @@ import * as path from "node:path";
 import * as os from "node:os";
 import type { PlacementMachineReference } from "../../shared/types.ts";
 import type { HerdrRunIdentity, HerdrRunSnapshot } from "./herdr-placed-run.ts";
-import type { PlacementCommandOptions, PlacementLaunchRequest, PlacementMachineAccess, PlacementOwnedPane, PlacementPaneHost, PlacementSockets, PlacementStartOptions } from "./placement-host.ts";
+import type { PlacementCommandOptions, PlacementCommandResult, PlacementLaunchRequest, PlacementMachineAccess, PlacementOwnedPane, PlacementPaneHost, PlacementSockets, PlacementStartOptions } from "./placement-host.ts";
+import { herdrPiBridgePipe } from "./herdr-pi-protocol.ts";
 import { getAgentDir } from "../../shared/utils.ts";
 
 /** Where placed runs record their panes. */
@@ -31,8 +32,7 @@ export function readLocalManifestText(runtimeDir: string): string {
 
 /** The bridge endpoint belongs to this run: a socket inside its runtime directory, or the pipe named after the run. */
 function ownsBridgeEndpoint(socketPath: string, runId: string, runtimeDir: string): boolean {
-	const pipe = `\\\\.\\pipe\\pi-subagents-bridge-${runId}`;
-	return process.platform === "win32" ? socketPath === pipe : path.posix.dirname(socketPath) === runtimeDir;
+	return process.platform === "win32" ? socketPath === herdrPiBridgePipe(runId) : path.posix.dirname(socketPath) === runtimeDir;
 }
 
 /** A child's manifest usually lands within 12 s, but a cold Windows start with many extensions needs ~70 s, so Windows waits longer before its pane counts as stuck. */
@@ -40,7 +40,7 @@ const PLACED_MANIFEST_DEADLINE_MS = process.platform === "win32" ? 150_000 : 30_
 export async function discoverPlacedBridgeManifest(access: PlacementMachineAccess, runId: string, runtimeDir: string, missing = "The placed Pi's pi-subagents bridge manifest is not in its runtime directory; the Pi may have exited.", deadlineMs = PLACED_MANIFEST_DEADLINE_MS): Promise<PlacedBridgeManifest> {
 	const deadline = Date.now() + deadlineMs;
 	for (;;) {
-		const result = process.platform === "win32" ? { status: 0 as number | null, stdout: readLocalManifestText(runtimeDir), stderr: "", error: undefined as Error | undefined } : await access.runAsync(access.shellCommand(PLACED_MANIFEST_READ_SCRIPT, [runtimeDir]), { timeout: 5_000, maxBuffer: 64 * 1024 });
+		const result: PlacementCommandResult = process.platform === "win32" ? { status: 0, stdout: readLocalManifestText(runtimeDir), stderr: "" } : await access.runAsync(access.shellCommand(PLACED_MANIFEST_READ_SCRIPT, [runtimeDir]), { timeout: 5_000, maxBuffer: 64 * 1024 });
 		if (result.error) throw new Error(`Remote bridge manifest discovery failed: ${result.error.message}`, { cause: result.error });
 		if (result.status === 0 && result.stdout.trim()) {
 			let value: unknown; try { value = JSON.parse(result.stdout) as unknown; } catch { throw new Error("Remote bridge manifest is malformed."); }
