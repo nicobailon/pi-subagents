@@ -3,12 +3,13 @@ import * as path from "node:path";
 import { createHash } from "node:crypto";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { writePrivateAtomicJson } from "../shared/atomic-json.ts";
+import { FileLeaseBusyError } from "../shared/file-lease.ts";
 import { PROMPT_REDACTED } from "../shared/utils.ts";
 import type { AcceptanceLedgerStatus, Details, SubagentRunMode } from "../shared/types.ts";
 import { validateMissionLaunch } from "./actions.ts";
 import { ACTIVE_WORKFLOW_CHILD_STATUSES } from "./types.ts";
 import type { MissionArtifact, MissionRecord, MissionRunLink, MissionRunMode, MissionStatus, MissionStoreConfig, MissionStoreLocation } from "./types.ts";
-import { createMission, MissionNotFoundError, missionRecordPath, readMission, resolveMissionStoreLocation, updateMission, validateMissionId } from "./store.ts";
+import { AUTOMATIC_MISSION_UPDATE_WAIT_MS, createMission, MissionNotFoundError, missionRecordPath, readMission, resolveMissionStoreLocation, updateMission, validateMissionId } from "./store.ts";
 
 export const MISSION_BINDING_FILE = "mission.json";
 
@@ -194,14 +195,31 @@ export function attachMissionToLaunchResult(input: {
 	binding: MissionLaunchBinding;
 	result: AgentToolResult<Details>;
 }): AgentToolResult<Details> {
+	const asyncDir = input.result.details.asyncDir;
+	// A record held by another process for the whole wait must not turn a launch that already started into a failure.
+	const busyRecord = (error: FileLeaseBusyError): AgentToolResult<Details> => ({
+		...input.result,
+		details: {
+			...input.result.details,
+			missionId: input.binding.missionId,
+			missionPath: missionRecordPath(input.binding.location, input.binding.missionId),
+			missionWarning: `Mission ${input.binding.missionId} does not record this launch yet: ${error.message}${asyncDir ? " The run is recorded in it when it finishes." : ""}`,
+		},
+	});
 	const runId = input.result.details.runId ?? input.result.details.asyncId;
 	if (!runId) {
-		const mission = toolResultIsError(input.result)
-			? updateMission(input.binding.location, input.binding.missionId, (current) => ({
-					status: current.runs.some((run) => run.status === "active" || run.status === "queued" || run.status === "running") ? "active" : "failed",
-					...(firstText(input.result) ? { summary: firstText(input.result)! } : {}),
-				}))
-			: readMission(input.binding.location, input.binding.missionId);
+		let mission: MissionRecord;
+		try {
+			mission = toolResultIsError(input.result)
+				? updateMission(input.binding.location, input.binding.missionId, (current) => ({
+						status: current.runs.some((run) => run.status === "active" || run.status === "queued" || run.status === "running") ? "active" : "failed",
+						...(firstText(input.result) ? { summary: firstText(input.result)! } : {}),
+					}), new Date(), AUTOMATIC_MISSION_UPDATE_WAIT_MS)
+				: readMission(input.binding.location, input.binding.missionId);
+		} catch (error) {
+			if (error instanceof FileLeaseBusyError) return busyRecord(error);
+			throw error;
+		}
 		return {
 			...input.result,
 			details: {
@@ -225,23 +243,25 @@ export function attachMissionToLaunchResult(input: {
 		...(runStatus !== "active" ? { completedAt: startedAt } : {}),
 		...(usage ? { usage } : {}),
 	};
-	let mission = updateMission(input.binding.location, input.binding.missionId, (current) => ({
-		status: missionStatusForRun(current, runId, runStatus, missionAcceptanceStatus(input.result.details.results), input.binding.autoCreated),
-		addRuns: [run],
-		addArtifacts: artifactsForResult(input.result),
-		...(firstText(input.result) && runStatus !== "active" ? { summary: firstText(input.result)! } : {}),
-		...(input.result.details.results.length === 1 && input.result.details.results[0]?.acceptance ? { acceptance: input.result.details.results[0].acceptance } : {}),
-	}));
-	if (input.result.details.asyncDir) {
-		writeMissionAsyncBinding(input.result.details.asyncDir, input.binding);
-		const statusPath = path.join(input.result.details.asyncDir, "status.json");
-		if (fs.existsSync(statusPath)) {
+	// The binding goes first: with it, the result watcher's completion sync records the run even if the update below fails.
+	if (asyncDir) writeMissionAsyncBinding(asyncDir, input.binding);
+	let mission: MissionRecord;
+	try {
+		mission = updateMission(input.binding.location, input.binding.missionId, (current) => ({
+			status: missionStatusForRun(current, runId, runStatus, missionAcceptanceStatus(input.result.details.results), input.binding.autoCreated),
+			addRuns: [run],
+			addArtifacts: artifactsForResult(input.result),
+			...(firstText(input.result) && runStatus !== "active" ? { summary: firstText(input.result)! } : {}),
+			...(input.result.details.results.length === 1 && input.result.details.results[0]?.acceptance ? { acceptance: input.result.details.results[0].acceptance } : {}),
+		}), new Date(), AUTOMATIC_MISSION_UPDATE_WAIT_MS);
+		const statusPath = asyncDir ? path.join(asyncDir, "status.json") : undefined;
+		if (asyncDir && statusPath && fs.existsSync(statusPath)) {
 			try {
 				const status = JSON.parse(fs.readFileSync(statusPath, "utf-8")) as { state?: unknown; steps?: unknown };
 				if (typeof status.state === "string" && !["queued", "running"].includes(status.state)) {
 					mission = syncMissionFromAsyncCompletion({
 						runId,
-						asyncDir: input.result.details.asyncDir,
+						asyncDir,
 						mode: input.result.details.mode,
 						state: status.state,
 						// A run that finished before this launch result was attached keeps its acceptance in the status steps.
@@ -250,9 +270,13 @@ export function attachMissionToLaunchResult(input: {
 					}) ?? mission;
 				}
 			} catch (error) {
+				if (error instanceof FileLeaseBusyError) throw error;
 				throw new Error(`Failed to reconcile mission from terminal async status '${statusPath}': ${error instanceof Error ? error.message : String(error)}`);
 			}
 		}
+	} catch (error) {
+		if (error instanceof FileLeaseBusyError) return busyRecord(error);
+		throw error;
 	}
 	const lastTextIndex = input.result.content.findLastIndex((item) => item.type === "text");
 	const hasStructuredOutput = input.result.details.results.some((child) => child.structuredOutputPath !== undefined);
@@ -378,7 +402,7 @@ export function syncMissionFromAsyncCompletion(value: unknown): MissionRecord | 
 				heartbeat: { status: workflowChildStatus, ...(summary ? { message: summary } : {}) },
 			}] } : {}),
 			...(summary ? { summary } : {}),
-		}));
+		}), new Date(), AUTOMATIC_MISSION_UPDATE_WAIT_MS);
 	} catch (error) {
 		if (!(error instanceof MissionNotFoundError)) throw error;
 		const reason = "mission-record-missing";

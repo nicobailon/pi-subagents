@@ -463,18 +463,22 @@ export function listMissions(location: MissionStoreLocation): MissionListResult 
 	return { records, warnings };
 }
 
+/** How long an update Pi makes by itself after a launch waits for another process's update; actions wait 200 ms. */
+export const AUTOMATIC_MISSION_UPDATE_WAIT_MS = 2_000;
+
 /**
  * Read, change and write one mission under its record lease, so writers in other Pi processes cannot lose
  * each other's changes. Pass a function when the update depends on the record: it runs on the latest record
- * inside the lease, so it must not call updateMission itself.
+ * inside the lease, so it must not call updateMission itself. Throws FileLeaseBusyError when another process
+ * held the lease for all of `waitMs` (200 ms by default).
  */
-export function updateMission(location: MissionStoreLocation, missionId: string, update: MissionUpdateInput | ((current: MissionRecord) => MissionUpdateInput), now = new Date(), retainTerminal = location.retainTerminal ?? DEFAULT_TERMINAL_MISSION_RETENTION): MissionRecord {
+export function updateMission(location: MissionStoreLocation, missionId: string, update: MissionUpdateInput | ((current: MissionRecord) => MissionUpdateInput), now = new Date(), waitMs?: number): MissionRecord {
 	if (!fs.existsSync(location.missionDir)) throw new MissionNotFoundError(missionId, location);
 	const updated = withFileLease(missionRecordPath(location, missionId), () => {
 		const current = readMission(location, missionId);
 		return writeMission(location, applyMissionUpdate(current, typeof update === "function" ? update(current) : update, now));
-	});
-	if (TERMINAL_MISSION_STATUSES.has(updated.status)) pruneTerminalMissions(location, retainTerminal);
+	}, waitMs);
+	if (TERMINAL_MISSION_STATUSES.has(updated.status)) pruneTerminalMissions(location, location.retainTerminal ?? DEFAULT_TERMINAL_MISSION_RETENTION);
 	return updated;
 }
 
