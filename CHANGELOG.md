@@ -5,12 +5,14 @@
 ### Added
 
 - Children can follow the parent session's thinking level. Set `subagents.defaultThinking`, an agent's `agentOverrides.<name>.thinking` or its `thinking` frontmatter to `"inherit"`, and each child starts at the level the parent has when it launches it. Before, a child with no level of its own started at Pi's saved default, so switching the parent to `xhigh` or `medium` did not change the children it launched next. Running and resumed children keep their level, and `maxThinking` still applies. The `/subagents` thinking picker offers `inherit`; its first choice, which clears the setting, is now called `Default`. Extensions that use preflight can pass `parentThinking`. See [models](docs/models.md#thinking-level-defaults). Thanks to [@samueldotfr](https://github.com/samueldotfr) for the request (#3602).
+
 ### Changed
 
 - Reopening a session no longer rechecks the status files of finished non-workflow runs when looking for interrupted workflows to resume. Workflow recovery still rechecks eligible runs before claiming them. Thanks to [@Coder-Sang](https://github.com/Coder-Sang) for #3598.
 
 ### Fixed
 
+- If you pressed `Esc` while a background result was waiting for the parent to finish its current step, the result was missing from the conversation. When the session was next opened, it arrived as a wake that told the parent to resume the task you had stopped. It is now added to the session right after `Esc`, without a wake, as results that arrive after `Esc` already were. Thanks to [@tuschla](https://github.com/tuschla) (#3616).
 - Resuming a background run right after it reported its result could fail with "Async run '…' has 0 running children. Provide index to choose one.", because the run's status still said running for a moment while it finished. A single-child run now resumes in that moment, a run of several children asks for an index as a finished run does, and a stopped or not yet started child gets the reason it cannot be resumed.
 - The bundled `undici`, the HTTP client that background runs use, is now 8.14.1, a release that fixes thirteen published vulnerabilities. Thanks to [@dzervas](https://github.com/dzervas) for the report (#3591).
 - A `./` or `../` extension path in Pi settings (`agentOverrides`, `agentOverridesByProvider`, `defaultExtensions` and `defaultSubagentOnlyExtensions`) was resolved from the launch directory, so a child could fail to start. It is now resolved from the directory of the settings file that declares it, as agent frontmatter paths are resolved from the agent file. If you wrote such a path relative to the project root in `.pi/settings.json`, add one `../` level; otherwise the extension is not loaded, and the child reports it only when its `tools` list names a tool from it. Thanks to [@argium](https://github.com/argium) for the report (#3582) and [@kolinabir](https://github.com/kolinabir) for the fix (#3596).

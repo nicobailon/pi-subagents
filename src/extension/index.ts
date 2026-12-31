@@ -1188,7 +1188,11 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		completionNotifier.messageStarted(event.message);
 	});
 
+	pi.on("message_end", (event) => completionNotifier.messageEnded(event.message));
+
 	pi.on("agent_settled", () => {
+		// Esc also empties Pi's queue, including wakes that had not started (earendil-works/pi#9886).
+		if (parentWake.isHeld()) completionNotifier.appendQueuedWakes();
 		resumeWidgetsAfterCompaction();
 		programStatus.agentSettled();
 	});
