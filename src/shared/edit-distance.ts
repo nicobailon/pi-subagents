@@ -15,12 +15,14 @@ export function editDistance(left: string, right: string): number {
 }
 
 export function hasSingleAdjacentTransposition(left: string, right: string): boolean {
-	if (left.length !== right.length) return false;
-	const mismatch = [...left].findIndex((character, index) => character !== right[index]);
+	const leftChars = [...left];
+	const rightChars = [...right];
+	if (leftChars.length !== rightChars.length) return false;
+	const mismatch = leftChars.findIndex((character, index) => character !== rightChars[index]);
 	return mismatch >= 0
-		&& left[mismatch] === right[mismatch + 1]
-		&& left[mismatch + 1] === right[mismatch]
-		&& left.slice(mismatch + 2) === right.slice(mismatch + 2);
+		&& leftChars[mismatch] === rightChars[mismatch + 1]
+		&& leftChars[mismatch + 1] === rightChars[mismatch]
+		&& leftChars.slice(mismatch + 2).every((character, index) => character === rightChars[mismatch + 2 + index]);
 }
 
 /** The closest candidate that is a likely typo of `requested`, compared case-insensitively. */
