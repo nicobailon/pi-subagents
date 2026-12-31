@@ -78,7 +78,12 @@ function resolveRange(baseline: WatchdogDiffBaseline, range: string): string {
 	if (parts.length !== 3 || (parts[1] !== ".." && parts[1] !== "...")) throw new Error("watchdog_diff range must be A..B or A...B.");
 	function resolveCommit(ref: string): string {
 		if (!ref || ref.startsWith("-") || /[:\s\0]/.test(ref)) throw new Error("Invalid watchdog_diff range endpoint.");
-		const pinned = ref.replace(/^(?:HEAD|@)(?=[~^]|$)/, baseline.ref);
+		const name = ref.split(/[~^]/, 1)[0]!;
+		// Git also reaches the live HEAD through @{...} reflog/upstream syntax, other letter cases, and worktree-qualified HEADs.
+		if (ref.includes("@{") || (name !== "HEAD" && /^(?:(?:main-worktree|worktrees\/[^/]+)\/)?head$/i.test(name))) {
+			throw new Error(`watchdog_diff range endpoint '${ref}' is resolved from the live HEAD or a reflog. Use HEAD (pinned at reviewer launch), a branch, or a commit SHA.`);
+		}
+		const pinned = name === "HEAD" || name === "@" ? `${baseline.ref}${ref.slice(name.length)}` : ref;
 		const result = runGit(baseline.root, ["rev-parse", "--verify", "--end-of-options", `${pinned}^{commit}`]);
 		if (!result.ok) throw new Error(`Cannot resolve commit: ${ref}`);
 		return result.stdout.trim();

@@ -132,6 +132,24 @@ describe("watchdog diff tool", () => {
 		assert.equal(await run(tool, { range }), before);
 	});
 
+	it("pins every HEAD spelling to reviewer-launch HEAD and refuses spellings Git resolves from the live HEAD or a reflog", async () => {
+		const base = git("rev-parse", "HEAD").trim();
+		fs.writeFileSync(path.join(repo, "README.md"), "reviewed\n");
+		git("commit", "-qam", "reviewed");
+		git("branch", "side");
+		const baseline = captureWatchdogDiffBaseline(repo)!;
+		const tool = createWatchdogDiffTool(baseline, "reviewer");
+		fs.writeFileSync(path.join(repo, "README.md"), "another session\n");
+		git("commit", "-qam", "another session");
+
+		for (const head of ["HEAD", "@", "HEAD~0", "HEAD^0", "@~0", "HEAD^{}"]) {
+			assert.equal((await run(tool, { range: `${base}..${head}` })).split("\n")[0], `Committed range: ${base}..${baseline.ref}`, head);
+		}
+		for (const head of ["HEAD@{0}", "@{0}", "@{-1}", "@{u}", "side@{0}", "head", "Head~0", "main-worktree/HEAD", "worktrees/x/head"]) {
+			await assert.rejects(run(tool, { range: `${base}..${head}` }), /is resolved from the live HEAD or a reflog/, head);
+		}
+	});
+
 	it("rejects invalid or unresolved ranges and keeps the session watchdog baseline-only", async () => {
 		const baseline = captureWatchdogDiffBaseline(repo)!;
 		const tool = createWatchdogDiffTool(baseline, "reviewer");
