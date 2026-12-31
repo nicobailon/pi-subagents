@@ -4,7 +4,7 @@
 
 ### Changed
 
-- **Breaking:** Type `/subagents ` to browse management commands in Pi. Replace the first hyphen in commands like `/subagents-fleet` with a space (`/subagents fleet`), and use `/subagents cost` instead of `/subagent-cost`. The agent picker still opens with `/subagents`; use `/subagents admin <agent> [action]` instead of `/subagents <agent> [action]`. `/run`, `/prompt-workflow` and the `/subagents-inspect-rpc` host bridge are unchanged. Thanks to [@xuqianhui1001](https://github.com/xuqianhui1001) for #3624.
+- **Breaking:** pi-subagents' 16 management commands filled Pi's `/` menu. They are now under one command: type `/subagents ` to browse them. In the old names, replace the first hyphen with a space (`/subagents-fleet` is now `/subagents fleet`), and use `/subagents cost` instead of `/subagent-cost`. `/subagents` still opens the agent picker; use `/subagents admin <agent> [action]` instead of `/subagents <agent> [action]`. The old names are gone, so Pi sends one you type to the model as an ordinary message. `/prompt-workflow` no longer runs a prompt file named `subagents.md`. `/run`, `/prompt-workflow` and the `/subagents-inspect-rpc` host bridge keep their names. Thanks to [@xuqianhui1001](https://github.com/xuqianhui1001) for #3624.
 - Reopening a session no longer rechecks the status files of finished non-workflow runs when looking for interrupted workflows to resume. Workflow recovery still rechecks eligible runs before claiming them. Thanks to [@Coder-Sang](https://github.com/Coder-Sang) for #3598.
 
 ### Fixed

@@ -614,7 +614,11 @@ function subagentsCommand(commands: ReadonlyMap<string, SlashCommand>): SlashCom
 		async getArgumentCompletions(prefix) {
 			const input = prefix.trimStart();
 			const separator = input.search(/\s/);
-			if (separator < 0) return items.filter((item) => item.value.startsWith(input));
+			if (separator < 0) {
+				const matches = items.filter((item) => item.value.startsWith(input));
+				// While a menu is open, Enter only inserts the selection; a name typed in full should run.
+				return matches.length === 1 && matches[0]!.value === input ? null : matches;
+			}
 			const name = input.slice(0, separator);
 			const args = input.slice(separator).trimStart();
 			const matches = await commands.get(name)?.getArgumentCompletions?.(args);

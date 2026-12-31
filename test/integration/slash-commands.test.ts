@@ -760,6 +760,9 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 	});
 
 	it("opens the picker by default and addresses agents named like commands through admin", async () => {
+		const complete = createSlashHarness(undefined, createState(os.tmpdir())).commands.get("subagents")!.getArgumentCompletions!;
+		assert.deepEqual((await complete("fle"))?.map((item) => item.value), ["fleet"]);
+		assert.equal(await complete("fleet"), null, "a name typed in full leaves no menu, so Enter runs it");
 		await withTempProject("pi-slash-admin-", async (root) => {
 			fs.writeFileSync(path.join(root, ".pi", "agents", "stop.md"), "---\nname: stop\ndescription: Test agent\n---\nTest prompt.\n");
 			const { commands, sent } = createSlashHarness(undefined, createState(root));
