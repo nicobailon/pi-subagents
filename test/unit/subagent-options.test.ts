@@ -8,9 +8,11 @@ import { describe, it } from "node:test";
 import { SubagentOptionParams } from "../../src/extension/schemas.ts";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { coreFronts } from "../../src/extension/core-tools.ts";
+import { rareFronts } from "../../src/extension/rare-tools.ts";
 import { flattenSubagentToolOptions } from "../../src/extension/subagent-options.ts";
 import { resolveDisabledFeatureSurface } from "../../src/shared/disabled-features.ts";
 import { SUBAGENT_CHILD_ENV } from "../../src/runs/shared/child-runtime-config.ts";
+import { frontsWithRecorder } from "../support/fronts-recorder.ts";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -64,6 +66,7 @@ describe("subagent tool options", () => {
 
 	it("refuses options keys it does not know and options values of the wrong type", () => {
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { acceptence: "checked" } }), /options must not have additional properties/);
+		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { acceptence: "null" } }), /options must not have additional properties/);
 		assert.throws(() => flattenSubagentToolOptions({ action: "status", options: { lines: 0 } }), /options\.lines must be >= 1/);
 		assert.throws(() => flattenSubagentToolOptions({ action: "status", options: [] }), /options must be an object/);
 	});
@@ -97,6 +100,132 @@ describe("subagent tool options", () => {
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", contxt: "fork" }), { message: "subagent: unknown field(s) 'contxt'" });
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", worktree: "yes" }), { message: /^subagent: 'worktree' must be boolean \(got "yes"\)\.$/ });
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", context: "forked" }), { message: /^subagent: 'context' must be equal to one of the allowed values/ });
+	});
+
+	it("strips exact \"null\" placeholders before Pi validation and lowers calls as if omitted (#3285)", async () => {
+		const fronts = coreFronts();
+		const run = async (name: string, raw: Record<string, unknown>) => {
+			const { tools, requests } = frontsWithRecorder(fronts);
+			const tool = tools.get(name)!;
+			const prepared = tool.prepare!(raw) as Record<string, unknown>;
+			const front = fronts.find((candidate) => candidate.name === name)!;
+			const validated = validateToolArguments({ name: front.name, description: front.description, parameters: front.parameters }, { type: "toolCall", id: "glm", name, arguments: prepared });
+			await tool("glm", validated, undefined, undefined, {});
+			return { prepared, validated, requests };
+		};
+
+		const single = await run("subagent", {
+			agent: "worker", task: "scan the repo", tasks: "null", cwd: "null", model: "null", context: "null",
+			worktree: "null", output: "null", label: "null", timeoutMs: "null", async: "null", options: "null",
+		});
+		assert.deepEqual(single.prepared, { agent: "worker", task: "scan the repo" });
+		assert.deepEqual(single.validated, { agent: "worker", task: "scan the repo" });
+		assert.deepEqual(single.requests, [{ agent: "worker", task: "scan the repo" }]);
+
+		const parallel = await run("subagent", {
+			agent: "null", task: "null", tasks: [{ agent: "worker", task: "scan the null", cwd: "null", model: "null", label: "null" }],
+			async: "null", worktree: "null", timeoutMs: "null", options: "null",
+		});
+		assert.deepEqual(parallel.prepared, { tasks: [{ agent: "worker", task: "scan the null" }] });
+		assert.deepEqual(parallel.requests, [{ workflow: "parallel", args: { tasks: [{ agent: "worker", task: "scan the null" }] } }]);
+
+		const emptyOptions = await run("subagent", { agent: "worker", task: "scan", options: { acceptance: "null", fast: "null", skill: "null", gate: "null" } });
+		assert.deepEqual(emptyOptions.requests, [{ agent: "worker", task: "scan" }]);
+		const mixedOptions = await run("subagent", { agent: "worker", task: "scan", options: { acceptance: "null", skill: "review", fast: "null" } });
+		assert.deepEqual(mixedOptions.requests, [{ agent: "worker", task: "scan", skill: "review" }]);
+		const nestedOptions = await run("subagent", { agent: "worker", task: "scan", options: { gate: { command: "npm test", output: "null", timeoutMs: "null" }, control: { enabled: true, needsAttentionAfterMs: "null" } } });
+		assert.deepEqual(nestedOptions.prepared, { agent: "worker", task: "scan", options: { gate: { command: "npm test" }, control: { enabled: true } } });
+		assert.deepEqual(nestedOptions.validated, nestedOptions.prepared);
+		assert.deepEqual(nestedOptions.requests, [{ agent: "worker", task: "scan", gate: { command: "npm test" }, control: { enabled: true } }]);
+
+		const workflow = await run("subagent_workflow", { script: "return 1;", file: "null", name: "null", args: "null", cwd: "null", worktree: "null", async: "null", validate: "null", options: "null" });
+		assert.deepEqual(workflow.requests, [{ workflowScript: "return 1;" }]);
+
+		const status = await run("subagent_status", { id: "r1", view: "null", index: "null", lines: "null" });
+		assert.deepEqual(status.requests, [{ action: "status", id: "r1" }]);
+		const agents = await run("subagent_agents", { agent: "null", search: "null", agentScope: "null", cwd: "null" });
+		assert.deepEqual(agents.requests, [{ action: "list" }]);
+		const resume = await run("subagent_resume", { id: "r1", message: "null", index: "null", options: { model: "null", timeoutMs: "null", skill: "review" } });
+		assert.deepEqual(resume.requests, [{ action: "resume", skill: "review", id: "r1" }]);
+		const wait = await run("subagent_wait", { id: "r1", all: "null", nonBlocking: "null", stopOnAttention: "null", timeoutMs: "null" });
+		assert.deepEqual(wait.requests, [{ action: "wait", id: "r1" }]);
+		const reply = await run("subagent_reply", { replyTo: "null", message: "Approved", to: "null" });
+		assert.deepEqual(reply.requests, [{ action: "reply", replyTo: "null", message: "Approved", to: "null" }]);
+		const steer = await run("subagent_steer", { id: "null", message: "Approved", index: "null", mode: "null" });
+		assert.deepEqual(steer.requests, [{ action: "steer", id: "null", message: "Approved" }]);
+		const requiredResume = await run("subagent_resume", { id: "null", message: "null", index: "null", options: { skill: "null", timeoutMs: "null" } });
+		assert.deepEqual(requiredResume.requests, [{ action: "resume", id: "null" }]);
+		const stopChild = await run("subagent_stop", { ids: ["wf1"], childId: "null", drain: "null" });
+		assert.deepEqual(stopChild.prepared, { ids: ["wf1"], childId: "null" });
+		assert.deepEqual(stopChild.requests, [{ action: "stop", id: "wf1", childId: "null" }]);
+	});
+
+	it("leaves real nulls, null-containing text, and genuine bad values alone (#3285)", async () => {
+		const fronts = coreFronts();
+		const { tools, requests } = frontsWithRecorder(fronts);
+		const prepareAndValidate = (name: string, raw: Record<string, unknown>) => {
+			const tool = tools.get(name)!;
+			const prepared = tool.prepare!(raw) as Record<string, unknown>;
+			const front = fronts.find((candidate) => candidate.name === name)!;
+			return validateToolArguments({ name: front.name, description: front.description, parameters: front.parameters }, { type: "toolCall", id: "check", name, arguments: prepared });
+		};
+		const run = async (name: string, raw: Record<string, unknown>) => {
+			const validated = prepareAndValidate(name, raw);
+			await tools.get(name)!("check", validated, undefined, undefined, {});
+			return requests.at(-1);
+		};
+
+		assert.deepEqual(await run("subagent", { agent: "worker", task: "scan", tasks: null, cwd: null, model: null, context: null, worktree: null, output: null, label: null, timeoutMs: null, async: null, options: null }), { agent: "worker", task: "scan" });
+		assert.deepEqual(await run("subagent", { agent: "worker", task: "find the null check", label: "null-check audit", options: { skill: "nullify" } }), { agent: "worker", task: "find the null check", label: "null-check audit", skill: "nullify" });
+
+		assert.deepEqual(prepareAndValidate("subagent", { agent: "nullx", task: "scan", model: "missing/model" }), { agent: "nullx", task: "scan", model: "missing/model" });
+		assert.throws(() => prepareAndValidate("subagent", { agent: "worker", task: "scan", worktree: "yes" }), /worktree: must be boolean/);
+		assert.throws(() => prepareAndValidate("subagent", { agent: "worker", task: "scan", timeoutMs: "soon" }), /timeoutMs: must be integer/);
+		assert.throws(() => prepareAndValidate("subagent", { agent: "worker", task: "scan", context: "forked" }), /context: must be equal to one of the allowed values/);
+
+		assert.throws(() => tools.get("subagent")!.prepare!({ action: "null", agent: "worker", task: "scan" }), /action was replaced/);
+		assert.throws(() => tools.get("subagent")!.prepare!({ agent: "worker", task: "scan", options: { action: "null" } }), /action was replaced/);
+		assert.throws(() => tools.get("subagent")!.prepare!({ workflow: "false", agent: "worker", task: "scan" }), /for several children at once/);
+		await assert.rejects(run("subagent", { agent: "worker", task: "scan", options: { contxt: "null" } }), /unknown options key 'contxt'/);
+
+		const required = tools.get("subagent_steer")!.prepare!({ id: "null", message: "m", index: "null", mode: "null" }) as Record<string, unknown>;
+		assert.deepEqual(required, { id: "null", message: "m" }, "required values keep their exact value; only optional placeholders are omitted");
+		const nestedRequired = tools.get("subagent")!.prepare!({ tasks: [{ agent: "null", task: "real", cwd: "null" }] }) as Record<string, unknown>;
+		assert.deepEqual(nestedRequired, { tasks: [{ agent: "null", task: "real" }] }, "required task fields keep their exact value; only optional task fields are omitted");
+		assert.deepEqual(tools.get("subagent_stop")!.prepare!({ ids: "null", drain: "null" }), { ids: "null" }, "a required field is not silently dropped");
+	});
+
+	it("omits \"null\" in every declared optional field of every tool, keeps it in required and target fields, and leaves the input as sent (#3285)", () => {
+		type Schema = { properties?: Record<string, Schema>; items?: Schema; required?: string[]; anyOf?: Schema[] };
+		// Each declared field as its path from the arguments ("[]" is an array entry), and whether it must keep "null".
+		const fields = (schema: Schema, preserve: readonly string[] = []): Array<{ path: string[]; keeps: boolean }> => {
+			if (schema.items) return fields(schema.items).map((field) => ({ ...field, path: ["[]", ...field.path] }));
+			const object = schema.properties ? schema : schema.anyOf?.find((branch) => branch.properties);
+			return Object.entries(object?.properties ?? {}).flatMap(([key, child]) => [
+				{ path: [key], keeps: Boolean(object?.required?.includes(key) || preserve.includes(key)) },
+				...fields(child).map((field) => ({ ...field, path: [key, ...field.path] })),
+			]);
+		};
+		const build = (path: string[]): unknown => path.length === 0 ? "null" : path[0] === "[]" ? [build(path.slice(1))] : { [path[0]!]: build(path.slice(1)) };
+		const parentOf = (value: unknown, path: string[]) => path.slice(0, -1).reduce<unknown>((node, key) => (node as Record<string, unknown>)?.[key === "[]" ? 0 : key], value);
+		const scriptsOff = resolveDisabledFeatureSurface({ disabledFeatures: ["workflow-scripts"] });
+		let checked = 0;
+		for (const fronts of [coreFronts(), coreFronts({ disabled: scriptsOff }), rareFronts(undefined)]) {
+			const { tools } = frontsWithRecorder(fronts);
+			for (const front of fronts) {
+				const preserve = typeof front.preserveFields === "function" ? front.preserveFields({}) : front.preserveFields;
+				const declared = [...fields(front.parameters as Schema, preserve), ...fields((front.optionSchema ?? {}) as Schema).map((field) => ({ ...field, path: ["options", ...field.path] }))];
+				for (const { path, keeps } of declared) {
+					const raw = build(path);
+					const prepared = tools.get(front.name)!.prepare!(raw);
+					const where = `${front.name} ${path.join(".")}`;
+					assert.equal(Object.hasOwn(parentOf(prepared, path) as object, path.at(-1)!), keeps, where);
+					assert.deepEqual(raw, build(path), `${where}: the input object is not mutated`);
+					checked++;
+				}
+			}
+		}
+		assert.ok(checked > 400, `checked ${checked} fields`);
 	});
 });
 
@@ -137,6 +266,9 @@ describe("registered subagent tools with options", () => {
 			await assert.rejects(call("subagent", { agent: "worker", task: "scan", timeoutMs: 3000000000, options: { acceptance: "checked" } }), /timeoutMs must be a positive integer no larger/);
 			const theme = { fg(_name, value) { return value; }, bold(value) { return value; } };
 			assert.match(tools["parent:subagent_workflow"].renderCall({ options: { preflight: { version: 1, lanes: [] } } }, theme).text, /preflight/);
+			const placeholderRow = tools["parent:subagent_workflow"].renderCall({ name: "review", file: "null", options: { preflight: "null" } }, theme).text;
+			assert.match(placeholderRow, /review/);
+			assert.doesNotMatch(placeholderRow, /null|preflight/);
 		`;
 		const env = { ...process.env };
 		delete env[SUBAGENT_CHILD_ENV];

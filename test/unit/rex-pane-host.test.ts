@@ -19,6 +19,8 @@ case "$*" in
   *" block inspect "*) key=inspect;;
   *" block close "*) key=close;;
   *" window new "*) key=window;;
+  *" session.new_layer "*) key=layer;;
+  *" session.set_layer_state "*) key=minimize;;
   *) key=other;;
 esac
 n=$(($(cat "$d/$key.n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$d/$key.n"
@@ -39,6 +41,7 @@ describe("Rex pane host exit codes and cleanup", { skip: process.platform === "w
 	let dir: string, bin: string;
 	const script = (key: string, codes: number[]) => fs.writeFileSync(path.join(dir, key), `${codes.join("\n")}\n`);
 	const calls = () => fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n");
+	const parentIn = (windowId: string, inSession = session) => fs.writeFileSync(path.join(dir, "inspect.out"), JSON.stringify({ session_id: inSession, block: { window_id: windowId } }));
 	const connect = () => connectRex(machine, { bin, access: localMachineAccess({ env: { PATH: process.env.PATH ?? "/usr/bin:/bin", FAKE_REX_DIR: dir, FAKE_REX_SESSION: session } }) });
 	beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "fake-rex-")); bin = path.join(dir, "rex"); fs.writeFileSync(bin, FAKE_REX, { mode: 0o755 }); });
 	afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -84,6 +87,83 @@ describe("Rex pane host exit codes and cleanup", { skip: process.platform === "w
 		const connection = await connect();
 		await assert.rejects(closeOwnedRexPane(connection, { ...owned, workspaceId: "session:other" }), /different Rex session/u);
 		assert.equal(calls().length, 1);
+	});
+
+	it("recovers only the new matching floating block after both create responses are lost", async () => {
+		const parent = { ...machine, parentBlockId: "block:parent" }, label = "subagent-89abcdef";
+		const layer = (kind: string, id: string, name = label) => ({ kind, blocks: [{ block_id: id, label: name }] });
+		const listing = (...extra: ReturnType<typeof layer>[]) => fs.writeFileSync(path.join(dir, "session.out"), JSON.stringify({ session_id: session, windows: [
+			{ window_id: "window:other", layers: [layer("floating", "block:other")] },
+			{ window_id: owned.tabId, layers: [layer("tiled", "block:parent"), layer("floating", "block:old"), ...extra] },
+		] }));
+		listing(); parentIn(owned.tabId);
+		const connection = await connectRex(parent, { bin, access: localMachineAccess({ env: { PATH: process.env.PATH ?? "/usr/bin:/bin", FAKE_REX_DIR: dir, FAKE_REX_SESSION: session } }) });
+		const restore = withEnv({ PI_SUBAGENT_PI_BINARY: "/bin/echo" });
+		const launch = () => rexPaneHost.launch(connection, parent, "run_0123456789abcdef", dir, { kind: "pi", name: "pi", args: [] }, async () => assert.fail("no parsed response"));
+		try {
+			fs.writeFileSync(path.join(dir, "layer.out"), "not json");
+			listing(layer("floating", owned.paneId), layer("floating", "block:sibling", "another run"), layer("tiled", "block:split"));
+			script("inspect", [0, 0, 3, 0]);
+			await assert.rejects(launch(), /session.new_layer returned malformed JSON/u);
+			const attempts = calls().filter((call) => call.includes(" session.new_layer "));
+			assert.equal(attempts.length, 2);
+			assert.equal(attempts[0], attempts[1]);
+			assert.deepEqual(calls().filter((call) => call.includes(" block close ")), [`--autostart=false -S ${machine.server} block close -s ${session} ${owned.paneId}`]);
+			listing(layer("floating", "block:a"), layer("floating", "block:b"));
+			await assert.rejects(launch(), (error) => error instanceof AggregateError && /refusing to guess/u.test(error.errors[1].message));
+			assert.equal(calls().filter((call) => call.includes(" block close ")).length, 1);
+		} finally { restore(); }
+	});
+
+	it("creates a minimized floating child in the parent's window and only closes the child if minimization fails", async () => {
+		const connection = await connect(), restore = withEnv({ PI_SUBAGENT_PI_BINARY: "/bin/echo" });
+		const parent = { ...machine, parentBlockId: "block:parent" };
+		parentIn(owned.tabId);
+		const launch = () => rexPaneHost.launch(connection, parent, "run_xyz", "/tmp/unused", { kind: "pi", name: "pi", args: ["two words"] }, async (pane) => { assert.deepEqual(pane, owned); });
+		try {
+			fs.writeFileSync(path.join(dir, "layer.out"), JSON.stringify({ layer_id: "layer:child", block_ids: [owned.paneId] }));
+			assert.deepEqual((await launch()).owned, owned);
+			const create = calls().find((call) => call.includes(" session.new_layer "))!;
+			const payload = JSON.parse(create.slice(create.indexOf("{")));
+			assert.equal(payload.window_id, owned.tabId);
+			assert.equal(payload.focus, false);
+			assert.deepEqual(payload.layout.block.options.command, ["/usr/bin/env", "/bin/echo", "two words"]);
+			assert.match(calls().at(-1)!, /session.set_layer_state .*layer:child.*minimized/u);
+			assert.ok(!calls().some((call) => call.includes(" window new ")));
+			script("minimize", [1]); fs.rmSync(path.join(dir, "inspect.n")); script("inspect", [0, 0, 3]);
+			await assert.rejects(launch(), /set_layer_state/u);
+			assert.deepEqual(calls().filter((call) => call.includes(" block close ")), [`--autostart=false -S ${machine.server} block close -s ${session} ${owned.paneId}`]);
+			script("inspect", [0]); script("close", [1]);
+			await assert.rejects(launch(), (error) => {
+				assert.ok(error instanceof AggregateError);
+				assert.equal(error.cause, error.errors[0]);
+				assert.match(error.errors[0].message, /session.set_layer_state/u);
+				assert.match(error.errors[1].message, /block close/u);
+				return true;
+			});
+		} finally { restore(); }
+	});
+
+	it("opens each floating child in the window that holds the parent's block at that launch, and fails closed once the block is gone", async () => {
+		const connection = await connect(), restore = withEnv({ PI_SUBAGENT_PI_BINARY: "/bin/echo" });
+		const parent = { ...machine, parentBlockId: "block:parent" };
+		const launch = () => rexPaneHost.launch(connection, parent, "run_xyz", "/tmp/unused", { kind: "pi", name: "pi", args: [] }, async () => {});
+		const layerWindows = () => calls().filter((call) => call.includes(" session.new_layer ")).map((call) => JSON.parse(call.slice(call.indexOf("{"))).window_id);
+		try {
+			fs.writeFileSync(path.join(dir, "layer.out"), JSON.stringify({ layer_id: "layer:child", block_ids: [owned.paneId] }));
+			parentIn("window:first");
+			assert.equal((await launch()).owned.tabId, "window:first");
+			parentIn("window:moved");
+			assert.equal((await launch()).owned.tabId, "window:moved");
+			assert.deepEqual(layerWindows(), ["window:first", "window:moved"]);
+			assert.ok(calls().some((call) => call === `--autostart=false -S ${machine.server} block inspect block:parent --json`));
+			parentIn("window:elsewhere", "session:other");
+			await assert.rejects(launch(), /moved to another Rex session/u);
+			script("inspect", [3]);
+			await assert.rejects(launch(), /no longer knows/u);
+			assert.equal(layerWindows().length, 2);
+			assert.ok(!calls().some((call) => call.includes(" window new ")));
+		} finally { restore(); }
 	});
 
 	it("closes the window a failed or unreadable window new may have opened, found by the run's tab label", async () => {
@@ -155,6 +235,21 @@ describe("machine 'local' resolution", { skip: process.platform === "win32" }, (
 		assert.deepEqual(placement, { machine: { provider: "rex", id: "local", session, server: "unix:///tmp/fake-rex.sock", cwd: path.join(dir, "repo") } });
 		assert.deepEqual(fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n"), [`--autostart=false -S unix:///tmp/fake-rex.sock session inspect ${session} --json`]);
 		assert.equal(fs.readFileSync(path.join(dir, "selectors"), "utf8").trim(), "unset unset unset");
+	});
+
+	it("resolves floating placement from the parent block, never from the active tab", () => {
+		const restore = withEnv({ PI_CODING_AGENT_DIR: dir });
+		try {
+			const resolve = () => resolveMachinePlacement({ machine: "local", cwd: dir, env: insideRex }).machine;
+			const configure = (placement: string) => fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ subagents: { rex: { placement } } }));
+			configure("floating");
+			fs.writeFileSync(path.join(dir, "inspect.out"), JSON.stringify({ session_id: session, block: { window_id: "window:parent" } }));
+			assert.deepEqual(resolve(), { ...machine, cwd: dir, parentBlockId: "block:parent" });
+			delete insideRex.REX_BLOCK;
+			assert.throws(resolve, /REX_BLOCK/u);
+			configure("float");
+			assert.throws(resolve, /rex.placement/u);
+		} finally { restore(); }
 	});
 
 	it("finds the session from REX_BLOCK when Rex exports no REX_SESSION, and fails closed for a block the server does not know", () => {

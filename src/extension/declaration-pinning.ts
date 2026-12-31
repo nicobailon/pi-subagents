@@ -15,6 +15,8 @@ interface Pins {
 	current: Map<string, PinnableTool>;
 	declared: Map<string, Tool>;
 	registered: Map<string, string>;
+	/** Names the transcript declares, pinned or not, in its order. */
+	recorded: Set<string>;
 	/** False when the session should get the current definitions instead of the recorded ones. */
 	pinned: boolean;
 }
@@ -64,17 +66,23 @@ function recordedSystemMessage(ctx: ExtensionContext | undefined): SystemMessage
 function pinsFor(pi: ExtensionAPI): Pins {
 	const existing = pinsByApi.get(pi);
 	if (existing) return existing;
-	const pins: Pins = { current: new Map(), declared: new Map(), registered: new Map(), pinned: true };
+	const pins: Pins = { current: new Map(), declared: new Map(), registered: new Map(), recorded: new Set(), pinned: true };
 	pinsByApi.set(pi, pins);
 	// Pi restores the transcript's active tools before both events, so handler order does not matter.
 	const refresh = (ctx: ExtensionContext | undefined) => {
-		const system = pins.pinned ? recordedSystemMessage(ctx) : undefined;
-		pins.declared = new Map((system?.toolsAdded ?? []).map((declaration) => [declaration.name, declaration]));
+		const recorded = recordedSystemMessage(ctx)?.toolsAdded ?? [];
+		pins.recorded = new Set(recorded.map((declaration) => declaration.name));
+		pins.declared = new Map(pins.pinned ? recorded.map((declaration) => [declaration.name, declaration]) : []);
 		for (const name of pins.current.keys()) register(pi, pins, name);
 	};
 	pi.on("session_start", (_event, ctx) => refresh(ctx));
 	pi.on("session_tree", (_event, ctx) => refresh(ctx));
 	return pins;
+}
+
+/** The tools the transcript declares, read at session startup, in transcript order. */
+export function recordedTools(pi: ExtensionAPI): ReadonlySet<string> | undefined {
+	return pinsByApi.get(pi)?.recorded;
 }
 
 /**
