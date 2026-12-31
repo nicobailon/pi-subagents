@@ -4,6 +4,7 @@ import { registerLivePromptAudit, removeLivePromptAudit, type PromptAuditRerunCo
 interface BeginForegroundChildInput {
 	index: number;
 	agent: string;
+	context?: "fresh" | "fork";
 	description?: string;
 	authoredTask: string;
 	effectivePrompt: string;
@@ -20,6 +21,7 @@ interface BeginForegroundChildInput {
 function copyProgress(target: ForegroundChildControl, progress: AgentProgress | undefined): void {
 	if (!progress) return;
 	target.sessionName = progress.sessionName;
+	if (progress.sessionFile) target.sessionFile = progress.sessionFile;
 	target.currentActivityState = progress.activityState;
 	target.lastActivityAt = progress.lastActivityAt;
 	target.progressText = progress.progressText;
@@ -106,6 +108,7 @@ export function beginForegroundChild(control: ForegroundRunControl, input: Begin
 	const child: ForegroundChildControl = {
 		index: input.index,
 		agent: input.agent,
+		...(input.context ? { context: input.context } : {}),
 		...(input.description ? { description: input.description } : {}),
 		startedAt: now,
 		updatedAt: now,

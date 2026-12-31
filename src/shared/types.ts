@@ -1795,6 +1795,8 @@ export interface HerdrMachineReference {
 export interface RexLocalMachineReference {
 	provider: "rex";
 	id: "local";
+	/** Set only for floating placement: the parent's REX_BLOCK. Each launch opens in the window that holds it then, never in the active window. */
+	parentBlockId?: string;
 	session: string;
 	server?: string;
 	cwd: string;
@@ -1810,12 +1812,13 @@ export interface RexSshMachineReference {
 
 export type RexMachineReference = RexLocalMachineReference | RexSshMachineReference;
 
-/** `machine: "local"` inside a Herdr pane: a tab in the parent's own Herdr session on this machine, reached over its local socket. `socket` and `session` are recorded in the parent at resolution time; `cwd` is the real local launch directory. */
+/** `machine: "local"` inside a Herdr pane: a tab in the parent's own Herdr workspace on this machine, reached over its local socket. `socket`, `session` and `workspaceId` (the workspace of the parent's pane) are recorded in the parent at resolution time; `cwd` is the real local launch directory. */
 export interface HerdrLocalMachineReference {
 	provider: "herdr";
 	id: "local";
 	socket: string;
 	session?: string;
+	workspaceId: string;
 	cwd: string;
 }
 
@@ -2287,6 +2290,8 @@ export interface ForegroundChildControl {
 	agent: string;
 	/** Human-readable display name for the child's session, when derived at launch. */
 	sessionName?: string;
+	context?: "fresh" | "fork";
+	sessionFile?: string;
 	description?: string;
 	startedAt: number;
 	updatedAt: number;
