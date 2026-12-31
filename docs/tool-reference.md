@@ -33,6 +33,8 @@ Every session declares these, plus `contact_supervisor`, except one that starts 
 
 Starts children: one with `agent` and `task`, or several in parallel with `tasks`. Without `async`, the run goes to the background and its completion wakes the session. With `async: false`, the call waits and returns the result.
 
+Foreground launches can't overlap. For parallel foreground children, use one `subagent({ tasks: [...], async: false })` call. If separate calls overlap, the first one keeps running and only the others are rejected, so resend just those. Several background calls can share a reply.
+
 ```ts
 subagent({ agent: "scout", task: "Map the login flow in src/auth and list its entry points" })
 subagent({ agent: "worker", task: "Fix the retry bug in src/login.ts and run npm test", worktree: true, label: "Fix login retry" })
@@ -43,7 +45,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: { 
 
 | Field | Type | Default | What it does |
 |-------|------|---------|--------------|
-| `agent` | string | - | Agent name: scout reads, worker edits, reviewer reviews; `subagent_agents` lists all. Goes with `task`; excludes `tasks`. |
+| `agent` | string | - | Agent name; `subagent_agents` lists all. Goes with `task`; excludes `tasks`. |
 | `task` | string | agent default | The child starts cold: goal, paths, what to return. |
 | `tasks` | array of `{ agent, task, cwd?, model?, label? }`, at least 1 | - | Children that run in parallel; their results come back in order. Use `label` inside each item to name that child. Excludes top-level `agent` and `task`. An item without `model` takes the top-level `model`, else falls back as `model` below. With `workflow-scripts` disabled, see [Chain and tasks without workflow scripts](configuration.md#chain-and-tasks-without-workflow-scripts). |
 | `cwd` | string | session cwd | The child's working directory. With `options.machine`, the directory on that machine. |

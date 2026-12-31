@@ -817,7 +817,7 @@ Advise only.
 		const filePath = path.join(tempDir, ".pi", "agents", "thinker.md");
 		const created = handleCreate({ config: { name: "thinker", description: "Think", scope: "project", thinking: "hgih" } }, ctx);
 		assert.equal(created.isError, true);
-		assert.match(readText(created), /config\.thinking must be one of off, minimal, low, medium, high, xhigh, max, or false/);
+		assert.match(readText(created), /config\.thinking must be one of off, minimal, low, medium, high, xhigh, max, inherit, or false/);
 		assert.equal(fs.existsSync(filePath), false);
 
 		assert.equal(handleCreate({ config: { name: "thinker", description: "Think", scope: "project", thinking: "high" } }, ctx).isError, false);
@@ -837,6 +837,13 @@ Advise only.
 		assert.equal(handleCreate({ config: { name: "loud", description: "Loud", scope: "project", thinking: "high" } }, ctx).isError, false);
 		assert.equal(handleUpdate({ agent: "loud", config: { thinking: " off " } }, ctx).isError, false);
 		assert.match(fs.readFileSync(path.join(agentsDir, "loud.md"), "utf-8"), /^thinking: off$/m);
+	});
+
+	it("saves thinking: inherit and shows it as the agent's setting", () => {
+		const ctx = { cwd: tempDir, modelRegistry: { getAvailable: () => [] } };
+		assert.equal(handleCreate({ config: { name: "follower", description: "Follows", scope: "project", thinking: "inherit" } }, ctx).isError, false);
+		assert.match(fs.readFileSync(path.join(tempDir, ".pi", "agents", "follower.md"), "utf-8"), /^thinking: inherit$/m);
+		for (const action of ["get", "models"]) assert.match(readText(handleManagementAction(action, { agent: "follower" }, ctx)), /Thinking: inherit/);
 	});
 
 	it("creates, updates, reports, clears, and validates acceptance roles", () => {
@@ -1115,10 +1122,19 @@ Drive the failing test first.
 			} as never, `refresh-worker ${action}`);
 			assert.deepEqual(choices, action === "model"
 				? ["Default / inherit session model", "custom/fresh", "custom/added"]
-				: ["Default / inherit session thinking", "off", "high", "max"]);
+				: ["Default", "inherit", "off", "high", "max"]);
 			assert.deepEqual(warnings, []);
 		});
 	}
+
+	it("saves inherit from the thinking picker as a builtin's settings override", async () => {
+		await openSubagentsAdmin({ sendMessage() {} } as never, {
+			cwd: tempDir, hasUI: true,
+			modelRegistry: { getAvailable: () => [] },
+			ui: { select: async (_title: string, items: string[]) => ["inherit", "project"].find((choice) => items.includes(choice)), notify() {} },
+		} as never, "worker thinking");
+		assert.equal(discoverAgents(tempDir, "both").agents.find((agent) => agent.name === "worker")?.thinking, "inherit");
+	});
 
 	it("shows provider-scoped runtime agent metadata but refuses edits without writing configuration", async () => {
 		const sent: Array<{ content?: string }> = [];
@@ -1369,7 +1385,7 @@ Base prompt.
 				hasUI: true,
 				modelRegistry: { getAvailable: () => [] },
 				ui: {
-					select: async () => "Default / inherit session thinking",
+					select: async () => "Default",
 					notify: (message: string) => notified.push(message),
 				},
 			} as never,

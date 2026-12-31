@@ -2,6 +2,10 @@ import type { ModelCost } from "@earendil-works/pi-ai";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = typeof THINKING_LEVELS[number];
+/** A `thinking` setting that follows the launching session's current level, as `model: "inherit"` follows its model. */
+export const INHERIT_THINKING = "inherit";
+/** What an agent's `thinking` setting accepts, besides `false`. */
+export const THINKING_SETTINGS = [...THINKING_LEVELS, INHERIT_THINKING] as const;
 export type ThinkingLevelMap = Partial<Record<ThinkingLevel, string | null>>;
 
 export interface ModelInfo {
