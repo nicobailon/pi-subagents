@@ -144,6 +144,13 @@ describe("watchdog diff tool", () => {
 	});
 
 	it("rejects traversal and option-like paths and bounds large diffs", async () => {
+		fs.writeFileSync(path.join(repo, "huge.txt"), "0123456789abcde\n".repeat(1_100_000), "utf-8");
+		git("add", "huge.txt");
+		git("commit", "-q", "-m", "huge file");
+		const reviewer = createWatchdogDiffTool(captureWatchdogDiffBaseline(repo)!, "reviewer");
+		await assert.rejects(run(reviewer, { range: "HEAD~1..HEAD" }), /over 16 MiB; call again with stat:true or a narrower path/);
+		assert.match(await run(reviewer, { range: "HEAD~1..HEAD", stat: true }), /huge\.txt/);
+
 		const baseline = captureWatchdogDiffBaseline(repo)!;
 		const tool = createWatchdogDiffTool(baseline);
 		await assert.rejects(() => run(tool, { path: "../etc" }), /must not contain '\.\.'/);

@@ -30,7 +30,8 @@ function runGit(root: string, args: string[]): { ok: boolean; stdout: string; st
 		env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
 		encoding: "utf-8", maxBuffer: 16 * 1024 * 1024, windowsHide: true,
 	});
-	return { ok: result.status === 0, stdout: result.stdout ?? "", stderr: (result.stderr ?? "").trim() };
+	const tooLarge = (result.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS";
+	return { ok: result.status === 0, stdout: result.stdout ?? "", stderr: tooLarge ? "the output is over 16 MiB; call again with stat:true or a narrower path" : (result.stderr ?? "").trim() };
 }
 
 const BASELINE_ARGS = ["rev-parse", "--show-toplevel", "HEAD"];
@@ -119,7 +120,7 @@ export function createWatchdogDiffTool(
 			if (params.range !== undefined && !reviewer) throw new Error("Only reviewers can specify a diff range.");
 			const range = params.range === undefined ? undefined : resolveRange(baseline, params.range);
 			const diff = runGit(baseline.root, [
-				"diff", "--no-color", "--no-ext-diff", "--no-textconv",
+				"diff", "--no-color", "--no-ext-diff",
 				...(params.stat ? ["--stat"] : []),
 				range ?? baseline.ref, "--", ...(pathFilter ? [pathFilter] : []),
 			]);
