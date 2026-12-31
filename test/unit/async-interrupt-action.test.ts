@@ -8,13 +8,15 @@ import { acquireActiveAsyncCapacity, ActiveAsyncCapacityError, getActiveAsyncCap
 import { ACTIVE_RUN_INDEX_DIR, updateActiveRunIndex } from "../../src/runs/background/active-run-index.ts";
 import { resolveAsyncResumeTarget } from "../../src/runs/background/async-resume.ts";
 import { consumeSteerRequests, consumeStopRequestPayload, interruptRequestPath } from "../../src/runs/background/control-channel.ts";
-import { removeResultIndex, resultFilePath, writeAsyncResultFile } from "../../src/runs/background/result-files.ts";
+import { removeResultIndex, resultFilePath, withResultRunLease, writeAsyncResultFile } from "../../src/runs/background/result-files.ts";
+import { createResultWatcher } from "../../src/runs/background/result-watcher.ts";
 import { TERMINAL_RUN_INDEX_DIR } from "../../src/runs/background/terminal-run-index.ts";
 import { listAsyncRuns } from "../../src/runs/background/async-status.ts";
 import { readProcessTerminal } from "../../src/runs/background/process-terminal.ts";
 import { reconcileAsyncRun } from "../../src/runs/background/stale-run-reconciler.ts";
 import { inspectSubagentStatus } from "../../src/runs/background/run-status.ts";
 import { createSubagentExecutor, steerWorkflowChildByKey } from "../../src/runs/foreground/subagent-executor.ts";
+import { stopAsyncRun } from "../../src/runs/foreground/async-stop-action.ts";
 import { resolveExternalCliRunnerStatus } from "../../src/runs/shared/external-cli-contract.ts";
 import { steerWorkflowForegroundTarget } from "../../src/runs/foreground/workflow-foreground-steering.ts";
 import { ASYNC_DIR, RESULTS_DIR, type ForegroundChildControl, type ForegroundSteerInput, type SubagentState } from "../../src/shared/types.ts";
@@ -957,6 +959,109 @@ describe("async interrupt action", () => {
 			const next = acquireActiveAsyncCapacity({ sessionId: "session", limit: 1, runId: `${runId}-next`, kind: "runner", asyncDir: `${asyncDir}-next` });
 			assert.equal(next.owner.runId, `${runId}-next`);
 			assert.equal(next.rollback(), true);
+		} finally {
+			cleanup(runId, asyncDir);
+		}
+	});
+
+	it("sends the stopped notice for a paused run stopped before its delivered paused result was removed", async () => {
+		const state = createState();
+		state.currentSessionId = "session";
+		state.completionOwnerId = "owner";
+		const runId = `stop-paused-marked-${Date.now().toString(36)}`;
+		const asyncDir = createPausedAsync(state, runId);
+		const resultPath = resultFilePath(RESULTS_DIR, runId);
+		const notices: unknown[] = [];
+		const watcher = createResultWatcher({ events: { emit() {}, on() { return () => {}; } } }, state, RESULTS_DIR, 60_000, {
+			notifier: { async deliver(notice) { notices.push(notice.state); return true; } },
+		});
+		try {
+			writeJson(path.join(asyncDir, "process-terminal.json"), observedProof(runId, "runner-a"));
+			writeJson(path.join(asyncDir, "control", "stop-inbox-closed.json"), { version: 1, closedAt: Date.now() });
+			// The paused notice went out and its result was marked delivered, but its removal was put off.
+			writeAsyncResultFile(resultPath, { ...JSON.parse(fs.readFileSync(resultPath, "utf-8")), completionOwnerId: "owner", notificationDeliveredAt: Date.now() });
+
+			const result = await executorWithKill(state, () => true)
+				.execute("stop-paused-marked", { action: "stop", id: runId }, new AbortController().signal, undefined, ctx());
+			assert.match(text(result), /Stopped paused async run/);
+			await watcher.deliverPendingResults();
+
+			assert.deepEqual(notices, ["stopped"]);
+		} finally {
+			watcher.stopResultWatcher();
+			cleanup(runId, asyncDir);
+		}
+	});
+
+	it("keeps a delivered stopped result and sends no second notice when a paused run's status outlived its seal", async () => {
+		const state = createState();
+		state.currentSessionId = "session";
+		state.completionOwnerId = "owner";
+		const runId = `stop-paused-sealed-${Date.now().toString(36)}`;
+		const asyncDir = createPausedAsync(state, runId);
+		const resultPath = resultFilePath(RESULTS_DIR, runId);
+		const notices: unknown[] = [];
+		try {
+			writeJson(path.join(asyncDir, "process-terminal.json"), observedProof(runId, "runner-a"));
+			writeJson(path.join(asyncDir, "control", "stop-inbox-closed.json"), { version: 1, closedAt: Date.now() });
+			// An earlier stop published its stopped result, whose notice went out, and crashed before writing status.
+			const paused = JSON.parse(fs.readFileSync(resultPath, "utf-8"));
+			writeAsyncResultFile(resultPath, {
+				...paused,
+				completionOwnerId: "owner",
+				state: "stopped",
+				stopped: true,
+				summary: "Subagent stopped.",
+				error: "Subagent stopped.",
+				exitCode: 1,
+				timestamp: 300,
+				notificationDeliveredAt: 400,
+			});
+			const sealedResult = fs.readFileSync(resultPath, "utf-8");
+
+			const result = await executorWithKill(state, () => true)
+				.execute("stop-paused-sealed", { action: "stop", id: runId }, new AbortController().signal, undefined, ctx());
+			assert.match(text(result), /Stopped paused async run/);
+			assert.equal(fs.readFileSync(resultPath, "utf-8"), sealedResult);
+			assert.equal(JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf-8")).state, "stopped");
+
+			const watcher = createResultWatcher({ events: { emit() {}, on() { return () => {}; } } }, state, RESULTS_DIR, 60_000, {
+				notifier: { async deliver(notice) { notices.push(notice.state); return true; } },
+			});
+			try {
+				await watcher.deliverPendingResults();
+			} finally {
+				watcher.stopResultWatcher();
+			}
+			assert.deepEqual(notices, []);
+		} finally {
+			cleanup(runId, asyncDir);
+		}
+	});
+
+	it("refuses to stop a paused run while another process holds its result lease, then stops it once released", () => {
+		const state = createState();
+		state.currentSessionId = "session";
+		const runId = `stop-paused-leased-${Date.now().toString(36)}`;
+		const asyncDir = createPausedAsync(state, runId);
+		const resultPath = resultFilePath(RESULTS_DIR, runId);
+		const location = { asyncDir, resolvedId: runId };
+		try {
+			writeJson(path.join(asyncDir, "process-terminal.json"), observedProof(runId, "runner-a"));
+			writeJson(path.join(asyncDir, "control", "stop-inbox-closed.json"), { version: 1, closedAt: Date.now() });
+			const pausedResult = fs.readFileSync(resultPath, "utf-8");
+
+			const blocked = withResultRunLease(RESULTS_DIR, runId, () => stopAsyncRun(state, runId, () => true, location));
+			assert.equal(blocked?.isError, true);
+			assert.match(text(blocked!), /Failed to stop async run/);
+			assert.equal(JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf-8")).state, "paused");
+			assert.equal(fs.readFileSync(resultPath, "utf-8"), pausedResult);
+
+			const stopped = stopAsyncRun(state, runId, () => true, location);
+			assert.equal(stopped?.isError, undefined);
+			assert.match(text(stopped!), /Stopped paused async run/);
+			assert.equal(JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf-8")).state, "stopped");
+			assert.equal(JSON.parse(fs.readFileSync(resultPath, "utf-8")).state, "stopped");
 		} finally {
 			cleanup(runId, asyncDir);
 		}
