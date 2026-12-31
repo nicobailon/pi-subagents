@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
 
 const GIT_ROUTING_VARIABLES = new Set([
@@ -34,7 +35,8 @@ export function omitGitRoutingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 function locateCheckout(cwd: string, env: NodeJS.ProcessEnv): { gitDir: string; root: string } | undefined {
 	const result = spawnSync("git", ["-C", cwd, "rev-parse", "--absolute-git-dir", "--show-toplevel"], { env, encoding: "utf-8", windowsHide: true });
 	const [gitDir, root] = result.status === 0 ? result.stdout.split(/\r?\n/) : [];
-	return gitDir && root ? { gitDir, root } : undefined;
+	// Windows can spell one folder two ways (8.3 and long names); these are compared.
+	return gitDir && root ? { gitDir: fs.realpathSync.native(gitDir), root: fs.realpathSync.native(root) } : undefined;
 }
 
 /**

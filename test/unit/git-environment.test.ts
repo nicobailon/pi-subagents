@@ -79,6 +79,8 @@ describe("Git evidence when Pi inherits GIT_DIR for its own checkout", () => {
 		cleanGit(parent, "commit", "-q", "-m", "base");
 		cleanGit(parent, "worktree", "add", "-q", "-b", "child", child);
 		// As in a container: the parent's `.git` names a path Pi cannot see, so only GIT_DIR reaches it.
+		// Removed first, because Git for Windows hides the file and Node cannot overwrite a hidden one.
+		fs.rmSync(path.join(parent, ".git"));
 		fs.writeFileSync(path.join(parent, ".git"), `gitdir: ${path.join(root, "missing")}\n`);
 		process.env = { ...previous, GIT_DIR: gitDir, GIT_WORK_TREE: parent };
 		fs.writeFileSync(path.join(parent, "b.txt"), "parent staged\n");
