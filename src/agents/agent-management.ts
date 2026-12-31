@@ -871,7 +871,8 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 	const scope = normalizeListScope(params.agentScope);
 	if (!scope) return result("agentScope must be 'user', 'project', or 'both' for models.", true);
 
-	const discovered = discoverCatalog(ctx, ctx.cwd, ctx.model?.provider);
+	// A session that declined project trust launches without the project's agents and settings, so the view leaves them out too.
+	const discovered = discoverCatalog(ctx, ctx.cwd, ctx.model?.provider, ctx.isProjectTrusted?.() === false ? { projectTrusted: false } : undefined);
 	const effectiveAgents = effectiveAgentsForScope(scope, discovered, ctx.runtimeAgentOwner, ctx.model?.provider)
 		.sort((a, b) => a.name.localeCompare(b.name));
 	const availableModels = ctx.modelRegistry.getAvailable().map(toModelInfo);
@@ -951,10 +952,7 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 
 	const availableFullIds = availableModels.map((m) => m.fullId).sort();
 	const scopedModelIds = scopedModelIdsFromContext(ctx);
-	// A session that declined project trust launches with the user modelScope only, so the view must too.
-	const modelScope = ctx.isProjectTrusted?.() === false
-		? discoverCatalog(ctx, ctx.cwd, ctx.model?.provider, { projectTrusted: false }).modelScope
-		: discovered.modelScope;
+	const { modelScope } = discovered;
 	const enforcedScopes = (config: ModelScopeConfig | undefined, agentName: string) => resolveModelScopesForAgent(config, agentName, currentModel, scopedModelIds)
 		.filter((entry) => entry.enforce === true);
 	// Without its agent rules the config resolves to the global scope alone.

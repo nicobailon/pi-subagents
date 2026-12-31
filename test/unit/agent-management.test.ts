@@ -1569,6 +1569,11 @@ Drive the failing test first.
 		// Launches in an untrusted session read only the user scope.
 		assert.deepEqual(discoverAgents(tempDir, "both", undefined, { projectTrusted: false }).modelScope?.allow, ["openai/*"]);
 		assert.deepEqual(allowedSection(readText(handleManagementAction("models", {}, { ...ctx, isProjectTrusted: () => false }))), ["  openai/gpt-5-mini"]);
+		// Those launches can't use the project's agents either.
+		fs.mkdirSync(path.join(tempDir, ".pi", "agents"), { recursive: true });
+		fs.writeFileSync(path.join(tempDir, ".pi", "agents", "local-only.md"), "---\nname: local-only\ndescription: Project agent\n---\nWork\n");
+		assert.match(readText(handleManagementAction("models", {}, { ...ctx, isProjectTrusted: () => true })), /^local-only$/m);
+		assert.doesNotMatch(readText(handleManagementAction("models", {}, { ...ctx, isProjectTrusted: () => false })), /local-only/);
 	});
 
 	it("resolves the advisor builtin alias in a filtered model mapping", () => {
