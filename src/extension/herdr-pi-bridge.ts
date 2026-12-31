@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { timingSafeEqual } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
@@ -6,7 +7,7 @@ import { Type } from "typebox";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import packageJson from "../../package.json" with { type: "json" };
-import { encodeHerdrPiFrame, HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES, HERDR_PI_MAX_FRAME_BYTES, HERDR_PI_PROTOCOL, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV, HerdrPiFrameDecoder, validateHerdrPiRunId, type HerdrPiFrame } from "../runs/shared/herdr-pi-protocol.ts";
+import { encodeHerdrPiFrame, HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES, HERDR_PI_MAX_FRAME_BYTES, HERDR_PI_PROTOCOL, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV, HERDR_PI_TOKEN_ENV, HerdrPiFrameDecoder, validateHerdrPiRunId, type HerdrPiFrame } from "../runs/shared/herdr-pi-protocol.ts";
 import { configuredPackageIdentities, discoverAgents, plainPackageIdentity, resolveDiscoveredAgent } from "../agents/agents.ts";
 import { buildSkillInjection, resolveSkills } from "../agents/skills.ts";
 import { buildAgentMemoryInjection } from "../agents/agent-memory.ts";
@@ -93,12 +94,15 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 	const runId = validateHerdrPiRunId(process.env[HERDR_PI_RUN_ENV]);
 	const runDir = process.env[HERDR_PI_RUNTIME_DIR_ENV];
 	if (!runDir || !path.isAbsolute(runDir) || fs.lstatSync(runDir).isSymbolicLink()) throw new Error("Herdr bridge runtime directory was not authoritatively provisioned.");
-	const socketPath = path.join(runDir, "bridge.sock");
+	// Windows has no unix socket files, so the bridge endpoint is a named pipe there; the parent reads whichever
+	// name the manifest carries, so both sides agree without another environment variable.
+	const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\pi-subagents-bridge-${runId}` : path.join(runDir, "bridge.sock");
 	const manifestPath = path.join(runDir, "manifest.json");
 	// An in-process SDK session (createAgentSession without a resourceLoader) runs this factory again in the same child and may
 	// start its own session, so the factory touches no files: the first session to start claims the runtime directory for the process.
 	const claims = ((globalThis as Record<symbol, Set<string>>)[Symbol.for("pi-subagents.herdr-bridge-claims")] ??= new Set<string>());
 	let claimed = false;
+	let token: Buffer | undefined;
 	let client: net.Socket | undefined;
 	let context: BridgeContext | undefined;
 	let nativeSessionId: string | undefined;
@@ -165,16 +169,30 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 	});
 	on("session_start", (_event, ctx) => {
 		if (claims.has(runDir)) return;
+		// Only a Windows parent sets a token, and a Windows child never serves its pipe without one.
+		const provided = process.env[HERDR_PI_TOKEN_ENV];
+		if ((provided !== undefined || process.platform === "win32") && !/^[a-f0-9]{64}$/u.test(provided ?? "")) throw new Error("Herdr bridge token was not authoritatively provisioned.");
 		context = ctx; nativeSessionId = sessionId(ctx);
 		if (!nativeSessionId) throw new Error("Pane-native Pi bridge requires a persisted native session identity.");
 		claims.add(runDir); claimed = true;
+		// Tool processes this Pi starts do not inherit it.
+		token = provided === undefined ? undefined : Buffer.from(provided); delete process.env[HERDR_PI_TOKEN_ENV];
 		fs.chmodSync(runDir, 0o700);
 		for (const candidate of [socketPath, manifestPath]) {
 			try { const stat = fs.lstatSync(candidate); if (stat.isSymbolicLink()) throw new Error(`Refusing symlink at '${candidate}'.`); fs.rmSync(candidate, { force: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 		}
-		server.listen(socketPath, () => { fs.chmodSync(socketPath, 0o600); });
-		fs.writeFileSync(manifestPath, JSON.stringify({ protocol: HERDR_PI_PROTOCOL, packageVersion: packageJson.version, runId, socketPath, nativeSessionId, pid: process.pid }), { mode: 0o600, flag: "wx" });
-		sendReady(ctx);
+		server.once("error", (error) => {
+			// A pipe that never listened leaves no manifest behind, and its cause surfaces instead of an unhandled error event.
+			try { fs.rmSync(manifestPath, { force: true }); } catch {}
+			try { fs.rmSync(runDir, { recursive: true, force: true }); } catch {}
+			throw error;
+		});
+		server.listen(socketPath, () => {
+			if (process.platform !== "win32") fs.chmodSync(socketPath, 0o600);
+			// The manifest claims a live bridge only once the endpoint accepts connections.
+			fs.writeFileSync(manifestPath, JSON.stringify({ protocol: HERDR_PI_PROTOCOL, packageVersion: packageJson.version, runId, socketPath, nativeSessionId, pid: process.pid }), { mode: 0o600, flag: "wx" });
+			sendReady(ctx);
+		});
 	});
 	on("message_end", (event) => {
 		const message = boundedMessage(event.message as AgentMessage);
@@ -188,11 +206,11 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 	on("agent_settled", (_event, ctx) => { const requestId = activeRequestId; send({ type: "settled", requestId, nativeSessionId, idle: ctx.isIdle(), pending: ctx.hasPendingMessages(), finalAssistant, finalGit: gitEvidence(process.cwd()) }); if (ctx.isIdle() && !ctx.hasPendingMessages()) activeRequestId = undefined; });
 	on("session_shutdown", () => { if (!claimed) return; claimed = false; claims.delete(runDir); server.close(); client?.destroy(); try { fs.rmSync(runDir, { recursive: true, force: true }); } catch {} });
 
-	const server = net.createServer((socket) => {
+	const admit = (socket: net.Socket, rest: Buffer) => {
 		if (client && !client.destroyed) { socket.destroy(); return; }
 		client = socket; const decoder = new HerdrPiFrameDecoder(); let total = 0;
 		for (const record of journal) socket.write(encodeHerdrPiFrame(record));
-		socket.on("data", (chunk: Buffer) => {
+		const onData = (chunk: Buffer) => {
 			total += chunk.byteLength; if (total > HERDR_PI_MAX_FRAME_BYTES * 32) { socket.destroy(new Error("Bridge byte budget exceeded.")); return; }
 			// The configure request a failure answers: its message then reaches the parent instead of a lost connection.
 			let configuring: string | undefined;
@@ -213,7 +231,7 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 						// Appended after the remote agent's own prompt, as a local child's system prompt carries it.
 						resolvedSystemPrompt = acceptancePrompt ? `${resolved.systemPrompt}\n${acceptancePrompt}` : resolved.systemPrompt;
 						// A local child gets watchdog_diff from the prompt runtime, which a placed child never loads.
-						if (resolved.tools.includes(WATCHDOG_DIFF_TOOL_NAME) && !pi.getAllTools().some((tool) => tool.name === WATCHDOG_DIFF_TOOL_NAME)) pi.registerTool(createWatchdogDiffTool(captureWatchdogDiffBaseline(process.cwd()), { workingTreeAtLaunch: true }));
+						if (resolved.tools.includes(WATCHDOG_DIFF_TOOL_NAME) && !pi.getAllTools().some((tool) => tool.name === WATCHDOG_DIFF_TOOL_NAME)) pi.registerTool(createWatchdogDiffTool(captureWatchdogDiffBaseline(process.cwd()), "reviewer"));
 						pi.setActiveTools(resolved.tools); const acknowledged = context ? pi.getActiveTools() : []; const missing = resolved.tools.filter((tool) => !acknowledged.includes(tool)), extra = acknowledged.filter((tool) => !resolved.tools.includes(tool));
 						if (missing.length || extra.length) throw new Error(`Remote Pi did not apply the resolved active-tool set exactly (${[...(missing.length ? [`not available: ${missing.join(", ")}`] : []), ...(extra.length ? [`unexpected: ${extra.join(", ")}`] : [])].join("; ")}).`);
 						configuring = undefined;
@@ -233,10 +251,31 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 				if (configuring !== undefined) socket.end(encodeHerdrPiFrame({ protocol: HERDR_PI_PROTOCOL, runId, type: "configure-failed", requestId: configuring, message: (error as Error).message.slice(0, 4096) }));
 				else socket.destroy(error as Error);
 			}
-		});
-		// Without a listener, a protocol error or peer reset is an uncaught exception that ends the child Pi.
-		socket.on("error", () => {});
+		};
+		socket.on("data", onData);
 		socket.on("close", () => { if (client === socket) client = undefined; });
 		if (context && nativeSessionId) sendReady(context);
+		if (rest.byteLength) onData(rest);
+	};
+	const server = net.createServer((socket) => {
+		// Without a listener, a protocol error or peer reset is an uncaught exception that ends the child Pi.
+		socket.on("error", () => {});
+		if (!token) { admit(socket, Buffer.alloc(0)); return; }
+		// Until its first line carries this run's token, a socket gets no client slot, journal or ready frame, and a wrong,
+		// oversized or late first line drops it without touching the client.
+		const expected = token; let buffered = Buffer.alloc(0);
+		const timer = setTimeout(() => socket.destroy(), 10_000); timer.unref?.();
+		socket.once("close", () => clearTimeout(timer));
+		const authenticate = (chunk: Buffer) => {
+			buffered = Buffer.concat([buffered, chunk]); const newline = buffered.indexOf(10);
+			if ((newline < 0 ? buffered.byteLength : newline) > 1024) { socket.destroy(); return; }
+			if (newline < 0) return;
+			clearTimeout(timer); socket.off("data", authenticate);
+			let frame: Record<string, unknown> | undefined; try { frame = JSON.parse(buffered.subarray(0, newline).toString("utf8")) as Record<string, unknown>; } catch {}
+			const offered = typeof frame?.token === "string" ? Buffer.from(frame.token) : undefined;
+			if (frame?.type !== "auth" || frame.runId !== runId || !offered || offered.byteLength !== expected.byteLength || !timingSafeEqual(offered, expected)) { socket.destroy(); return; }
+			admit(socket, buffered.subarray(newline + 1));
+		};
+		socket.on("data", authenticate);
 	});
 }

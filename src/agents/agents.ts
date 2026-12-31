@@ -25,7 +25,8 @@ import { parseMemoryFrontmatter } from "./agent-memory.ts";
 import { validateAcceptanceInput } from "../runs/shared/acceptance.ts";
 import { validatePermissionRules, type PermissionRules } from "../runs/shared/permissions.ts";
 import { parseThinkingLevel, type ThinkingLevel } from "../shared/thinking-ceiling.ts";
-import { THINKING_LEVELS } from "../shared/model-info.ts";
+import { INHERIT_THINKING, THINKING_SETTINGS } from "../shared/model-info.ts";
+import { agentDefinitionDigest } from "../shared/launch-contract.ts";
 import { normalizeCapabilityCeilingAllowedAgents } from "../runs/shared/capability-ceiling.ts";
 import { toolCall } from "../shared/tool-call.ts";
 
@@ -1006,8 +1007,8 @@ export function configuredPackageIdentities(cwd: string, projectTrusted: boolean
 		const entries = new Map<string, Entry>();
 		for (const entry of Array.isArray(packages) ? packages as unknown[] : []) {
 			const source = typeof entry === "string" ? entry : typeof entry === "object" && entry !== null && "source" in entry && typeof entry.source === "string" ? entry.source : undefined;
-			// Every npm or git source has a scheme, so a path with no colon, or one starting with ., / or ~, is never one of them.
-			if (source !== undefined && (!source.includes(":") || /^\s*[./~]/u.test(source))) continue;
+			// Every npm or git source has a scheme, so a path with no colon, one starting with ., / or ~, or a Windows drive path is never one of them.
+			if (source !== undefined && (!source.includes(":") || /^\s*[./~]/u.test(source) || /^\s*[A-Za-z]:[\\/]/u.test(source))) continue;
 			const identity = source === undefined ? undefined : plainPackageIdentity(source);
 			if (!identity) throw new Error(`The machine's ${file} lists the package ${JSON.stringify(source ?? entry)}, which this check cannot compare with certainty. Write it as npm:<name>[@<version>], git:<host>/<owner>/<repo>[@<ref>] or https://<host>/<owner>/<repo> there, or remove machine placement.`);
 			if (!(keep === "first" && entries.has(identity))) entries.set(identity, entry as Entry);
@@ -1185,9 +1186,9 @@ function parseBuiltinOverrideEntry(
 	}
 
 	if ("thinking" in input) {
-		const level = THINKING_LEVELS.find((candidate) => candidate === input.thinking);
-		if (level !== undefined || input.thinking === false) override.thinking = level ?? false;
-		else throw new Error(`Builtin override '${name}' in '${filePath}' has invalid 'thinking'; expected one of ${THINKING_LEVELS.join(", ")}, or false.`);
+		const setting = THINKING_SETTINGS.find((candidate) => candidate === input.thinking);
+		if (setting !== undefined || input.thinking === false) override.thinking = setting ?? false;
+		else throw new Error(`Builtin override '${name}' in '${filePath}' has invalid 'thinking'; expected one of ${THINKING_SETTINGS.join(", ")}, or false.`);
 	}
 
 	if ("systemPromptMode" in input) {
@@ -1346,9 +1347,9 @@ function readSubagentSettings(filePath: string | null): SubagentSettings {
 	if ("defaultThinking" in subagentsObject) {
 		const value = typeof subagentsObject.defaultThinking === "string" ? subagentsObject.defaultThinking.trim() : "";
 		if (!value) throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected a non-empty string.`);
-		const level = THINKING_LEVELS.find((candidate) => candidate === value);
-		if (level === undefined) throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected one of ${THINKING_LEVELS.join(", ")}.`);
-		defaultThinking = level;
+		const setting = THINKING_SETTINGS.find((candidate) => candidate === value);
+		if (setting === undefined) throw new Error(`Subagent settings in '${filePath}' have invalid 'defaultThinking'; expected one of ${THINKING_SETTINGS.join(", ")}.`);
+		defaultThinking = setting;
 	}
 	let maxThinking: ThinkingLevel | undefined;
 	if ("maxThinking" in subagentsObject) {
@@ -1545,6 +1546,22 @@ function applySubagentDefaultThinking(agents: AgentConfig[], defaultThinking: st
 		if (frontmatterFields) agentFrontmatterFields.set(next, frontmatterFields);
 		return next;
 	});
+}
+
+/**
+ * Gives agents set to `thinking: "inherit"` the launching session's current level. Discovery is cached, so this
+ * runs on every lookup and a level change reaches the next launch. The level belongs to that launch, not to the
+ * agent's definition, so the definition digest is taken first.
+ */
+export function resolveInheritedThinking<T extends { agents: AgentConfig[] }>(discovered: T, currentLevel: () => ThinkingLevel): T {
+	if (!discovered.agents.some((agent) => agent.thinking === INHERIT_THINKING)) return discovered;
+	const thinking = currentLevel();
+	return {
+		...discovered,
+		agents: discovered.agents.map((agent) => agent.thinking === INHERIT_THINKING
+			? { ...agent, definitionDigest: agentDefinitionDigest(agent), thinking }
+			: agent),
+	};
 }
 
 function resolveSubagentMaxThinking(
@@ -2411,9 +2428,9 @@ function loadAgentsFromDefinitionFiles(files: AgentDefinitionFile[], source: Age
 		if (frontmatter.thinking !== undefined) {
 			if (frontmatter.thinking === "false") thinking = false;
 			else {
-				const level = THINKING_LEVELS.find((candidate) => candidate === frontmatter.thinking);
-				if (level === undefined) throw new Error(`Agent '${localName}' has invalid thinking frontmatter; expected one of ${THINKING_LEVELS.join(", ")}, or false.`);
-				thinking = level;
+				const setting = THINKING_SETTINGS.find((candidate) => candidate === frontmatter.thinking);
+				if (setting === undefined) throw new Error(`Agent '${localName}' has invalid thinking frontmatter; expected one of ${THINKING_SETTINGS.join(", ")}, or false.`);
+				thinking = setting;
 			}
 		}
 

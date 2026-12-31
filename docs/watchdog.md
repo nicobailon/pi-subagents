@@ -113,7 +113,7 @@ Omit `main.model` to inherit the session model and thinking level. A `main.model
 
 The watchdog resolves one reviewer model and makes one review call. Unavailable models fail visibly; rate limits, quota, authentication, provider timeouts, findings, clarification, cancellation, and the overall watchdog deadline never switch models automatically. An inherited model keeps the current session model and thinking level.
 
-Agents can call `subagent_watchdog({ op: "recommend-model" })` and `subagent_watchdog({ op: "configure", model: "recommended", scope: "session" | "user" | "project" })`; the model finds `subagent_watchdog` with tool search (see [Rarely used tools](tool-reference.md#rarely-used-tools)). They should use `scope: "session"` unless you ask for a lasting default.
+Agents can call `subagent_watchdog({ op: "recommend-model" })` and `subagent_watchdog({ op: "configure", model: "recommended", scope: "session" | "user" | "project" })`; the model finds `subagent_watchdog` with tool search, or with `searchTools()` in codemode (see [Rarely used tools](tool-reference.md#rarely-used-tools)). They should use `scope: "session"` unless you ask for a lasting default.
 
 ## Optional main-session clarification
 

@@ -56,13 +56,13 @@ describe("Herdr local placement against a private Herdr server and a real Pi", {
 			fs.writeFileSync(path.join(project, ".pi", "agents", "herdr-smoke.md"), "---\nname: herdr-smoke\ndescription: Herdr placement smoke agent\ntools: read\n---\nYou answer in one short line.\n");
 			const created = herdr(["workspace", "create", "--cwd", project]);
 			assert.equal(created.status, 0, created.stderr);
-			const parentPane: string = JSON.parse(created.stdout).result.root_pane.pane_id;
+			const { root_pane: { pane_id: parentPane }, workspace: { workspace_id: parentWorkspace } } = JSON.parse(created.stdout).result as { root_pane: { pane_id: string }; workspace: { workspace_id: string } };
 
 			// The parent's view: this Pi runs in parentPane of the private named session, and Herdr wins over a decoy Rex session.
 			const paneEnv = { ...privateEnv, HERDR_ENV: "1", HERDR_PANE_ID: parentPane, HERDR_SOCKET_PATH: socket, REX_SESSION: "session:decoy" };
 			Object.assign(process.env, { PATH: privateEnv.PATH, XDG_CONFIG_HOME: privateEnv.XDG_CONFIG_HOME, XDG_STATE_HOME: privateEnv.XDG_STATE_HOME, HERDR_BIN: herdrBin, HERDR_SESSION: "decoy", HERDR_SOCKET_PATH: "/tmp/decoy.sock", HERDR_PANE_ID: "decoy", HERDR_ENV: "1" });
 			const machine = resolveMachinePlacement({ machine: "local", cwd: project, env: paneEnv, settings: {} }).machine;
-			assert.deepEqual(machine, { provider: "herdr", id: "local", socket, session: SESSION, cwd: project });
+			assert.deepEqual(machine, { provider: "herdr", id: "local", socket, session: SESSION, workspaceId: parentWorkspace, cwd: project });
 			const model = process.env.PI_SUBAGENTS_HERDR_SMOKE_MODEL ?? "opencode-go/glm-5.3-flash";
 			const launch: ChildSessionLaunch = { cwd: project, machine, remoteResources: { agent: "herdr-smoke" }, storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: true, hooks: [], noSkills: true, noContextFiles: true, tools: ["read"], model, runtime: { runId: "herdrsmoke", agent: "herdr-smoke", childIndex: 0, fanoutChild: false, depth: 1, maxDepth: 1, inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false, fast: false } };
 			const factory = createPlacementAwareChildSessionFactory({ create: async () => { throw new Error("local factory must not run for machine 'local'"); }, dispose: async () => {} });
@@ -73,6 +73,7 @@ describe("Herdr local placement against a private Herdr server and a real Pi", {
 			log(`bridge ready+configured in ${Date.now() - started}ms: workspace ${identity.workspaceId}, tab ${identity.tabId}, pane ${identity.paneId}, target ${identity.target}, session ${identity.session}, model ${child.model}`);
 			assert.equal(identity.target, "local");
 			assert.equal(identity.session, SESSION);
+			assert.equal(identity.workspaceId, parentWorkspace);
 			assert.equal(identity.cwd, project);
 
 			const promptStarted = Date.now();

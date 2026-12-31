@@ -14,10 +14,11 @@ import type { ChildSession, ChildSessionFactory, ChildSessionLaunch } from "../.
 import { boundedHerdrReconnect, BridgeChannel, createPlacementAwareChildSessionFactory, HerdrPiSession, reconnectHerdrPiSession, serializeHerdrPiLaunch, type HerdrRunIdentity } from "../../src/runs/shared/herdr-placed-run.ts";
 import { HERDR_MAX_OWNED_PANES, herdrPaneHost, HerdrPlacedRunOwner, ownsHerdrPane, parseHerdrAgent, parseHerdrCreated, parseHerdrSessionSnapshot, provisionHerdrPane } from "../../src/runs/shared/herdr-pane-host.ts";
 import { herdrPaneAllocationKey, withHerdrPaneAllocationLock } from "../../src/runs/shared/placement-host.ts";
-import { HerdrPiFrameDecoder, encodeHerdrPiFrame, HERDR_PI_MAX_FRAME_BYTES, HERDR_PI_MODE_ENV, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV } from "../../src/runs/shared/herdr-pi-protocol.ts";
+import { HerdrPiFrameDecoder, encodeHerdrPiFrame, HERDR_PI_MAX_FRAME_BYTES, HERDR_PI_MODE_ENV, HERDR_PI_RUN_ENV, HERDR_PI_RUNTIME_DIR_ENV, HERDR_PI_TOKEN_ENV } from "../../src/runs/shared/herdr-pi-protocol.ts";
 import { parseHerdrEndpoint } from "../../src/runs/shared/herdr-connection.ts";
 import { formatHerdrMachineRunnerUnsupported, resolveHerdrMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
 import { buildRunnerChildLaunch } from "../../src/runs/background/runner-child-launch.ts";
+import { createPlacedRuntimeDir, discoverPlacedBridgeManifest, removePlacedRuntimeDir } from "../../src/runs/shared/placed-run-owner.ts";
 import { runChildSession } from "../../src/runs/background/run-child-session.ts";
 import { getAgentDir } from "../../src/shared/utils.ts";
 import registerHerdrPiBridge, { assertMachineLoadsSubagentOnlyExtensions, resolveRemoteHerdrResources } from "../../src/extension/herdr-pi-bridge.ts";
@@ -41,6 +42,12 @@ function mockBridgeSockets(): { sockets: EventEmitter[]; restore(): void } {
 	return { sockets, restore() { netModule.createConnection = original; syncBuiltinESMExports(); } };
 }
 const eventFrame = (cursor: number) => encodeHerdrPiFrame({ protocol: 1, runId: "run_12345678", type: "event", cursor, nativeSessionId: "native", event: { type: "tool_execution_start", toolName: "read", args: { path: `file-${cursor}` } } });
+/** The bridge writes manifest.json once its endpoint listens, a few event-loop turns after session_start returns. */
+async function bridgeManifest(dir: string): Promise<{ socketPath: string; nativeSessionId: string }> {
+	const file = path.join(dir, "manifest.json");
+	for (let turn = 0; turn < 10_000 && !fs.existsSync(file); turn++) await new Promise((resolve) => setImmediate(resolve));
+	return JSON.parse(fs.readFileSync(file, "utf8")) as { socketPath: string; nativeSessionId: string };
+}
 
 describe("pane-native Herdr placement public contracts", { skip: process.platform === "win32" }, () => {
 	it("decodes two near-cap frames that arrive in one read", () => {
@@ -208,6 +215,21 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 	it("uses alias-equivalent process locks, never steals a live holder, and recovers a dead holder", { skip: process.platform === "win32" }, async () => { const keyA = herdrPaneAllocationKey("host.example", "default", "/remote/repo"), keyB = herdrPaneAllocationKey("host.example", "default", "/remote/repo"); assert.equal(keyA, keyB); const fixture = path.resolve("test/fixtures/herdr-allocation-lock-child.ts"), encodedKey = Buffer.from(keyA).toString("base64url"), launch = (hold: number, timeout: number) => spawn(process.execPath, ["--experimental-strip-types", fixture, encodedKey, String(hold), String(timeout)], { env: process.env, stdio: ["ignore", "pipe", "pipe"] }), waitFor = (child: ReturnType<typeof launch>, stream: "stdout" | "stderr", match: RegExp) => new Promise<string>((resolve, reject) => { let text = ""; child[stream].on("data", (chunk) => { text += chunk; if (match.test(text)) resolve(text); }); child.on("error", reject); child.on("exit", (code) => { if (!match.test(text)) reject(new Error(`child exited ${code}: ${text}`)); }); }); const holder = launch(30_000, 2_000); await waitFor(holder, "stdout", /locked/u); const publishedPath = path.join(getAgentDir(), "pi-subagents", "herdr-allocation-locks", `${createHash("sha256").update(keyA).digest("hex")}.lock`), publishedStat = fs.lstatSync(publishedPath), published = JSON.parse(fs.readFileSync(publishedPath, "utf8")) as { pid: number; token: string }; assert.equal(publishedStat.isFile() && !publishedStat.isSymbolicLink() && (publishedStat.mode & 0o777) === 0o600, true); assert.equal(published.pid, holder.pid); assert.match(published.token, /^[a-f0-9]{32}$/u); const blocked = launch(0, 100), blockedExit = new Promise<number | null>((resolve) => blocked.once("exit", resolve)); await waitFor(blocked, "stderr", /Timed out waiting/u); assert.equal(await blockedExit, 2); holder.kill("SIGKILL"); await new Promise((resolve) => holder.once("exit", resolve)); let acquired = false; await withHerdrPaneAllocationLock(keyB, async () => { acquired = true; }, { timeoutMs: 2_000, pollMs: 10 }); assert.equal(acquired, true); });
 	it("publishes only validated owner files, refuses unsafe owners, and preserves action plus release failures", { skip: process.platform === "win32" }, async () => { const root = path.join(getAgentDir(), "pi-subagents", "herdr-allocation-locks"), lockPath = (key: string) => path.join(root, `${createHash("sha256").update(key).digest("hex")}.lock`); await withHerdrPaneAllocationLock("initialize-safety-root", async () => {}); for (const kind of ["mode", "symlink"] as const) { const key = `unsafe-${kind}-${Date.now()}`, canonical = lockPath(key), target = `${canonical}.target`; try { fs.writeFileSync(target, JSON.stringify({ pid: process.pid, token: "a".repeat(32) }), { mode: kind === "mode" ? 0o644 : 0o600 }); if (kind === "symlink") fs.symlinkSync(target, canonical); else fs.renameSync(target, canonical); await assert.rejects(withHerdrPaneAllocationLock(key, async () => {}, { timeoutMs: 50, pollMs: 5 }), /owner record is unsafe|ELOOP/u); } finally { fs.rmSync(canonical, { force: true }); fs.rmSync(target, { force: true }); } } const key = `release-replacement-${Date.now()}`, canonical = lockPath(key), actionFailure = new Error("action failed"); try { await assert.rejects(withHerdrPaneAllocationLock(key, async () => { fs.unlinkSync(canonical); fs.writeFileSync(canonical, JSON.stringify({ pid: process.pid, token: "b".repeat(32) }), { mode: 0o600 }); throw actionFailure; }), (error) => error instanceof AggregateError && error.cause === actionFailure && error.errors[0] === actionFailure && /ownership changed/u.test(String(error.errors[1]))); } finally { fs.rmSync(canonical, { force: true }); } });
 	it("preserves falsy action rejections with and without a release failure", async () => { let rejected = false; try { await withHerdrPaneAllocationLock(`falsy-${Date.now()}`, async () => Promise.reject(undefined)); } catch (error) { rejected = true; assert.equal(error, undefined); } assert.equal(rejected, true); const root = path.join(getAgentDir(), "pi-subagents", "herdr-allocation-locks"), key = `falsy-release-${Date.now()}`, canonical = path.join(root, `${createHash("sha256").update(key).digest("hex")}.lock`); try { await assert.rejects(withHerdrPaneAllocationLock(key, async () => { fs.unlinkSync(canonical); fs.writeFileSync(canonical, JSON.stringify({ pid: process.pid, token: "b".repeat(32) }), { mode: 0o600 }); return Promise.reject(undefined); }), (error) => error instanceof AggregateError && error.cause === undefined && error.errors[0] === undefined && /ownership changed/u.test(String(error.errors[1]))); } finally { fs.rmSync(canonical, { force: true }); } });
+	it("tightens an existing private-owner state directory left at 0755, and never a symlink or a directory others can write", async (t) => {
+		const previous = process.env.PI_CODING_AGENT_DIR, agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-state-")), state = path.join(agentDir, "pi-subagents"), other = path.join(agentDir, "other");
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		t.after(() => { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; fs.rmSync(agentDir, { recursive: true, force: true }); });
+		const lock = () => withHerdrPaneAllocationLock("state-dir-repair", async () => "locked");
+		fs.mkdirSync(other); fs.chmodSync(other, 0o755); fs.symlinkSync(other, state);
+		await assert.rejects(lock(), /mode-0700/u);
+		assert.equal(fs.statSync(other).mode & 0o777, 0o755);
+		fs.unlinkSync(state); fs.mkdirSync(state); fs.chmodSync(state, 0o775);
+		await assert.rejects(lock(), /mode-0700/u);
+		assert.equal(fs.statSync(state).mode & 0o777, 0o775);
+		fs.chmodSync(state, 0o755);
+		assert.equal(await lock(), "locked");
+		assert.equal(fs.statSync(state).mode & 0o777, 0o700);
+	});
 	it("prevents two detached aliases from allocating past twenty panes", { skip: process.platform === "win32" }, async () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-cap-")), statePath = path.join(dir, "state.json"), panes = Array.from({ length: HERDR_MAX_OWNED_PANES - 1 }, (_, index) => ({ workspace_id: "w", pane_id: `p${index}`, cwd: "/remote/repo" })); fs.writeFileSync(statePath, JSON.stringify({ workspaces: [{ workspace_id: "w", label: "repo" }], panes })); const fixture = path.resolve("test/fixtures/herdr-provision-child.ts"), key = Buffer.from(herdrPaneAllocationKey("same-target", "session", "/remote/repo")).toString("base64url"), launch = (id: string) => spawn(process.execPath, ["--experimental-strip-types", fixture, statePath, key, id], { env: process.env, stdio: ["ignore", "pipe", "pipe"] }), finish = (child: ReturnType<typeof launch>) => new Promise<{ code: number | null; out: string; err: string }>((resolve, reject) => { let out = "", err = ""; child.stdout.on("data", (value) => { out += value; }); child.stderr.on("data", (value) => { err += value; }); child.on("error", reject); child.on("exit", (code) => resolve({ code, out, err })); }); try { const children = [launch("alias-a"), launch("alias-b")], results = await Promise.all(children.map(finish)); assert.equal(results.filter((result) => result.code === 0 && /allocated/u.test(result.out)).length, 1); assert.equal(results.filter((result) => result.code === 2 && /pane limit of 20/u.test(result.err)).length, 1); assert.equal((JSON.parse(fs.readFileSync(statePath, "utf8")) as { panes: unknown[] }).panes.length, 20); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
 	it("rejects duplicate deterministic workspaces and reuses one despite cwd projection drift", async () => { const label = `pi-subagents-${createHash("sha256").update("/remote/repo").digest("hex").slice(0, 10)}`; let creates = 0; const duplicate = { async call(method: string) { if (method === "session.snapshot") return { type: "session_snapshot", snapshot: { workspaces: [{ workspace_id: "a", label }, { workspace_id: "b", label }], panes: [] } }; creates++; return {}; } }; await assert.rejects(provisionHerdrPane(duplicate, "/remote/repo", "dup", "/tmp/dup", undefined, "dup-key"), /owned workspace identity is ambiguous/u); assert.equal(creates, 0); const reused = { async call(method: string, params: Record<string, unknown>) { if (method === "session.snapshot") return { type: "session_snapshot", snapshot: { workspaces: [{ workspace_id: "owned", label }], panes: [{ workspace_id: "owned", cwd: "/changed" }] } }; assert.equal(method, "tab.create"); assert.equal(params.workspace_id, "owned"); return { type: "tab_created", tab: { tab_id: "t" }, root_pane: { pane_id: "p" } }; } }; assert.equal((await provisionHerdrPane(reused, "/remote/repo", "reuse", "/tmp/reuse", undefined, "reuse-key")).workspaceId, "owned"); });
 	it("creates one deterministic fallback when multiple unowned cwd workspaces exist", async () => {
@@ -389,6 +411,8 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 			["git agent, user https string", undefined, ["https://github.com/a/b.git"], "admitted", { agent: "git-worker" }],
 			["git agent, project https extensions [] over a user git string", [{ source: "https://github.com/a/b", extensions: [] }], ["git:github.com/a/b"], "refused", { agent: "git-worker" }],
 			["local paths next to a user string", undefined, ["./local-ext", "~/other-ext", "/abs/ext", "npm:pi-lens"], "admitted"],
+			// A Windows absolute path carries a colon (the drive letter), so it must not be read as a scheme source.
+			["windows drive path next to a user string", undefined, ["F:/github/ext", "C:\\ext", "npm:pi-lens"], "admitted"],
 			["an unreadable source in an untrusted project", [" npm:pi-lens"], ["npm:pi-lens"], "admitted", { trusted: false }],
 			// Pi reads each of these sources as a different package than a plain reading would, or as the same package under another spelling.
 			["user ' npm:pi-lens' with a leading space", undefined, [" npm:pi-lens"], "unreadable"],
@@ -580,7 +604,7 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 			registerHerdrPiBridge(loads.native.pi as never); registerHerdrPiBridge(loads.sdk.pi as never);
 			for (const id of starts) loads[id as keyof typeof loads].handlers.get("session_start")?.({}, ctx(id));
 			if (starts.length > 1) loads.sdk.handlers.get("session_shutdown")?.();
-			assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")).nativeSessionId, starts[0]);
+			assert.equal((await bridgeManifest(dir)).nativeSessionId, starts[0]);
 			socket = net.createConnection(path.join(dir, "bridge.sock")); const decoder = new HerdrPiFrameDecoder(); const frames: any[] = []; socket.on("data", (chunk) => frames.push(...decoder.push(chunk))); await new Promise<void>((resolve) => socket!.once("connect", resolve)); await new Promise((resolve) => setTimeout(resolve, 30));
 			assert.equal(frames.find((frame) => frame.type === "ready")?.nativeSessionId, starts[0]);
 		} finally { socket?.destroy(); loads.sdk.handlers.get("session_shutdown")?.(); loads.native.handlers.get("session_shutdown")?.(); old.mode === undefined ? delete process.env[HERDR_PI_MODE_ENV] : process.env[HERDR_PI_MODE_ENV] = old.mode; old.run === undefined ? delete process.env[HERDR_PI_RUN_ENV] : process.env[HERDR_PI_RUN_ENV] = old.run; old.dir === undefined ? delete process.env[HERDR_PI_RUNTIME_DIR_ENV] : process.env[HERDR_PI_RUNTIME_DIR_ENV] = old.dir; fs.rmSync(dir, { recursive: true, force: true }); }
@@ -724,5 +748,62 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		for (const mode of ["exact", "empty", "mismatch"] as const) { const { owner, calls } = make(mode); await owner.cleanup(true); await owner.cleanup(true); assert.equal(calls.filter((value) => value === "pane.close").length, 1); assert.equal(calls.filter((value) => value === "remove").length, 1); }
 		const uncertain = make("occupied"); await assert.rejects(uncertain.owner.cleanup(true), /uncertain/u); assert.equal(uncertain.calls.includes("pane.close"), false); assert.equal(uncertain.calls.filter((value) => value === "remove").length, 1);
 		const removal = make("exact", true); const concurrent = await Promise.allSettled([removal.owner.cleanup(true), removal.owner.cleanup(true), removal.owner.cleanup(true)]); assert.equal(concurrent.every((result) => result.status === "rejected" && /remove failed/u.test(String(result.reason))), true); await assert.rejects(removal.owner.cleanup(true), /remove failed/u); assert.equal(removal.calls.filter((value) => value === "pane.close").length, 1); assert.equal(removal.calls.filter((value) => value === "remove").length, 1);
+	});
+});
+
+// A Windows named pipe is open to every local account, so a Windows parent sets this token; the bridge checks it on any platform when it is set.
+describe("placed bridge token", () => {
+	it("gives the client slot only to the parent that sends the run's token, while a tokenless client that connected first gets nothing", async () => {
+		const runId = "run_token0001", token = "ab".repeat(32), dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-token-"));
+		const old = { mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV], token: process.env[HERDR_PI_TOKEN_ENV] };
+		process.env[HERDR_PI_MODE_ENV] = "1"; process.env[HERDR_PI_RUN_ENV] = runId; process.env[HERDR_PI_RUNTIME_DIR_ENV] = dir; process.env[HERDR_PI_TOKEN_ENV] = token;
+		const handlers = new Map<string, Function>(), sockets: net.Socket[] = []; let bridge: BridgeChannel | undefined;
+		const pi = { registerTool() {}, registerCommand() {}, on(name: string, handler: Function) { handlers.set(name, handler); }, getActiveTools: () => ["read"], setActiveTools() {} };
+		// Every unauthenticated socket reads, so a byte sent to one fails the test instead of keeping the socket open.
+		let strangerBytes = 0;
+		const connect = async (socketPath: string) => { const socket = net.createConnection(socketPath); sockets.push(socket); socket.on("error", () => {}); socket.on("data", (chunk: Buffer) => { strangerBytes += chunk.byteLength; }); await new Promise<void>((resolve) => socket.once("connect", () => resolve())); return socket; };
+		const closed = (socket: net.Socket) => new Promise<void>((resolve) => { if (socket.destroyed) resolve(); else socket.once("close", () => resolve()); });
+		try {
+			registerHerdrPiBridge(pi as never); handlers.get("session_start")?.({}, { sessionManager: { getSessionId: () => "native", getSessionFile: () => "/remote/session" }, isIdle: () => true, hasPendingMessages: () => false });
+			assert.equal(process.env[HERDR_PI_TOKEN_ENV], undefined);
+			const { socketPath } = await bridgeManifest(dir);
+			const squatter = await connect(socketPath);
+			const wrong = await connect(socketPath); wrong.write(encodeHerdrPiFrame({ protocol: 1, runId, type: "auth", token: "cd".repeat(32) })); await closed(wrong);
+			const oversized = await connect(socketPath); oversized.write("x".repeat(2048)); await closed(oversized);
+			bridge = new BridgeChannel(socketPath, runId, token);
+			const ready = await Promise.race([new Promise<{ type: string; nativeSessionId?: unknown }>((resolve) => bridge!.listeners.add((frame) => { if (frame.type === "ready") resolve(frame); })), bridge.failure]);
+			assert.equal(ready.nativeSessionId, "native");
+			assert.equal(strangerBytes, 0);
+			assert.equal(squatter.destroyed, false);
+		} finally {
+			bridge?.close(); for (const socket of sockets) socket.destroy(); handlers.get("session_shutdown")?.();
+			for (const [name, value] of [[HERDR_PI_MODE_ENV, old.mode], [HERDR_PI_RUN_ENV, old.run], [HERDR_PI_RUNTIME_DIR_ENV, old.dir], [HERDR_PI_TOKEN_ENV, old.token]] as const) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("Windows named-pipe bridge", () => {
+	it("discovers a named pipe through manifest.json, exchanges a frame and removes its runtime directory", { skip: process.platform !== "win32" }, async () => {
+		const runId = "win32-pipe-0001";
+		const runtimeDir = await createPlacedRuntimeDir({} as never, runId);
+		const socketPath = `\\\\.\\pipe\\pi-subagents-bridge-${runId}`;
+		const server = net.createServer((socket) => { socket.once("data", (chunk) => socket.write(`echo:${chunk.toString()}`)); });
+		await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socketPath, () => resolve()); });
+		try {
+			fs.writeFileSync(path.join(runtimeDir, "manifest.json"), JSON.stringify({ protocol: 1, packageVersion: "0.0.0-test", runId, socketPath, nativeSessionId: "native-1", pid: process.pid }));
+			const manifest = await discoverPlacedBridgeManifest({} as never, runId, runtimeDir);
+			assert.equal(manifest.socketPath, socketPath);
+			const frame = await new Promise<string>((resolve, reject) => {
+				const client = net.createConnection(socketPath, () => client.write("ping"));
+				client.once("data", (chunk) => { resolve(chunk.toString()); client.end(); });
+				client.once("error", reject);
+			});
+			assert.equal(frame, "echo:ping");
+		} finally {
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+			removePlacedRuntimeDir({} as never, runtimeDir);
+			assert.equal(fs.existsSync(runtimeDir), false);
+		}
 	});
 });

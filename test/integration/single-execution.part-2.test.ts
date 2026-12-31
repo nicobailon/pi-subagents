@@ -808,7 +808,10 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 
 		assert.equal(firstResult.isError, undefined);
 		assert.equal(second.isError, true);
-		assert.match(second.content[0]?.text ?? "", /Issue exactly ONE subagent call per turn/);
+		assert.match(second.content[0]?.text ?? "", /a foreground subagent launch is already in progress/);
+		assert.match(second.content[0]?.text ?? "", /Resend only the rejected calls/);
+		assert.match(second.content[0]?.text ?? "", /subagent\(\{ tasks: \[\.\.\.\], async: false \}\)/);
+		assert.match(second.content[0]?.text ?? "", /async:true/);
 		assert.equal(mockPi.callCount(), 1);
 	});
 
@@ -1243,8 +1246,8 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			executor.execute("first", { agent: "echo", task: "First", async: true }, new AbortController().signal, undefined, ctx),
 			executor.execute("second", { agent: "second", task: "Second", async: true }, new AbortController().signal, undefined, ctx),
 		]);
-		assert.doesNotMatch(first.content[0]?.text ?? "", /Issue exactly ONE subagent call per turn/);
-		assert.doesNotMatch(second.content[0]?.text ?? "", /Issue exactly ONE subagent call per turn/);
+		assert.doesNotMatch(first.content[0]?.text ?? "", /a foreground subagent launch is already in progress/);
+		assert.doesNotMatch(second.content[0]?.text ?? "", /a foreground subagent launch is already in progress/);
 		const deadlineAt = Date.now() + 30_000;
 		while (mockPi.callCount() < 2 && Date.now() < deadlineAt) {
 			await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1553,7 +1556,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 
 		assert.equal(firstResult.isError, undefined);
 		assert.equal(status.isError, undefined);
-		assert.doesNotMatch(status.content[0]?.text ?? "", /Rejected: a subagent call is already in progress/);
+		assert.doesNotMatch(status.content[0]?.text ?? "", /Rejected: a foreground subagent launch is already in progress/);
 		assert.equal(mockPi.callCount(), 1);
 	});
 
@@ -3291,6 +3294,22 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		const result = await runSync(tempDir, makeAgentConfigs(["echo"]), "echo", "Finish", { acceptance: false });
 		assert.equal(result.exitCode, 0);
 		assert.equal(mockPi.sessions.at(-1)?.aborted, false, "the child is not aborted during its compaction");
+	});
+
+	it("reports failed overflow recovery instead of an earlier tool error", async () => {
+		const errorMessage = "Context overflow recovery failed: Summarization failed: generation hit the token cap and the summary is incomplete";
+		mockPi.onCall({ jsonl: [
+			events.toolResult("grep", "Path not found", true),
+			events.toolResult("read", "recovered file contents"),
+			mockAssistantMessage("", "length"),
+			{ type: "agent_end", willRetry: false },
+			{ type: "compaction_start", reason: "overflow" },
+			{ type: "compaction_end", reason: "overflow", aborted: false, willRetry: false, errorMessage },
+			{ type: "agent_settled" },
+		] });
+		const result = await runSync(tempDir, makeAgentConfigs(["echo"]), "echo", "Finish", { acceptance: false });
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.error, errorMessage);
 	});
 
 	it("fails a settled child whose final assistant response hit the length limit", async () => {
