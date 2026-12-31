@@ -261,6 +261,21 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 			});
 		}
 	};
+	// The cached job status lags the status file, so a notice queued while the child ran is checked against the file.
+	const targetIsTerminal = (job: AsyncJobState, event: ControlEvent): boolean => {
+		if (isTerminalJobStatus(job.status)) return true;
+		try {
+			const status = readStatus(job.asyncDir);
+			if (!status) return false;
+			if (isTerminalJobStatus(status.state)) return true;
+			// A workflow child's event carries the child's own run id, so its index names no step here.
+			const step = event.runId === status.runId && event.index !== undefined ? status.steps?.[event.index] : undefined;
+			return step !== undefined && step.status !== "running" && step.status !== "pending";
+		} catch (error) {
+			console.error(`Failed to check async status for '${job.asyncDir}' before delivering a notice:`, error);
+			return false;
+		}
+	};
 	const readSupervisorRequestState = (event: ControlEvent, asyncDir: string): "pending" | "resolved" | "unknown" => {
 		try {
 			return options.supervisorRequestState?.(event) ?? "unknown";
@@ -384,6 +399,8 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 					scheduleSupervisorNotice(job.asyncId, record, payload);
 					return;
 				}
+				// A watchdog notice for a finished run or step would wake the parent with steer/resume advice for nothing.
+				if (record.event.reason !== "supervisor_request" && targetIsTerminal(job, record.event)) return;
 				deliverControlRecord(record, payload);
 			};
 			let readCursor = cursor;
