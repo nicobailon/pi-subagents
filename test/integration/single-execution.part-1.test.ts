@@ -1808,6 +1808,30 @@ Answer only from the supplied synthetic text.
 		assert.doesNotMatch(result.content[0]?.text ?? "", /missing\.js/);
 	});
 
+	it("omits scriptTextHint on named resource argument errors and allows >16 KiB parallel tasks", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+		const oversizedReview = await makeExecutor([makeAgent("reviewer")]).executePublic(
+			"oversized-review-args",
+			{ workflow: "review", args: { task: "x".repeat(16 * 1024 + 1) }, async: false },
+			new AbortController().signal,
+			undefined,
+			makeMinimalCtx(tempDir),
+		);
+		assert.equal(oversizedReview.isError, true);
+		assert.match(oversizedReview.content[0]?.text ?? "", /exceeds 16384 bytes/);
+		assert.doesNotMatch(oversizedReview.content[0]?.text ?? "", /subagent_workflow takes a named workflow/);
+
+		mockPi.onCall({ output: "large parallel ok" });
+		const largeParallel = await makeExecutor([makeAgent("echo")]).executePublic(
+			"large-parallel-task",
+			{ workflow: "parallel", args: { tasks: [{ agent: "echo", task: "x".repeat(27_000) }] }, async: false },
+			new AbortController().signal,
+			undefined,
+			makeMinimalCtx(tempDir),
+		);
+		assert.equal(largeParallel.isError, undefined, largeParallel.content[0]?.text);
+		assert.match(largeParallel.content[0]?.text ?? "", /large parallel ok/);
+	});
+
 	it("executes the ```js workflow block from the reply that issued the call", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		mockPi.onCall({ output: "reply workflow" });
 		const ctx = makeMinimalCtx(tempDir);
