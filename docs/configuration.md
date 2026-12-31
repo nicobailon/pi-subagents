@@ -686,6 +686,22 @@ Selects the managed worktree allocator: `auto` (the default) uses Worktrunk when
 
 Set `worktree` to `true` to make managed worktree isolation the default for launches that omit the per-call `worktree` flag. A per-call value still takes precedence.
 
+## `worktreeKeepIgnoredFiles`
+
+```json
+{ "worktreeKeepIgnoredFiles": true }
+```
+
+When a child finishes, cleanup removes its managed worktree only when the handoff patch holds the child's changes, new files included, whatever `status.showUntrackedFiles` says. If the worktree had no uncommitted changes at that check, it is removed without `--force`, so Git checks it once more and keeps it when a file was added or changed in the meantime. A worktree whose changes are in the patch, or one with submodules (a `.gitmodules` file), is still removed with `--force`, so a file written into it at that moment is lost. Neither check notices a Git-ignored file written at that moment. The patch never holds Git-ignored files, such as `node_modules/`, build output, logs or `.env.local`. By default cleanup deletes them with the worktree and names them under the handoff line of the result, the background completion notice and the run status:
+
+```text
+Cleanup deleted Git-ignored files with worktree "/path/to/worktree": ["node_modules/","notes.log"] and 3 more.
+```
+
+Names are JSON strings, a wholly ignored folder is one entry, and at most 10 are shown. Nothing is said when no ignored file was deleted. The setup hook's `syntheticPaths` and the `node_modules` link are removed before the check and are never listed. Setup rollback stays silent.
+
+Set `worktreeKeepIgnoredFiles` to `true` to keep a worktree that holds any ignored file instead. Its cleanup task in the handoff is preserved with a reason that names the files and gives the command that removes only that worktree, `git -C <repo> worktree remove --force <worktree>` with both paths quoted. Copy what you need, then run it. Its branch stays, because it may hold the child's commits. `subagent_worktree({ op: "discard", handoffPath })` also deletes the files and lists them the same way, but it removes every preserved worktree of that handoff, including other children's. Ignored files a setup hook creates count as the child's unless the hook lists them in `syntheticPaths`, so with this setting a hook that installs dependencies must list that folder there or every worktree is kept. The value must be a boolean; any other value fails config load. Reviewed cleanup (`subagent_worktree` with `op: "cleanup"`) always keeps a worktree that holds ignored files.
+
 ## `worktreeSetupHook`
 
 ```json
@@ -711,7 +727,7 @@ stdin is a JSON object with `repoRoot`, `worktreePath`, `agentCwd`, `branch`, `i
 { "syntheticPaths": [".venv", ".env.local"] }
 ```
 
-`syntheticPaths` must be relative to the worktree root. They are removed before diff capture so helper files do not pollute patches. Tracked files are never excluded; marking a tracked path as synthetic fails setup. Default timeout is `30000` ms.
+`syntheticPaths` must be relative to the worktree root. They are removed before diff capture so helper files do not pollute patches. Ignored files the hook creates and does not list here are treated as the child's at cleanup; see [`worktreeKeepIgnoredFiles`](#worktreekeepignoredfiles). Tracked files are never excluded; marking a tracked path as synthetic fails setup. Default timeout is `30000` ms.
 
 ## `missions`
 

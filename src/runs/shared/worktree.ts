@@ -9,7 +9,9 @@ import type { SubagentWorktreeSetupSettings } from "../../agents/agents.ts";
 import { resolveAuthorityDecision, type AuthorityPolicyConfig } from "../../policy/authority.ts";
 import { PROJECT_SUBAGENTS_RELATIVE_DIR } from "../../shared/artifacts.ts";
 import { getAgentDir } from "../../shared/utils.ts";
-import type { ManagedWorktreeProvider, ParallelHandoffCleanupTask, WorktreeNaming, WorktreeProvider } from "../../shared/types.ts";
+import type { DeletedIgnoredFiles, ManagedWorktreeProvider, ParallelHandoffCleanupTask, WorktreeNaming, WorktreeProvider } from "../../shared/types.ts";
+import { formatIgnoredFileList } from "./kept-branch-text.ts";
+import { formatShellCommand } from "../../inspectors/shell-command.ts";
 
 export const DEFAULT_WORKTREE_PROVIDER: WorktreeProvider = "auto";
 export const DEFAULT_WORKTREE_BASE_REF = "HEAD";
@@ -56,6 +58,8 @@ export interface WorktreeSetup {
 	worktrees: WorktreeInfo[];
 	baseCommit: string;
 	capturedDiffs?: WorktreeDiff[];
+	/** From `worktreeKeepIgnoredFiles`: automatic cleanup keeps a worktree that holds Git-ignored files. */
+	keepIgnoredFiles?: boolean;
 }
 
 export interface WorktreeInfo {
@@ -143,6 +147,7 @@ export interface CreateWorktreesOptions {
 	branchPrefix?: string;
 	setupHook?: WorktreeSetupHookConfig;
 	baseDir?: string;
+	keepIgnoredFiles?: boolean;
 }
 
 interface ResolvedWorktreeSetupHook {
@@ -225,7 +230,7 @@ class SetupTransaction {
 	readonly options: CreateWorktreesOptions;
 	constructor(cwd: string, options: CreateWorktreesOptions) {
 		this.options = options;
-		this.progress = { setup: { cwd, baseCommit: "", worktrees: [] }, attempts: [], phase: "preflight" };
+		this.progress = { setup: { cwd, baseCommit: "", worktrees: [], ...(options.keepIgnoredFiles ? { keepIgnoredFiles: true } : {}) }, attempts: [], phase: "preflight" };
 	}
 	snapshot(): WorktreeSetupProgress {
 		return structuredClone(this.progress);
@@ -1244,6 +1249,13 @@ function cleanupSingleWorktree(
 	let worktreeRemoved = false;
 	let branchRemoved = false;
 	let keptBranchTip: string | undefined;
+	// Setup rollback skips the checks below, a tree with captured or discarded work is dirty on purpose, and Git
+	// refuses to remove a tree with checked-out submodules unless forced.
+	let force = intent.kind === "setup-rollback";
+	// Taken right before removal and reported only if the removal happened.
+	let ignored: string[] = [];
+	// Git's own clean check inside an unforced remove must not read an inherited index such as the parent's GIT_INDEX_FILE.
+	const env = omitGitRoutingEnv(process.env);
 	if (intent.kind === "preserve" && intent.cleanupBlocker) return preservedWorktreeTask(worktree, intent.cleanupBlocker);
 	if (intent.kind !== "setup-rollback") {
 		try {
@@ -1251,8 +1263,8 @@ function cleanupSingleWorktree(
 		} catch (error) {
 			errors.push(`synthetic path cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		const env = omitGitRoutingEnv(process.env);
-		const status = runGit(worktree.path, ["status", "--porcelain"], env);
+		// The flag overrides status.showUntrackedFiles, which can otherwise hide a child's new files.
+		const status = runGit(worktree.path, ["status", "--porcelain=v1", "--untracked-files=all"], env);
 		const baseDiff = runGit(worktree.path, ["diff", "--quiet", ...MACHINE_DIFF_OPTIONS, setup.baseCommit, "--"], env);
 		if (status.status !== 0 || (baseDiff.status !== 0 && baseDiff.status !== 1)) {
 			const reason = status.status !== 0
@@ -1261,6 +1273,7 @@ function cleanupSingleWorktree(
 			return { ...preservedWorktreeTask(worktree, "cleanup safety check failed"), errors: [...errors, `cleanup refused: ${reason}`] };
 		}
 		const hasWork = status.stdout.trim().length > 0 || baseDiff.status === 1;
+		force = status.stdout.trim().length > 0 || fs.existsSync(path.join(worktree.path, ".gitmodules"));
 		if (hasWork && intent.kind === "preserve") {
 			const captured = (intent.capturedDiffs ?? setup.capturedDiffs)?.find((diff) => diff.index === worktree.index);
 			let patchValidationError: string | undefined;
@@ -1295,12 +1308,25 @@ function cleanupSingleWorktree(
 				return { ...preservedWorktreeTask(worktree, reason), errors: [...errors, `cleanup refused: ${reason}; preserved ${worktree.path}`] };
 			}
 		}
+		const listed = listIgnoredPaths(worktree, env);
+		if ("error" in listed) return { ...preservedWorktreeTask(worktree, "cleanup safety check failed"), errors: [...errors, `cleanup refused: ${listed.error}`] };
+		ignored = listed.paths;
+		if (ignored.length > 0 && intent.kind === "preserve" && setup.keepIgnoredFiles) {
+			// Discard would remove every preserved worktree of the handoff, so name the command for this one tree only.
+			const remove = formatShellCommand("git", ["-C", setup.cwd, "worktree", "remove", "--force", worktree.path]);
+			const reason = `worktreeKeepIgnoredFiles kept this worktree because it holds Git-ignored files ${formatIgnoredFileList(capIgnoredPaths(ignored))}; copy what you need, then remove only this worktree with: ${remove} (its branch stays, since it may hold the child's commits)`;
+			return { ...preservedWorktreeTask(worktree, reason), ...(errors.length ? { errors } : {}) };
+		}
 	}
 	try {
-		runGitChecked(setup.cwd, ["worktree", "remove", "--force", worktree.path]);
+		// Without --force Git checks the tree again, so a write after the checks above makes removal fail instead of
+		// being lost. The -c reaches the status Git runs for that check, which the user's setting would otherwise narrow.
+		runGitChecked(setup.cwd, ["-c", "status.showUntrackedFiles=all", "worktree", "remove", ...(force ? ["--force"] : []), worktree.path], env);
 		worktreeRemoved = true;
 	} catch (error) {
-		errors.push(`worktree removal failed: ${error instanceof Error ? error.message : String(error)}`);
+		const failure = `worktree removal failed: ${error instanceof Error ? error.message : String(error)}`;
+		if (!force) return { ...preservedWorktreeTask(worktree, failure), errors: [...errors, failure] };
+		errors.push(failure);
 	}
 	if (worktreeRemoved) {
 		let deleteBranch = true;
@@ -1334,8 +1360,34 @@ function cleanupSingleWorktree(
 		worktreeRemoved,
 		branchRemoved,
 		...(keptBranchTip ? { keptBranchTip } : {}),
+		...(worktreeRemoved && ignored.length > 0 ? { deletedIgnoredFiles: capIgnoredPaths(ignored) } : {}),
 		...(errors.length ? { errors } : {}),
 	};
+}
+
+const IGNORED_PATHS_SHOWN = 10;
+
+function capIgnoredPaths(paths: string[]): DeletedIgnoredFiles {
+	return { paths: paths.slice(0, IGNORED_PATHS_SHOWN), ...(paths.length > IGNORED_PATHS_SHOWN ? { more: paths.length - IGNORED_PATHS_SHOWN } : {}) };
+}
+
+/** Git-ignored paths in the worktree, a wholly ignored folder as one `name/` entry, without the synthetic paths. */
+function listIgnoredPaths(worktree: WorktreeInfo, env: NodeJS.ProcessEnv): { paths: string[] } | { error: string } {
+	const result = runGit(worktree.path, ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=traditional"], env);
+	if (result.status !== 0) return { error: result.stderr.trim() || result.stdout.trim() || "git status --ignored failed" };
+	const synthetic = worktree.syntheticPaths.map((syntheticPath) => syntheticPath.split(path.sep).join("/"));
+	const records = result.stdout.split("\0");
+	const paths: string[] = [];
+	for (let index = 0; index < records.length; index++) {
+		const record = records[index]!;
+		// A rename or copy record is followed by its source path.
+		if (/^(?:[RC].|.[RC]) /.test(record)) index++;
+		if (!record.startsWith("!! ")) continue;
+		const ignoredPath = record.slice(3);
+		const bare = ignoredPath.replace(/\/$/, "");
+		if (!synthetic.some((syntheticPath) => bare === syntheticPath || bare.startsWith(`${syntheticPath}/`))) paths.push(ignoredPath);
+	}
+	return { paths };
 }
 
 function hasWorktreeChanges(diff: WorktreeDiff): boolean {

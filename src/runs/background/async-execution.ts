@@ -245,6 +245,7 @@ interface AsyncChainParams extends SubagentWorktreeSetupSettings {
 	baseRef?: string;
 	worktreeProvider?: import("../../shared/types.ts").WorktreeProvider;
 	worktreeBranchPrefix?: string;
+	worktreeKeepIgnoredFiles?: boolean;
 	controlConfig?: ResolvedControlConfig;
 	controlIntercomTarget?: string;
 	childIntercomTarget?: (agent: string, index: number) => string | undefined;
@@ -323,6 +324,7 @@ interface AsyncSingleParams extends SubagentWorktreeSetupSettings {
 	baseRef?: string;
 	worktreeProvider?: import("../../shared/types.ts").WorktreeProvider;
 	worktreeBranchPrefix?: string;
+	worktreeKeepIgnoredFiles?: boolean;
 	worktree?: boolean;
 	controlConfig?: ResolvedControlConfig;
 	intercomBridge?: IntercomBridgeConfig;
@@ -1618,6 +1620,7 @@ export function executeAsyncChain(
 		baseRef,
 		worktreeProvider,
 		worktreeBranchPrefix,
+		worktreeKeepIgnoredFiles,
 		controlConfig,
 		controlIntercomTarget,
 		childIntercomTarget,
@@ -1771,6 +1774,7 @@ export function executeAsyncChain(
 				baseRef,
 				worktreeProvider,
 				worktreeBranchPrefix,
+				worktreeKeepIgnoredFiles,
 				controlConfig,
 				toolBudget: params.toolBudget,
 				usageBudget: params.usageBudget,
@@ -1977,6 +1981,7 @@ export function executeAsyncSingle(
 		baseRef,
 		worktreeProvider,
 		worktreeBranchPrefix,
+		worktreeKeepIgnoredFiles,
 		controlConfig,
 		controlIntercomTarget,
 		childIntercomTarget,
@@ -2439,6 +2444,7 @@ export function executeAsyncSingle(
 				baseRef,
 				worktreeProvider,
 				worktreeBranchPrefix,
+				worktreeKeepIgnoredFiles,
 				controlConfig,
 				timeoutMs,
 				deadlineAt,
