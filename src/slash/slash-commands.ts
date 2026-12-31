@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { keyText, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, truncateToWidth, type Component, type KeyId, type TUI } from "@earendil-works/pi-tui";
-import { discoverAgentSnapshot, discoverAgents, findBlockingAgentDiagnostic, formatUnknownAgentError, resolveAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type UnknownAgentDiagnosticContext } from "../agents/agents.ts";
+import { discoverAgentSnapshot, discoverAgents, formatUnknownAgentError, resolveDiscoveredAgent, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type UnknownAgentDiagnosticContext } from "../agents/agents.ts";
 import { listRuntimeAgentConfigs, mergeRuntimeAgents } from "../agents/runtime-agent-registry.ts";
 import { resolveExistingReadPaths } from "../shared/settings.ts";
 import {
@@ -666,13 +666,13 @@ export function registerSlashCommands(
 
 			if (!state.baseCwd) { ctx.ui.notify("Subagent session cwd is not initialized yet", "error"); return; }
 			const discovered = discoverSlashAgents(pi, state.baseCwd, "both");
-			const resolvedAgent = resolveAgentName(agentName, discovered.agents);
-			const candidates = resolvedAgent.error
-				? discovered.agents.filter((agent) => resolveAgentName(agentName, [agent]).agent)
-				: resolvedAgent.agent;
-			const diagnostic = findBlockingAgentDiagnostic(agentName, candidates, discovered.agentDiagnostics);
-			if (diagnostic || resolvedAgent.error || !resolvedAgent.agent) {
-				ctx.ui.notify(diagnostic ? `Agent '${agentName}' has invalid configuration: ${diagnostic.error}` : resolvedAgent.error ?? formatUnknownAgentError(agentName, discovered.unknownAgentDiagnosticContext), "error");
+			const resolvedAgent = resolveDiscoveredAgent(agentName, discovered);
+			if (resolvedAgent.diagnostic) {
+				ctx.ui.notify(`Agent '${agentName}' has invalid configuration: ${resolvedAgent.diagnostic.error}`, "error");
+				return;
+			}
+			if (resolvedAgent.error || !resolvedAgent.agent) {
+				ctx.ui.notify(resolvedAgent.error ?? formatUnknownAgentError(agentName, discovered.unknownAgentDiagnosticContext), "error");
 				return;
 			}
 
