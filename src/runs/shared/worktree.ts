@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { omitGitRoutingEnv } from "./git-environment.ts";
 import { runSetupCommand, type SetupCommandOptions, type SetupCommandResult } from "./worktree-setup-command.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -278,8 +279,10 @@ class SetupTransaction {
 	}
 }
 
-function runGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv): GitResult {
-	const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", windowsHide: true, shell: false, ...(env ? { env: { ...process.env, ...env } } : {}) });
+// Parent commands inherit Pi's Git routing. For a managed worktree, pass the
+// complete filtered environment so inherited values cannot override git -C.
+function runGit(cwd: string, args: string[], env: NodeJS.ProcessEnv = process.env): GitResult {
+	const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", windowsHide: true, shell: false, env });
 	return {
 		stdout: result.stdout ?? "",
 		stderr: result.stderr ?? "",
@@ -287,8 +290,8 @@ function runGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv): GitResult
 	};
 }
 
-function runGitChecked(cwd: string, args: string[]): string {
-	const result = runGit(cwd, args);
+function runGitChecked(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
+	const result = runGit(cwd, args, env);
 	if (result.status !== 0) {
 		const command = `git -C ${cwd} ${args.join(" ")}`;
 		const message = result.stderr.trim() || result.stdout.trim() || `${command} failed`;
@@ -319,7 +322,7 @@ export function isComparablePathInside(parent: string, child: string): boolean {
 
 /** Validate a captured patch against the worktree index without changing either. */
 export function validateWorktreePatch(worktreePath: string, patchPath: string): string | undefined {
-	const result = runGit(worktreePath, [...PATCH_VALIDATION_OPTIONS, patchPath]);
+	const result = runGit(worktreePath, [...PATCH_VALIDATION_OPTIONS, patchPath], omitGitRoutingEnv(process.env));
 	if (result.status === 0) return undefined;
 	return result.stderr.trim() || result.stdout.trim() || `git -C ${worktreePath} apply --check failed`;
 }
@@ -332,7 +335,7 @@ function currentWorktreePatch(worktreePath: string, baseCommit: string): { patch
 	} catch (error) {
 		return { error: error instanceof Error ? error.message : String(error) };
 	}
-	const env = { GIT_INDEX_FILE: path.join(tempDir, "index") };
+	const env = { ...omitGitRoutingEnv(process.env), GIT_INDEX_FILE: path.join(tempDir, "index") };
 	try {
 		const readTree = runGit(worktreePath, ["read-tree", "HEAD"], env);
 		if (readTree.status !== 0) return { error: readTree.stderr.trim() || readTree.stdout.trim() || "git read-tree failed" };
@@ -1163,10 +1166,11 @@ function captureWorktreeDiff(
 	patchPath: string,
 ): WorktreeDiff {
 	removeSyntheticPathsBeforeDiff(worktree);
-	runGitChecked(worktree.path, ["add", "-A"]);
-	const diffStat = runGitChecked(worktree.path, ["diff", "--cached", ...MACHINE_DIFF_OPTIONS, "--stat", setup.baseCommit]).trim();
-	const patch = runGitChecked(worktree.path, ["diff", "--cached", ...MACHINE_PATCH_OPTIONS, setup.baseCommit]);
-	const numstat = runGitChecked(worktree.path, ["diff", "--cached", ...MACHINE_DIFF_OPTIONS, "--numstat", setup.baseCommit]);
+	const env = omitGitRoutingEnv(process.env);
+	runGitChecked(worktree.path, ["add", "-A"], env);
+	const diffStat = runGitChecked(worktree.path, ["diff", "--cached", ...MACHINE_DIFF_OPTIONS, "--stat", setup.baseCommit], env).trim();
+	const patch = runGitChecked(worktree.path, ["diff", "--cached", ...MACHINE_PATCH_OPTIONS, setup.baseCommit], env);
+	const numstat = runGitChecked(worktree.path, ["diff", "--cached", ...MACHINE_DIFF_OPTIONS, "--numstat", setup.baseCommit], env);
 	fs.writeFileSync(patchPath, patch, "utf-8");
 
 	if (!patch.trim()) {
@@ -1245,8 +1249,9 @@ function cleanupSingleWorktree(
 		} catch (error) {
 			errors.push(`synthetic path cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		const status = runGit(worktree.path, ["status", "--porcelain"]);
-		const baseDiff = runGit(worktree.path, ["diff", "--quiet", ...MACHINE_DIFF_OPTIONS, setup.baseCommit, "--"]);
+		const env = omitGitRoutingEnv(process.env);
+		const status = runGit(worktree.path, ["status", "--porcelain"], env);
+		const baseDiff = runGit(worktree.path, ["diff", "--quiet", ...MACHINE_DIFF_OPTIONS, setup.baseCommit, "--"], env);
 		if (status.status !== 0 || (baseDiff.status !== 0 && baseDiff.status !== 1)) {
 			const reason = status.status !== 0
 				? status.stderr.trim() || status.stdout.trim() || "git status failed"
