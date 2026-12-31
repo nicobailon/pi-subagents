@@ -125,6 +125,8 @@ function hookRuntime(launch: ChildSessionLaunch, platform: NodeJS.Platform, sign
 		on(name: string, handler: (event: unknown, ctx: unknown) => unknown) { handlers.set(name, [...(handlers.get(name) ?? []), handler]); },
 		registerTool(tool: Tool & { name: string }) { registered.set(tool.name, tool); },
 		getAllTools: () => active().map(name => ({ name, sourceInfo: { source: name === "read" ? "builtin" : "extension" } })),
+		getActiveTools: active,
+		appendEntry() {},
 		getSessionName: () => "shared-name",
 		setSessionName() {},
 		sendMessage(message: typeof notices[number]) { if (message.customType === "subagent_supervisor_request") notices.push(message); },
