@@ -5,8 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { inspectSessionLease } from "../../src/runs/shared/session-lease.ts";
-import { validateSubagentRunConfig } from "../../src/runs/background/subagent-runner-bootstrap.ts";
+import { acquireSessionLease, inspectSessionLease } from "../../src/runs/shared/session-lease.ts";
+import { runConfiguredSubagent, validateSubagentRunConfig } from "../../src/runs/background/subagent-runner-bootstrap.ts";
 import { persistRunnerStartupFailure } from "../../src/runs/background/runner-startup-failure.ts";
 
 const harness = fileURLToPath(new URL("../fixtures/runner-bootstrap-harness.ts", import.meta.url));
@@ -187,6 +187,45 @@ test("rejected post-proceed heavy import fails visibly and releases the lease", 
 	const result = await runBootstrapCase("reject");
 	assert.equal(result.code, 1);
 	assert.match(result.stderr, /injected heavy import rejection/);
+});
+
+test("a quick resume waits for the resumed run to release its session, while another revival is refused at once", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "runner-bootstrap-resume-"));
+	const sessionFile = path.join(root, "session.jsonl");
+	fs.writeFileSync(sessionFile, "");
+	const resumeConfig = (id: string) => {
+		const asyncDir = path.join(root, id);
+		fs.mkdirSync(asyncDir);
+		return {
+			id, steps: [{ agent: "worker", task: "test", inheritProjectContext: false, inheritGlobalContext: false, inheritSkills: false }], resultPath: path.join(root, `${id}.json`),
+			cwd: root, placeholder: "pending", asyncDir, revivalLease: { sessionFile, runId: id, sourceRunId: "finishing-source" },
+		};
+	};
+	const executed: string[] = [];
+	const options = { loadExecutionModule: async () => ({ async runConfiguredSubagentExecution(config: { id: string }) { executed.push(config.id); } }) };
+	try {
+		const otherRevival = acquireSessionLease({ sessionFile, runId: "other-revival", sourceRunId: "finishing-source" });
+		await assert.rejects(runConfiguredSubagent(resumeConfig("concurrent-resume"), options), /already owned by run 'other-revival'/);
+		otherRevival.release();
+
+		// The resumed run published its result and still holds the lease while it shuts its child down.
+		const source = acquireSessionLease({ sessionFile, runId: "finishing-source", sourceRunId: "first-run" });
+		const config = resumeConfig("quick-resume");
+		const run = runConfiguredSubagent(config, options);
+		source.release();
+		const startupPath = path.join(config.asyncDir, "runner-startup.json");
+		const token = String((await waitForStartupState(startupPath, "ready")).token);
+		writeControl(config.asyncDir, "runner-startup-ack.json", "ack", token);
+		await waitForStartupState(startupPath, "acknowledged");
+		writeControl(config.asyncDir, "runner-startup-confirm.json", "confirm", token);
+		await waitForStartupState(startupPath, "confirmed");
+		writeControl(config.asyncDir, "runner-startup-proceed.json", "proceed", token);
+		await run;
+		assert.deepEqual(executed, ["quick-resume"]);
+		assert.equal(inspectSessionLease(sessionFile).state, "free");
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("fresh-launch barrier also keeps heavy execution behind proceed", async () => {
