@@ -283,8 +283,16 @@ export function acquireSessionLease(request: SessionLeaseRequest, options: Sessi
 				release() {
 					const currentOwner = readLeaseOwner(leaseDir);
 					if (!currentOwner || currentOwner.token !== owner.token) return false;
-					fs.rmSync(leaseDir, { recursive: true, force: true });
-					return !fs.existsSync(leaseDir);
+					// A successor can take the path as soon as it is free, so move this lease away in one rename and
+					// delete it there: deleting in place could fail on, or strip, the successor's owner.json.
+					const releasedDir = `${leaseDir}.released-${owner.token.replace(/[^A-Za-z0-9._-]/g, "-")}`;
+					fs.renameSync(leaseDir, releasedDir);
+					try {
+						fs.rmSync(releasedDir, { recursive: true, force: true });
+					} catch {
+						// The lease is already released; a leftover directory under the temp root holds nothing.
+					}
+					return true;
 				},
 			};
 		}
