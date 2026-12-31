@@ -4,7 +4,7 @@
 
 ### Changed
 
-- **Breaking:** Type `/subagents ` to browse management commands in Pi. Replace the first hyphen in commands like `/subagents-fleet` with a space (`/subagents fleet`), and use `/subagents cost` instead of `/subagent-cost`. The agent picker still opens with `/subagents`; use `/subagents admin <agent> [action]` instead of `/subagents <agent> [action]`. `/run`, `/prompt-workflow` and the `/subagents-inspect-rpc` host bridge are unchanged.
+- **Breaking:** Type `/subagents ` to browse management commands in Pi. Replace the first hyphen in commands like `/subagents-fleet` with a space (`/subagents fleet`), and use `/subagents cost` instead of `/subagent-cost`. The agent picker still opens with `/subagents`; use `/subagents admin <agent> [action]` instead of `/subagents <agent> [action]`. `/run`, `/prompt-workflow` and the `/subagents-inspect-rpc` host bridge are unchanged. Thanks to [@xuqianhui1001](https://github.com/xuqianhui1001) for #3624.
 
 ### Fixed
 
