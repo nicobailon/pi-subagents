@@ -2290,6 +2290,8 @@ export interface ForegroundChildControl {
 	agent: string;
 	/** Human-readable display name for the child's session, when derived at launch. */
 	sessionName?: string;
+	context?: "fresh" | "fork";
+	sessionFile?: string;
 	description?: string;
 	startedAt: number;
 	updatedAt: number;

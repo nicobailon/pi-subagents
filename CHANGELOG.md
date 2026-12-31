@@ -4,6 +4,7 @@
 
 ### Added
 
+- `/subagents-inspect-rpc` now inspects foreground and nested foreground runs owned by the current session, in addition to async runs, giving RPC hosts a path-free transcript window without reading `.jsonl` files directly. Foreign foreground runs fail with `foreign_session`, and nested session files use the same trusted-root and ownership validation as nested resume. Thanks to [@gabrielkofreitag](https://github.com/gabrielkofreitag) for #3541 (#3579).
 - Children can follow the parent session's thinking level. Set `subagents.defaultThinking`, an agent's `agentOverrides.<name>.thinking` or its `thinking` frontmatter to `"inherit"`, and each child starts at the level the parent has when it launches it. Before, a child with no level of its own started at Pi's saved default, so switching the parent to `xhigh` or `medium` did not change the children it launched next. Running and resumed children keep their level, and `maxThinking` still applies. The `/subagents` thinking picker offers `inherit`; its first choice, which clears the setting, is now called `Default`. Extensions that use preflight can pass `parentThinking`. See [models](docs/models.md#thinking-level-defaults). Thanks to [@samueldotfr](https://github.com/samueldotfr) for the request (#3602).
 
 ### Changed
