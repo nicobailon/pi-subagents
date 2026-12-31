@@ -145,7 +145,13 @@ describe("Git evidence when Pi inherits GIT_DIR for its own checkout", () => {
 		samePath(captureWatchdogDiffBaseline(child)?.root, child);
 	});
 
-	it("keeps the index a Git hook passes for the same repository", () => {
+	it("reads the child's checkout when only GIT_WORK_TREE is inherited, which maps its repository onto Pi's folder", () => {
+		process.env = { ...omitGitRoutingEnv(previous), GIT_WORK_TREE: parent };
+		samePath(captureWatchdogDiffBaseline(child)?.root, child);
+		assert.deepEqual(snapshotTrackedMutations(child).dirtyFiles, ["a.txt"]);
+	});
+
+	it("keeps the index a Git hook passes for the same checkout", () => {
 		const index = path.join(root, "commit-index");
 		fs.copyFileSync(cleanGit(child, "rev-parse", "--path-format=absolute", "--git-path", "index"), index);
 		process.env = { ...omitGitRoutingEnv(previous), GIT_INDEX_FILE: index };

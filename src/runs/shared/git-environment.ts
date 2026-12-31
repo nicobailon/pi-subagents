@@ -42,7 +42,7 @@ function locateCheckout(cwd: string, env: NodeJS.ProcessEnv): { gitDir: string; 
  * a checkout of its own, so a child's checkout is read instead of the one they name. Keeps them
  * when Git finds, without them:
  * - nothing: a checkout whose `.git` names an unreachable path is only reachable through them;
- * - the same repository: a Git hook's GIT_INDEX_FILE names the index being committed;
+ * - the same checkout: a Git hook's GIT_INDEX_FILE names the index being committed;
  * - a repository around the checkout they name, such as one in the home directory.
  */
 export function gitEnvForCwd(cwd: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -54,5 +54,5 @@ export function gitEnvForCwd(cwd: string, env: NodeJS.ProcessEnv = process.env):
 	if (!inherited) return filtered;
 	const inner = path.relative(own.root, inherited.root);
 	const surrounds = inner !== "" && inner !== ".." && !inner.startsWith(`..${path.sep}`) && !path.isAbsolute(inner);
-	return own.gitDir === inherited.gitDir || surrounds ? env : filtered;
+	return (own.gitDir === inherited.gitDir && own.root === inherited.root) || surrounds ? env : filtered;
 }
