@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import { hashedSegment } from "../runs/background/index-segment.ts";
 import type { AgentProgress, AsyncStatus, WorkflowChildActivity, WorkflowChildSummary } from "../shared/types.ts";
 import type { WorkflowScriptChildResult, WorkflowScriptTraceEntry } from "./scripted-workflow.ts";
@@ -7,8 +8,24 @@ const TERMINAL_STATES = new Set(["completed", "failed", "paused", "stopped", "re
 const MAX_REQUIRED_ID_BYTES = 4_096;
 /** Linux PATH_MAX: a longer session path cannot be opened anyway. */
 const MAX_SESSION_FILE_BYTES = 4_096;
+const MAX_WORKFLOW_CHILD_RUN_ID_BYTES = 256;
 const ACTIVITY_COUNTERS = ["currentToolStartedAt", "lastActivityAt", "durationMs", "toolCount", "turnCount", "tokens", "inputTokens", "outputTokens"] as const;
 type WorkflowChildLiveProgress = WorkflowChildActivity & Pick<AgentProgress, "agent" | "sessionName" | "model" | "thinking">;
+
+/** A child run id that is safe to join under an async run root as a single directory name. */
+export function isSafeWorkflowChildRunId(value: unknown): value is string {
+	if (typeof value !== "string") return false;
+	const runId = value.trim();
+	return value === runId
+		&& Boolean(runId)
+		&& runId !== "."
+		&& Buffer.byteLength(runId, "utf8") <= MAX_WORKFLOW_CHILD_RUN_ID_BYTES
+		&& path.basename(runId) === runId
+		&& path.win32.basename(runId) === runId
+		&& !/[\\/]/.test(runId)
+		&& !runId.includes("..")
+		&& !/[\u0000-\u001f\u007f]/.test(runId);
+}
 
 export function workflowChildProgress(progress: AgentProgress): WorkflowChildLiveProgress {
 	return {

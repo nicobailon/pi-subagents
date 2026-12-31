@@ -377,25 +377,35 @@ describe("mission store", () => {
 		}
 	});
 
-	it("reports malformed workflow status files as mission warnings", () => {
+	it("reports malformed workflow status files once as mission warnings and ignores out-of-range times", () => {
 		const test = fixture();
 		try {
 			const asyncRoot = path.join(test.root, "async-runs");
 			const workflowDir = path.join(asyncRoot, "workflow-1");
 			const childDir = path.join(asyncRoot, "child-1");
+			const farChildDir = path.join(asyncRoot, "child-2");
 			fs.mkdirSync(workflowDir, { recursive: true });
 			fs.mkdirSync(childDir, { recursive: true });
+			fs.mkdirSync(farChildDir, { recursive: true });
 			const mission = createMission(test.location, { title: "Broken status ledger", objective: "Surface read errors", status: "active" });
 			updateMission(test.location, mission.id, {
 				addRuns: [{ runId: "workflow-1", mode: "workflow", status: "running", asyncDir: workflowDir }],
-				upsertWorkflowChildren: [{ workflowRunId: "workflow-1", key: "review", status: "running", runId: "child-1" }],
+				upsertWorkflowChildren: [
+					{ workflowRunId: "workflow-1", key: "review", status: "running", runId: "child-1" },
+					{ workflowRunId: "workflow-1", key: "far", status: "running", runId: "child-2" },
+				],
 			}, new Date("2026-08-11T10:00:00.000Z"));
+			const workflowStatusPath = path.join(workflowDir, "status.json");
+			fs.writeFileSync(workflowStatusPath, "{not-json", "utf-8");
 			const childStatusPath = path.join(childDir, "status.json");
 			fs.writeFileSync(childStatusPath, "{not-json", "utf-8");
+			fs.writeFileSync(path.join(farChildDir, "status.json"), JSON.stringify({ state: "running", lastActivityAt: 1e20 }));
 			const shown = handleMissionAction("mission.show", { missionId: mission.id }, { cwd: test.projectRoot, agentDir: test.agentDir });
 			const text = shown.content[0]?.type === "text" ? shown.content[0].text : "";
-			assert.match(text, /Warning: Failed to parse workflow status/);
-			assert.ok(text.includes(childStatusPath));
+			assert.equal(text.split(`'${workflowStatusPath}'`).length, 2);
+			assert.ok(text.includes(`Warning: Failed to read linked run status '${workflowStatusPath}'`));
+			assert.equal(text.split(`Warning: Failed to read linked run status '${childStatusPath}'`).length, 2);
+			assert.equal(readMission(test.location, mission.id).workflowChildren.find((child) => child.key === "far")?.updatedAt, "2026-08-11T10:00:00.000Z");
 		} finally {
 			fs.rmSync(test.root, { recursive: true, force: true });
 		}

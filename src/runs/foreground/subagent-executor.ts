@@ -145,7 +145,7 @@ import { buildWorkflowReceipt, readWorkflowReceipt, workflowReceiptPath, resolve
 import { formatWorkflowKeyRevival, recordWorkflowRevival, withWorkflowRevivals } from "../../workflows/workflow-revival.ts";
 import { upsertHostStep, validHostStepNodes } from "../shared/host-step-status.ts";
 import { assertWorkflowLaneKey, normalizeWorkflowLaneMetadata } from "../shared/lane-metadata.ts";
-import { parseWorkflowChildSummary, workflowChildProgress, workflowChildSummary } from "../../workflows/workflow-child-summary.ts";
+import { isSafeWorkflowChildRunId, parseWorkflowChildSummary, workflowChildProgress, workflowChildSummary } from "../../workflows/workflow-child-summary.ts";
 import { resolveWorkflowChatProgress, type WorkflowChatProgressProjection } from "../../workflows/chat-progress.ts";
 import { annotateWorkflowPreflightTrace, formatWorkflowPreflight, formatWorkflowPreflightWarnings, normalizeWorkflowPreflight, workflowPreflightWarnings } from "../../workflows/workflow-preflight.ts";
 import {
@@ -5202,22 +5202,8 @@ function workflowSteerReceipt(key: string, result: AgentToolResult<Details>): Wo
 const CHILD_SESSION_NOT_RUNNING_YET = "Child session is not running yet.";
 const RUNTIME_REPLACED_STOP_ERROR = "Subagent stopped because the pi-subagents runtime that ran it was replaced (reload or session switch).";
 const MAX_WORKFLOW_RESUME_HINT_BYTES = 1024;
-const MAX_WORKFLOW_CHILD_RUN_ID_BYTES = 256;
 const WORKFLOW_RESUME_HINT_PARENT_STATES = new Set(["complete", "failed", "partial"]);
 const WORKFLOW_STEP_STATES = new Set(["pending", "running", "complete", "completed", "failed", "partial", "paused", "stopped", "rejected"]);
-
-function isSafeWorkflowChildRunId(value: unknown): value is string {
-	if (typeof value !== "string") return false;
-	const runId = value.trim();
-	return value === runId
-		&& Boolean(runId)
-		&& Buffer.byteLength(runId, "utf8") <= MAX_WORKFLOW_CHILD_RUN_ID_BYTES
-		&& path.basename(runId) === runId
-		&& path.win32.basename(runId) === runId
-		&& !/[\\/]/.test(runId)
-		&& !runId.includes("..")
-		&& !/[\u0000-\u001f\u007f]/.test(runId);
-}
 
 function isMissingWorkflowReceiptDiagnostic(error: unknown, workflowRunId: string): error is Error {
 	return error instanceof Error
