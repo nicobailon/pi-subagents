@@ -3,9 +3,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, it } from "node:test";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { CombinedAutocompleteProvider, type SlashCommand, visibleWidth } from "@earendil-works/pi-tui";
 
 import { registerAgent } from "../../src/api/agents.ts";
+import { ensureSubagentProfilesDir } from "../../src/profiles/profiles.ts";
 import { clearRuntimeAgentsForPi } from "../../src/agents/runtime-agent-registry.ts";
 import { scheduledRunStorePath } from "../../src/runs/background/scheduled-runs.ts";
 import { updateActiveRunIndex } from "../../src/runs/background/active-run-index.ts";
@@ -32,7 +33,7 @@ interface RuntimeSlashPi {
 	sendMessage(message: unknown): void;
 }
 
-type RegisteredSlashCommand = { handler(args: string, ctx: unknown): Promise<void>; getArgumentCompletions?: (prefix: string) => unknown };
+type RegisteredSlashCommand = Pick<SlashCommand, "getArgumentCompletions"> & { handler(args: string, ctx: unknown): Promise<void> };
 
 interface RegisterSlashCommandsModule {
 	registerSlashCommands?: (
@@ -58,7 +59,7 @@ interface RegisterSlashCommandsModule {
 			watcherRestartTimer: ReturnType<typeof setTimeout> | null;
 			resultFileCoalescer: { schedule(file: string, delayMs?: number): boolean; clear(): void };
 		},
-		options?: { foregroundDetachShortcut?: string },
+		options?: { foregroundDetachShortcut?: string; watchdogCommand?: RegisteredSlashCommand },
 	) => { dispose(): void };
 }
 
@@ -211,7 +212,7 @@ function writeProjectChain(root: string, fileName: string, content: string): voi
 	fs.writeFileSync(path.join(root, ".pi", "chains", fileName), content, "utf-8");
 }
 
-function createWatchdogHarness(review?: WatchdogReviewFunction) {
+function createSlashHarness(review?: WatchdogReviewFunction, state: Parameters<NonNullable<typeof registerSlashCommands>>[1] = createState(process.cwd())) {
 	const commands = new Map<string, RegisteredSlashCommand>();
 	const sent: unknown[] = [];
 	const entries: Array<{ customType: string; data: unknown }> = [];
@@ -226,7 +227,8 @@ function createWatchdogHarness(review?: WatchdogReviewFunction) {
 		getThinkingLevel() { return "medium" as const; },
 		sendMessage(message: unknown) { sent.push(message); },
 	};
-	const runtime = registerMainWatchdog!(pi as never, review ? { review } : undefined);
+	const { runtime, command } = registerMainWatchdog!(pi as never, review ? { review } : undefined);
+	registerSlashCommands!(pi, state, { watchdogCommand: command });
 	return { commands, runtime, sent, entries };
 }
 
@@ -288,8 +290,8 @@ describe("subagents watchdog slash command", { skip: !available ? "watchdog comm
 	it("shows default-off status with runtime state, sources, and review seam", async () => {
 		await withIsolatedHome(async () => {
 			await withTempProject("pi-watchdog-status-", async (root) => {
-				const { commands, sent } = createWatchdogHarness();
-				await commands.get("subagents-watchdog")!.handler("", createCommandContext({ cwd: root }));
+				const { commands, sent } = createSlashHarness();
+				await commands.get("subagents")!.handler("watchdog", createCommandContext({ cwd: root }));
 
 				const content = String((sent[0] as { content?: unknown }).content ?? "");
 				assert.match(content, /Subagent watchdog/);
@@ -314,10 +316,10 @@ describe("subagents watchdog slash command", { skip: !available ? "watchdog comm
 					hasConfiguredAuth: (model: unknown) => Boolean(model),
 				};
 				const ctx = createCommandContext({ cwd: root, model: gpt, modelRegistry });
-				const { commands, sent } = createWatchdogHarness();
+				const { commands, sent } = createSlashHarness();
 
-				await commands.get("subagents-watchdog")!.handler("recommend-model", ctx);
-				await commands.get("subagents-watchdog")!.handler("model recommended", ctx);
+				await commands.get("subagents")!.handler("watchdog recommend-model", ctx);
+				await commands.get("subagents")!.handler("watchdog model recommended", ctx);
 
 				const recommendation = String((sent[0] as { content?: unknown }).content ?? "");
 				assert.match(recommendation, /Recommended: anthropic\/claude-opus-4-8:high/);
@@ -326,7 +328,7 @@ describe("subagents watchdog slash command", { skip: !available ? "watchdog comm
 				assert.equal(settings.subagents.watchdog.main.model, "anthropic/claude-opus-4-8");
 				assert.equal(settings.subagents.watchdog.main.thinking, "high");
 				assert.equal(settings.subagents.watchdog.enabled, undefined);
-				assert.match(String((sent[1] as { content?: unknown }).content ?? ""), /Run \/subagents-watchdog on if the watchdog is still off/);
+				assert.match(String((sent[1] as { content?: unknown }).content ?? ""), /Run \/subagents watchdog on if the watchdog is still off/);
 			});
 		});
 	});
@@ -346,16 +348,16 @@ describe("subagents watchdog slash command", { skip: !available ? "watchdog comm
 					find: (provider: string, id: string) => models.find((entry) => entry.provider === provider && entry.id === id),
 					hasConfiguredAuth: () => true,
 				} });
-				const { commands, sent } = createWatchdogHarness();
+				const { commands, sent } = createSlashHarness();
 				for (const command of ["status", "recommend-model", "check"]) {
-					await commands.get("subagents-watchdog")!.handler(command, ctx);
+					await commands.get("subagents")!.handler(`watchdog ${command}`, ctx);
 					const content = String((sent.at(-1) as { content?: unknown }).content ?? "");
 					assert.match(content, /Keep configured watchdog: github-copilot\/gpt-6-astra:high/);
 					assert.doesNotMatch(content, /Recommended strong watchdog|strong independent watchdog/);
 				}
 				const userPath = path.join(process.env.HOME!, ".pi", "agent", "settings.json");
 				assert.equal(fs.existsSync(userPath), false);
-				await commands.get("subagents-watchdog")!.handler("model recommended", ctx);
+				await commands.get("subagents")!.handler("watchdog model recommended", ctx);
 				assert.deepEqual(JSON.parse(fs.readFileSync(userPath, "utf-8")).subagents.watchdog.main, {
 					model: "github-copilot/gpt-6-astra", thinking: "high",
 				});
@@ -376,9 +378,9 @@ describe("subagents watchdog slash command", { skip: !available ? "watchdog comm
 					find: (provider: string, id: string) => models.find((entry) => entry.provider === provider && entry.id === id),
 					hasConfiguredAuth: (model: unknown) => Boolean(model),
 				};
-				const { commands, sent } = createWatchdogHarness();
+				const { commands, sent } = createSlashHarness();
 
-				await commands.get("subagents-watchdog")!.handler("session model recommended", createCommandContext({ cwd: root, model: opus, modelRegistry }));
+				await commands.get("subagents")!.handler("watchdog session model recommended", createCommandContext({ cwd: root, model: opus, modelRegistry }));
 
 				assert.equal(fs.existsSync(path.join(process.env.HOME!, ".pi", "agent", "settings.json")), false);
 				const content = String((sent[0] as { content?: unknown }).content ?? "");
@@ -403,9 +405,9 @@ describe("subagents watchdog slash command", { skip: !available ? "watchdog comm
 					find: (provider: string, id: string) => models.find((entry) => entry.provider === provider && entry.id === id),
 					hasConfiguredAuth: (model: unknown) => Boolean(model),
 				};
-				const { commands, sent } = createWatchdogHarness();
+				const { commands, sent } = createSlashHarness();
 
-				await commands.get("subagents-watchdog")!.handler("status", createCommandContext({ cwd: root, model: gpt, modelRegistry }));
+				await commands.get("subagents")!.handler("watchdog status", createCommandContext({ cwd: root, model: gpt, modelRegistry }));
 
 				const content = String((sent[0] as { content?: unknown }).content ?? "");
 				assert.match(content, /Main model: openai-codex\/gpt-5\.5 \(configured\)/);
@@ -429,9 +431,9 @@ describe("subagents watchdog slash command", { skip: !available ? "watchdog comm
 				}, null, 2), "utf-8");
 				fs.writeFileSync(projectSettingsPath, JSON.stringify({ subagents: { defaultModel: "anthropic/project" } }, null, 2), "utf-8");
 				const projectBefore = fs.readFileSync(projectSettingsPath, "utf-8");
-				const { commands, sent } = createWatchdogHarness();
+				const { commands, sent } = createSlashHarness();
 
-				await commands.get("subagents-watchdog")!.handler("on", createCommandContext({ cwd: root }));
+				await commands.get("subagents")!.handler("watchdog on", createCommandContext({ cwd: root }));
 				let settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
 				assert.equal(settings.other, true);
 				assert.equal(settings.subagents.agentOverrides.scout.model, "openai/test");
@@ -441,7 +443,7 @@ describe("subagents watchdog slash command", { skip: !available ? "watchdog comm
 				assert.equal(settings.subagents.watchdog.main.model, "openai/watchdog");
 				assert.equal(fs.readFileSync(projectSettingsPath, "utf-8"), projectBefore);
 
-				await commands.get("subagents-watchdog")!.handler("off", createCommandContext({ cwd: root }));
+				await commands.get("subagents")!.handler("watchdog off", createCommandContext({ cwd: root }));
 				settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
 				assert.equal(settings.subagents.watchdog.enabled, false);
 				assert.equal(settings.subagents.watchdog.main.enabled, false);
@@ -455,10 +457,10 @@ describe("subagents watchdog slash command", { skip: !available ? "watchdog comm
 			await withTempProject("pi-watchdog-session-", async (root) => {
 				const settingsPath = path.join(process.env.HOME!, ".pi", "agent", "settings.json");
 				const projectSettingsPath = path.join(root, ".pi", "settings.json");
-				const { commands, sent } = createWatchdogHarness();
+				const { commands, sent } = createSlashHarness();
 
-				await commands.get("subagents-watchdog")!.handler("session on", createCommandContext({ cwd: root }));
-				await commands.get("subagents-watchdog")!.handler("session off", createCommandContext({ cwd: root }));
+				await commands.get("subagents")!.handler("watchdog session on", createCommandContext({ cwd: root }));
+				await commands.get("subagents")!.handler("watchdog session off", createCommandContext({ cwd: root }));
 
 				assert.equal(fs.existsSync(settingsPath), false);
 				assert.equal(fs.existsSync(projectSettingsPath), false);
@@ -470,10 +472,10 @@ describe("subagents watchdog slash command", { skip: !available ? "watchdog comm
 
 	it("routes explicit low and medium test findings to entries and high findings to messages", async () => {
 		await withIsolatedHome(async () => {
-			const { commands, sent, entries } = createWatchdogHarness();
-			await commands.get("subagents-watchdog")!.handler("test concern low check the concern", createCommandContext());
-			await commands.get("subagents-watchdog")!.handler("test concern medium check the medium concern", createCommandContext());
-			await commands.get("subagents-watchdog")!.handler("test blocker high check the blocker", createCommandContext());
+			const { commands, sent, entries } = createSlashHarness();
+			await commands.get("subagents")!.handler("watchdog test concern low check the concern", createCommandContext());
+			await commands.get("subagents")!.handler("watchdog test concern medium check the medium concern", createCommandContext());
+			await commands.get("subagents")!.handler("watchdog test blocker high check the blocker", createCommandContext());
 
 			assert.equal(entries.length, 2);
 			assert.deepEqual(entries.map((entry) => (entry.data as any).importance), ["low", "medium"]);
@@ -483,7 +485,7 @@ describe("subagents watchdog slash command", { skip: !available ? "watchdog comm
 			assert.equal(blocker.details?.importance, "high");
 			assert.match(blocker.content ?? "", /<blocker_guidance>/);
 			assert.match(blocker.content ?? "", /<summary>check the blocker<\/summary>/);
-			assert.match(blocker.content ?? "", /Manual \/subagents-watchdog test blocker message/);
+			assert.match(blocker.content ?? "", /Manual \/subagents watchdog test blocker message/);
 		});
 	});
 
@@ -502,7 +504,7 @@ describe("subagents watchdog slash command", { skip: !available ? "watchdog comm
 					}), true);
 					return { stopReason: "stop" };
 				};
-				const { runtime, sent } = createWatchdogHarness(review);
+				const { runtime, sent } = createSlashHarness(review);
 
 				runtime.setSessionEnabled(true, root);
 				runtime.handleBeforeAgentStart({ prompt: "Patch watchdog runtime." }, { cwd: root });
@@ -530,7 +532,7 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		clearSlashSnapshots?.();
 	});
 
-	it("/subagent-cost recovers async workflow usage from receipts and metadata", async () => {
+	it("/subagents cost recovers async workflow usage from receipts and metadata", async () => {
 		await withTempProject("pi-subagent-cost-async-", async (root) => {
 			const workflowRunId = `workflow-cost-${process.pid}-${Date.now()}`;
 			const earlierChildRunId = `child-cost-earlier-${process.pid}-${Date.now()}`;
@@ -593,7 +595,7 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 			];
 			try {
 				registerSlashCommands!(pi as never, createState(root));
-				await commands.get("subagent-cost")!.handler("", createCommandContext({
+				await commands.get("subagents")!.handler("cost", createCommandContext({
 					cwd: root,
 					sessionManager: {
 						getBranch: () => branch,
@@ -615,7 +617,7 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		});
 	});
 
-	it("/subagent-cost recovers async single and chain usage from status steps and metadata", async () => {
+	it("/subagents cost recovers async single and chain usage from status steps and metadata", async () => {
 		await withTempProject("pi-subagent-cost-async-single-", async (root) => {
 			const singleRunId = `single-cost-${process.pid}-${Date.now()}`;
 			const chainRunId = `chain-cost-${process.pid}-${Date.now()}`;
@@ -663,7 +665,7 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 			];
 			try {
 				registerSlashCommands!(pi as never, createState(root));
-				await commands.get("subagent-cost")!.handler("", createCommandContext({
+				await commands.get("subagents")!.handler("cost", createCommandContext({
 					cwd: root,
 					sessionManager: {
 						getBranch: () => branch,
@@ -717,7 +719,64 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		assert.match(String((sent[0] as { content?: unknown }).content ?? ""), /Detached foreground run run-123/);
 	});
 
-	it("preserves /subagents-fleet without reserving a global shortcut by default", () => {
+	it("completes /subagents commands and applies nested arguments with Pi's native provider", async () => {
+		const { commands } = createSlashHarness();
+		const provider = new CombinedAutocompleteProvider(Array.from(commands, ([name, spec]) => ({ name, ...spec })), process.cwd());
+		const suggest = (line: string) => provider.getSuggestions([line], 0, line.length, { signal: new AbortController().signal });
+		const menu = await suggest("/subagents ");
+		assert.ok(menu);
+		assert.deepEqual(menu.items.map(({ label }) => label).sort(), [
+			"admin", "check-profile", "cost", "detach", "doctor", "fleet", "generate-profiles", "guide",
+			"load-profile", "models", "profiles", "refine", "refresh-provider-models", "steer", "stop", "watchdog",
+		]);
+		assert.ok(menu.items.every((item) => item.description && item.value === item.label));
+		assert.deepEqual((await suggest("/subagents st"))?.items.map(({ value }) => value).sort(), ["steer", "stop"]);
+		const line = "/subagents guide m";
+		const topics = await suggest(line);
+		assert.ok(topics);
+		assert.deepEqual(topics.items.map(({ label }) => label), ["missions", "models"]);
+		const result = provider.applyCompletion([line], 0, line.length, topics.items[1]!, topics.prefix);
+		assert.deepEqual(result.lines, ["/subagents guide models"]);
+		assert.deepEqual((await captureSlashCommandParams("subagents", "guide models", process.cwd())).params, { action: "guide", topic: "models" });
+		assert.equal(await suggest("/subagents guide models "), null);
+		assert.equal(await suggest("/subagents steer run-123 hello"), null);
+	});
+
+	it("keeps provider and profile completions scoped to their subcommands", async () => {
+		await withIsolatedHome(async () => {
+			fs.writeFileSync(path.join(ensureSubagentProfilesDir(), "sample.json"), "{}");
+			const state = { ...createState(process.cwd()), lastUiContext: createCommandContext({
+				modelRegistry: { getAvailable: () => [{ provider: "example", id: "test" }] },
+			}) };
+			const { commands } = createSlashHarness(undefined, state);
+			const complete = commands.get("subagents")!.getArgumentCompletions!;
+			for (const name of ["generate-profiles", "refresh-provider-models"]) {
+				assert.deepEqual(await complete(name + " ex"), [{ label: "example", value: name + " example" }]);
+			}
+			for (const name of ["load-profile", "check-profile"]) {
+				assert.deepEqual(await complete(name + " sa"), [{ label: "sample", value: name + " sample" }]);
+			}
+		});
+	});
+
+	it("opens the picker by default and addresses agents named like commands through admin", async () => {
+		await withTempProject("pi-slash-admin-", async (root) => {
+			fs.writeFileSync(path.join(root, ".pi", "agents", "stop.md"), "---\nname: stop\ndescription: Test agent\n---\nTest prompt.\n");
+			const { commands, sent } = createSlashHarness(undefined, createState(root));
+			const command = commands.get("subagents")!;
+			let opened = 0;
+			await command.handler("", createCommandContext({ cwd: root, hasUI: true, custom: async () => { opened++; return undefined; } }));
+			assert.equal(opened, 1);
+			assert.ok((await command.getArgumentCompletions!("admin sto"))?.some((item) => item.value === "admin stop"));
+			await command.handler("admin stop", createCommandContext({ cwd: root }));
+			assert.match(String((sent[0] as { content: string }).content), /Agent: stop \(project\)/);
+			const unknown = await captureSlashCommandParams("subagents", "sto run-123", root);
+			assert.equal(unknown.params, undefined);
+			assert.match(unknown.notifications[0]!, /Unknown \/subagents command/);
+		});
+	});
+
+	it("does not reserve a global fleet shortcut by default", () => {
 		const commands = new Map<string, RegisteredSlashCommand>();
 		const shortcuts = new Map<string, unknown>();
 		registerSlashCommands!({
@@ -726,11 +785,11 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 			registerShortcut(key: string, spec: unknown) { shortcuts.set(key, spec); },
 			sendMessage() {},
 		}, createState(process.cwd()));
-		assert.ok(commands.has("subagents-fleet"));
+		assert.ok(commands.has("subagents"));
 		assert.equal(shortcuts.size, 0);
 	});
 
-	it("/subagents-fleet loads and opens the Fleet view on first use", async () => {
+	it("/subagents fleet loads and opens the Fleet view on first use", async () => {
 		const commands = new Map<string, RegisteredSlashCommand>();
 		registerSlashCommands!({
 			events: createEventBus(),
@@ -739,18 +798,18 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 			sendMessage() {},
 		}, createState(process.cwd()));
 		let opened = 0;
-		await commands.get("subagents-fleet")!.handler("", createCommandContext({ hasUI: true, custom: async () => { opened += 1; return undefined; } }));
+		await commands.get("subagents")!.handler("fleet", createCommandContext({ hasUI: true, custom: async () => { opened += 1; return undefined; } }));
 		assert.equal(opened, 1);
 	});
 
-	it("/subagents-fleet answers with the fleet status over RPC, where ui.custom is a no-op", async () => {
+	it("/subagents fleet answers with the fleet status over RPC, where ui.custom is a no-op", async () => {
 		let opened = 0;
-		const { params } = await captureSlashCommandParams("subagents-fleet", "", process.cwd(), undefined, { mode: "rpc", hasUI: true, custom: async () => { opened += 1; return undefined; } });
+		const { params } = await captureSlashCommandParams("subagents", "fleet", process.cwd(), undefined, { mode: "rpc", hasUI: true, custom: async () => { opened += 1; return undefined; } });
 		assert.equal(opened, 0);
 		assert.deepEqual(params, { action: "status", view: "fleet" });
 	});
 
-	it("/subagents-stop keeps the selector within its allocated width", async () => {
+	it("/subagents stop keeps the selector within its allocated width", async () => {
 		await withTempProject("pi-stop-selector-width-", async (root) => {
 			const id = "scheduled-width-check";
 			const nextRunAt = "2099-01-01T00:00:00.000Z";
@@ -779,7 +838,7 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 			};
 			const rendered = new Map<number, string[]>();
 			registerSlashCommands!(pi as never, createState(root));
-			await commands.get("subagents-stop")!.handler("", createCommandContext({
+			await commands.get("subagents")!.handler("stop", createCommandContext({
 				cwd: root,
 				hasUI: true,
 				custom: async (factory) => {
@@ -808,7 +867,7 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		});
 	});
 
-	it("/subagents-stop forwards a child id for child-scoped stops", async () => {
+	it("/subagents stop forwards a child id for child-scoped stops", async () => {
 		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
 		const events = createEventBus();
 		let requestedParams: unknown;
@@ -835,7 +894,7 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		};
 
 		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents-stop")!.handler("run-123 step-0-agent-0", createCommandContext());
+		await commands.get("subagents")!.handler("stop run-123 step-0-agent-0", createCommandContext());
 		await new Promise<void>((resolve) => setImmediate(resolve));
 
 		assert.deepEqual(requestedParams, { action: "stop", id: "run-123", childId: "step-0-agent-0" });
@@ -861,7 +920,7 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		let rows: string[] = [];
 		let confirm: string[] = [];
 		try {
-			await commands.get("subagents-stop")!.handler("", createCommandContext({ hasUI: true, custom: (factory) => new Promise((resolve) => {
+			await commands.get("subagents")!.handler("stop", createCommandContext({ hasUI: true, custom: (factory) => new Promise((resolve) => {
 				const selector = (factory as (tui: unknown, theme: unknown, keybindings: unknown, done: (result: unknown) => void) => { handleInput(data: string): void; render(width: number): string[] })(
 					{ requestRender() {} }, { fg: (_name: string, text: string) => text, bold: (text: string) => text }, {}, resolve);
 				rows = selector.render(120);
@@ -879,20 +938,20 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		return { rows, confirm, requested };
 	};
 
-	it("/subagents-stop offers a first stop all row for two or more async runs and stops each of them", async () => {
+	it("/subagents stop offers a first stop all row for two or more async runs and stops each of them", async () => {
 		const { rows, confirm, requested } = await stopFromPicker(["stop-all-a", "stop-all-b"]);
 		assert.ok(rows.some((row) => row.startsWith("› stop all 2 async runs")), rows.join("\n"));
 		assert.ok(confirm.includes("Confirm: stop all 2 async runs?"), confirm.join("\n"));
 		assert.deepEqual(requested.sort((left, right) => left.id.localeCompare(right.id)), [{ action: "stop", id: "stop-all-a" }, { action: "stop", id: "stop-all-b" }]);
 	});
 
-	it("/subagents-stop shows no stop all row for a single async run", async () => {
+	it("/subagents stop shows no stop all row for a single async run", async () => {
 		const { rows, requested } = await stopFromPicker(["stop-one"]);
 		assert.ok(!rows.some((row) => row.includes("stop all")), rows.join("\n"));
 		assert.deepEqual(requested, [{ action: "stop", id: "stop-one" }]);
 	});
 
-	it("/subagents-stop rejects extra arguments with usage text", async () => {
+	it("/subagents stop rejects extra arguments with usage text", async () => {
 		const sent: unknown[] = [];
 		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
 		const pi = {
@@ -905,13 +964,13 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		};
 
 		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents-stop")!.handler("run-123 child-0 unexpected", createCommandContext());
+		await commands.get("subagents")!.handler("stop run-123 child-0 unexpected", createCommandContext());
 
 		assert.equal(sent.length, 1);
-		assert.match(String((sent[0] as { content?: unknown }).content ?? ""), /Usage: \/subagents-stop \[run-id\] \[child-id\]/);
+		assert.match(String((sent[0] as { content?: unknown }).content ?? ""), /Usage: \/subagents stop \[run-id\] \[child-id\]/);
 	});
 
-	it("/subagents-steer forwards a run-level steer with host-style recovery disabled", async () => {
+	it("/subagents steer forwards a run-level steer with host-style recovery disabled", async () => {
 		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
 		const events = createEventBus();
 		let requestedParams: unknown;
@@ -938,13 +997,13 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		};
 
 		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents-steer")!.handler("run-123 wrap up and report", createCommandContext());
+		await commands.get("subagents")!.handler("steer run-123 wrap up and report", createCommandContext());
 		await new Promise<void>((resolve) => setImmediate(resolve));
 
 		assert.deepEqual(requestedParams, { action: "steer", id: "run-123", message: "wrap up and report", steeringRecovery: false });
 	});
 
-	it("/subagents-steer --child resolves workflow and nested children to direct runs", async () => {
+	it("/subagents steer --child resolves workflow and nested children to direct runs", async () => {
 		const runId = "steer-itest-child-resolution";
 		const childRunId = `${runId}-child`;
 		const nestedChildRunId = `${runId}-nested`;
@@ -1004,17 +1063,17 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		};
 
 		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents-steer")!.handler(`${runId} --child detaches --verbose`, createCommandContext());
+		await commands.get("subagents")!.handler(`steer ${runId} --child detaches --verbose`, createCommandContext());
 		await new Promise<void>((resolve) => setImmediate(resolve));
 
 		assert.deepEqual(requestedParams, { action: "steer", id: childRunId, message: "--verbose", steeringRecovery: false });
-		await commands.get("subagents-steer")!.handler(`${runId} --child ${nestedChildRunId} continue`, createCommandContext());
+		await commands.get("subagents")!.handler(`steer ${runId} --child ${nestedChildRunId} continue`, createCommandContext());
 		await new Promise<void>((resolve) => setImmediate(resolve));
 
 		assert.deepEqual(requestedParams, { action: "steer", id: nestedChildRunId, message: "continue", steeringRecovery: false });
 	});
 
-	it("/subagents-steer --child fails closed for an unknown child id", async () => {
+	it("/subagents steer --child fails closed for an unknown child id", async () => {
 		const runId = "steer-itest-child-resolution";
 		const sent: unknown[] = [];
 		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
@@ -1033,14 +1092,14 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		};
 
 		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents-steer")!.handler(`${runId} --child nope hurry up`, createCommandContext());
+		await commands.get("subagents")!.handler(`steer ${runId} --child nope hurry up`, createCommandContext());
 
 		assert.equal(requested, false);
 		assert.equal(sent.length, 1);
 		assert.match(String((sent[0] as { content?: unknown }).content ?? ""), /was not found under async run/);
 	});
 
-	it("/subagents-steer requires a message", async () => {
+	it("/subagents steer requires a message", async () => {
 		const sent: unknown[] = [];
 		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
 		const events = createEventBus();
@@ -1058,14 +1117,14 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		};
 
 		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents-steer")!.handler("run-123", createCommandContext());
+		await commands.get("subagents")!.handler("steer run-123", createCommandContext());
 
 		assert.equal(requested, false);
 		assert.equal(sent.length, 1);
-		assert.match(String((sent[0] as { content?: unknown }).content ?? ""), /Usage: \/subagents-steer <run-id>/);
+		assert.match(String((sent[0] as { content?: unknown }).content ?? ""), /Usage: \/subagents steer <run-id>/);
 	});
 
-	it("/subagents-steer treats leading -- tokens as message text", async () => {
+	it("/subagents steer treats leading -- tokens as message text", async () => {
 		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
 		const events = createEventBus();
 		let requestedParams: unknown;
@@ -1092,12 +1151,12 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		};
 
 		registerSlashCommands!(pi, createState(process.cwd()));
-		await commands.get("subagents-steer")!.handler("run-123 --verbose", createCommandContext());
+		await commands.get("subagents")!.handler("steer run-123 --verbose", createCommandContext());
 		await new Promise<void>((resolve) => setImmediate(resolve));
 
 		assert.deepEqual(requestedParams, { action: "steer", id: "run-123", message: "--verbose", steeringRecovery: false });
 
-		await commands.get("subagents-steer")!.handler("run-123 --child --verbose", createCommandContext());
+		await commands.get("subagents")!.handler("steer run-123 --child --verbose", createCommandContext());
 		await new Promise<void>((resolve) => setImmediate(resolve));
 
 		assert.deepEqual(requestedParams, { action: "steer", id: "run-123", message: "--child --verbose", steeringRecovery: false });
@@ -1297,10 +1356,10 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 		});
 	});
 
-	it("/subagents-models accepts discovered and runtime agent names", async () => {
+	it("/subagents models accepts discovered and runtime agent names", async () => {
 		await withTempProject("pi-slash-models-agent-", async (root) => {
 			fs.writeFileSync(path.join(root, ".pi", "agents", "project-helper.md"), "---\nname: project-helper\ndescription: Project helper\n---\nProject helper.\n", "utf-8");
-			const runtimeRun = await captureSlashCommandParams("subagents-models", "runtime-helper", root, (pi) => {
+			const runtimeRun = await captureSlashCommandParams("subagents", "models runtime-helper", root, (pi) => {
 				registerAgent({
 					pi: pi as never,
 					name: "runtime-helper",
@@ -1309,7 +1368,7 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 			});
 			assert.deepEqual(runtimeRun.params, { action: "models", agent: "runtime-helper" });
 
-			const projectRun = await captureSlashCommandParams("subagents-models", "project-helper", root);
+			const projectRun = await captureSlashCommandParams("subagents", "models project-helper", root);
 			assert.deepEqual(projectRun.params, { action: "models", agent: "project-helper" });
 
 			await withIsolatedHome(async () => {
@@ -1330,8 +1389,8 @@ describe("slash command custom message delivery", { skip: !available ? "slash-co
 				try {
 					const disposer = registerSlashCommands!(pi, createState(root));
 					try {
-						const completions = commands.get("subagents-models")!.getArgumentCompletions!("runtime-") as Array<{ value: string }>;
-						assert.deepEqual(completions.map(({ value }) => value), ["runtime-helper"]);
+						const completions = await commands.get("subagents")!.getArgumentCompletions!("models runtime-");
+						assert.deepEqual(completions?.map(({ value }) => value), ["models runtime-helper"]);
 					} finally {
 						disposer.dispose();
 					}

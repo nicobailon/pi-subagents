@@ -65,7 +65,7 @@ Child watchdog findings are lifted into the parent in three ways:
 - The acceptance runtime check `watchdog-blocker` fails on blockers that are unaddressed or stalemate.
 - Completion notices may include high-importance concerns and blockers; low/medium finding text is omitted.
 
-`/subagents-watchdog status` shows setting sources, enabled state, runtime state, review trigger, scope, cadence, LSP status, selected model/thinking, child overrides, timeout, stalemate count, launch-rule count, review backend, last warning, changed paths, and config errors when present.
+`/subagents watchdog status` shows setting sources, enabled state, runtime state, review trigger, scope, cadence, LSP status, selected model/thinking, child overrides, timeout, stalemate count, launch-rule count, review backend, last warning, changed paths, and config errors when present.
 
 ## What the reviewer is given
 
@@ -81,14 +81,14 @@ Child watchdog findings are lifted into the parent in three ways:
 One model setting serves both boundary and cadence reviews per endpoint. Use a strong complementary model for rare adversarial boundary reviews, or a cheap one for frequent cadence monitoring.
 
 ```text
-/subagents-watchdog recommend-model
-/subagents-watchdog session model recommended
-/subagents-watchdog model recommended
-/subagents-watchdog model anthropic/claude-opus-4-8:high
-/subagents-watchdog model openai-codex/gpt-5.5:high
-/subagents-watchdog model inherit
-/subagents-watchdog check
-/subagents-watchdog on
+/subagents watchdog recommend-model
+/subagents watchdog session model recommended
+/subagents watchdog model recommended
+/subagents watchdog model anthropic/claude-opus-4-8:high
+/subagents watchdog model openai-codex/gpt-5.5:high
+/subagents watchdog model inherit
+/subagents watchdog check
+/subagents watchdog on
 ```
 
 When a main watchdog model is configured (including a session override), recommendations keep that model and its effective thinking level rather than judging its strength or independence. An unavailable or unauthenticated configured model is reported, not replaced. Without a configured main model, the recommendation remains Opus 4.8 or GPT 5.5 at thinking high, whichever your main session is not using and is authenticated.

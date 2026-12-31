@@ -26,7 +26,7 @@ it("native Pi delivers a yielded question and continues without a reply action o
 	const previousFetch = globalThis.fetch;
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	let session: any;
-	let runtime: ReturnType<typeof registerMainWatchdog> | undefined;
+	let runtime: ReturnType<typeof registerMainWatchdog>["runtime"] | undefined;
 	let context: any;
 	let boundaryReturns = 0;
 	let beforeStarts = 0;
@@ -75,7 +75,7 @@ it("native Pi delivers a yielded question and continues without a reply action o
 				runtime = registerMainWatchdog(api, { review: async (request) => {
 					reviewInputs.push(request.delta);
 					return review(request);
-				} });
+				} }).runtime;
 				api.on("agent_end", () => { boundaryReturns++; });
 				api.registerTool({ name: "fixture_edit", label: "Fixture edit", description: "Change the isolated test marker", parameters: Type.Object({}), async execute() {
 					writeFileSync(join(cwd, "marker.txt"), "after");

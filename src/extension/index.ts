@@ -353,7 +353,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		parentWake,
 	});
 	const waitSubscriptionManager = createWaitSubscriptionManager(wakingPi, state);
-	const mainWatchdog = registerMainWatchdog(pi, { slashCommand: slashCommandsEnabled });
+	const { runtime: mainWatchdog, command: watchdogCommand } = registerMainWatchdog(pi);
 	const resultDeliveryOwnership = createResultDeliveryOwnership(state);
 	const completionNotifier = registerSubagentNotify(wakingPi, state, {
 		batchConfig: config.completionBatch,
@@ -815,7 +815,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			if (ctx.hasUI && ctx.signal?.aborted && !takeCompactionAbort(ctx.sessionManager)) {
 				parentWake.userAborted();
 				const active = activeAsyncJobCount();
-				if (active > 0) ctx.ui.notify(`${active} background subagent run${active === 1 ? " is" : "s are"} still active${slashCommandsEnabled ? " · /subagents-stop" : ""}`, "info");
+				if (active > 0) ctx.ui.notify(`${active} background subagent run${active === 1 ? " is" : "s are"} still active${slashCommandsEnabled ? " · /subagents stop" : ""}`, "info");
 			}
 			// A headless host may dispose the session as soon as this turn settles, so hand
 			// finished results to Pi now; Pi runs the queued completion turn after agent_end.
@@ -846,6 +846,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	});
 
 	const disposeSlashCommands = slashCommandsEnabled ? registerSlashCommands(pi, state, {
+		watchdogCommand,
 		fleetKeybindings: config.fleetKeybindings,
 		foregroundDetachShortcut,
 		workflowScriptsDisabled: disabledFeatures.features.has("workflow-scripts"),

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** Type `/subagents ` to browse management commands in Pi. Replace the first hyphen in commands like `/subagents-fleet` with a space (`/subagents fleet`), and use `/subagents cost` instead of `/subagent-cost`. The agent picker still opens with `/subagents`; use `/subagents admin <agent> [action]` instead of `/subagents <agent> [action]`. `/run`, `/prompt-workflow` and the `/subagents-inspect-rpc` host bridge are unchanged.
+
 ### Fixed
 
 - A `./` or `../` extension path in Pi settings (`agentOverrides`, `agentOverridesByProvider`, `defaultExtensions` and `defaultSubagentOnlyExtensions`) was resolved from the launch directory, so a child could fail to start. It is now resolved from the directory of the settings file that declares it, as agent frontmatter paths are resolved from the agent file. If you wrote such a path relative to the project root in `.pi/settings.json`, add one `../` level; otherwise the extension is not loaded, and the child reports it only when its `tools` list names a tool from it. Thanks to [@argium](https://github.com/argium) for the report (#3582) and [@kolinabir](https://github.com/kolinabir) for the fix (#3596).

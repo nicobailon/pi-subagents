@@ -562,7 +562,7 @@ Scopes:
 A refinement overlay is bounded, project-local guidance layered on top of one agent's system prompt without editing the agent file. Use it when an agent repeatedly stumbles on the same project-specific issue and recent run evidence shows what to correct.
 
 ```text
-/subagents-refine reviewer
+/subagents refine reviewer
 ```
 
 ```ts

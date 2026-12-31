@@ -1286,7 +1286,7 @@ describe("async interrupt action", () => {
 		}
 	});
 
-	it("/subagents-stop rejects a nested-only child without writing a parent target request", async () => {
+	it("/subagents stop rejects a nested-only child without writing a parent target request", async () => {
 		const state = createState();
 		state.currentSessionId = "session";
 		const runId = `stop-nested-${Date.now().toString(36)}`;

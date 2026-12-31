@@ -10,7 +10,7 @@ A foreground child is a pi session created inside the parent Pi process, not a s
 
 A background child is a pi session created inside the detached runner process. The runner mirrors session events into `events.jsonl`, `output-<index>.log`, and the transcript. Interrupt and stop abort the child session; steer requests are delivered with the session's `steer` or `followUp`.
 
-Pressing `Esc` in the parent stops the parent turn and its foreground children. Background children keep running. Until the next parent turn starts, usually your next prompt, their results and requests are added to the session but do not start a new parent turn, and the TUI shows how many background runs are still active. Use `/subagents-stop` to stop them.
+Pressing `Esc` in the parent stops the parent turn and its foreground children. Background children keep running. Until the next parent turn starts, usually your next prompt, their results and requests are added to the session but do not start a new parent turn, and the TUI shows how many background runs are still active. Use `/subagents stop` to stop them.
 
 Long-open `bash` attention notices identify the exact tool call and include status and child-specific transcript commands. Each distinct long-open call notifies once. Inspect the running command and recent output before intervening: development servers and watch commands may intentionally never return, while builds and tests may legitimately take time. A queued steer does not cancel the shell command. For local native Pi children explicitly granted `subagent_command`, `command.yield` returns control while the selected command remains managed; `command.cancel` stops that command without interrupting the child. Query `command.status` to confirm its terminal state. Unsupported children require the existing run-scoped interrupt/resume path, which may affect siblings. See [command controls](tool-reference.md#command-controls).
 
@@ -37,11 +37,11 @@ In a terminal that supports [OSC 7501](https://www.superlogical.com/rex/docs/bui
 
 ### Usage and cost accounting
 
-Run `/subagent-cost` for the parent session's combined parent and child token usage and cost. It includes completed async workflow children when their persisted receipts and metadata remain available. Missing child metadata is reported as unavailable when the receipt identifies that child. If the workflow receipt itself is missing, unreadable, invalid, or non-terminal, affected children can be omitted from the total without an unavailable count, so treat the result as a lower bound when run artifacts are unavailable.
+Run `/subagents cost` for the parent session's combined parent and child token usage and cost. It includes completed async workflow children when their persisted receipts and metadata remain available. Missing child metadata is reported as unavailable when the receipt identifies that child. If the workflow receipt itself is missing, unreadable, invalid, or non-terminal, affected children can be omitted from the total without an unavailable count, so treat the result as a lower bound when run artifacts are unavailable.
 
-Pi's built-in session totals do not automatically include child usage delivered only by an async completion notification. Those notifications are custom messages, and Pi's public custom-message API does not carry accounted usage. `/subagent-cost` is therefore the supported accounting view for async child usage; do not infer child totals from Pi's footer or `/session` alone. Other extensions can read the same report as data through the in-process RPC `cost` method (see [extension-api.md](extension-api.md#in-process-event-bus-rpc)) instead of scraping the slash output.
+Pi's built-in session totals do not automatically include child usage delivered only by an async completion notification. Those notifications are custom messages, and Pi's public custom-message API does not carry accounted usage. `/subagents cost` is therefore the supported accounting view for async child usage; do not infer child totals from Pi's footer or `/session` alone. Other extensions can read the same report as data through the in-process RPC `cost` method (see [extension-api.md](extension-api.md#in-process-event-bus-rpc)) instead of scraping the slash output.
 
-On Pi 1.10 and later, `/session` shows subagent spend by model. When a foreground run's result is delivered, and when `subagent_wait` collects an async run's result, pi-subagents records each child's usage in the parent session with Pi's `appendUsage`, under the `provider/model` that ran the child. A later wait on the same run records only what its result adds, such as a final result after a paused one; an unchanged result records nothing again. Only the usage of children with no known `provider/model` stays on the tool result's `usage`, so Pi counts each child once. A foreground run started by a slash command or a prompt-template delegation is recorded the same way. Those results are not tool results, so before this their child usage was missing from `/session`. `details.results`, `totalChildUsage`, progress, usage budgets and `/subagent-cost` still show each child's full usage.
+On Pi 1.10 and later, `/session` shows subagent spend by model. When a foreground run's result is delivered, and when `subagent_wait` collects an async run's result, pi-subagents records each child's usage in the parent session with Pi's `appendUsage`, under the `provider/model` that ran the child. A later wait on the same run records only what its result adds, such as a final result after a paused one; an unchanged result records nothing again. Only the usage of children with no known `provider/model` stays on the tool result's `usage`, so Pi counts each child once. A foreground run started by a slash command or a prompt-template delegation is recorded the same way. Those results are not tool results, so before this their child usage was missing from `/session`. `details.results`, `totalChildUsage`, progress, usage budgets and `/subagents cost` still show each child's full usage.
 
 The under-editor async widget gives a short view while work runs. Its expand key follows your Pi keybinding:
 
@@ -56,7 +56,7 @@ async subagent worker · background
 
 Every run surface — a chat result row, a chain or parallel child row, a workflow lane, an async widget row, a fleet inspector row — states the same facts in the same order: name, context badge, model and thinking level, state, then `⟳ turns · N tool uses · tokens · duration`. Wording does not change between surfaces: `tool uses` and `token`, with a known context window stated as `18k window · 1.1k spent` and a known context limit as `ctx 84k/200k (42%)`. A surface may know fewer facts; it never reorders or renames the ones it knows, and an expanded view states at least what its compact form states. A turn count a surface presents as a total is a sum of what its lanes report, never the busiest lane's, and it is left out when a lane's count is unusable. On a widget row the model badge is dropped first when the row would not fit, so a long model name never hides the row's state. The compact FleetView roster is the exception: its `↓ 18k window · 1.1k spent` badges mirror Claude Code's own status line, so they keep its wording. The text `subagent_status` returns to the model is not a TUI surface and keeps its own `N turns | N tools | 18k tok` wording, as does FleetView's transcript pane, which shows that text.
 
-An expanded workflow card starts its stats line with the workflow's own state, then lists one row per lane — key, agent, context, model and thinking level, state, turns, tool uses, duration, and what the lane is for — and puts any remaining tokens, task, error, current tool, recent output, nested subagents and output log under the same row. A lane is never listed twice: a child run that is live in the widget is that lane's detail, not a second card, and a row does not repeat a fact its line above already states. A finished lane keeps only its row, plus its error or an open gate or warning if it has one; `/subagents-fleet` keeps its full record.
+An expanded workflow card starts its stats line with the workflow's own state, then lists one row per lane — key, agent, context, model and thinking level, state, turns, tool uses, duration, and what the lane is for — and puts any remaining tokens, task, error, current tool, recent output, nested subagents and output log under the same row. A lane is never listed twice: a child run that is live in the widget is that lane's detail, not a second card, and a row does not repeat a fact its line above already states. A finished lane keeps only its row, plus its error or an open gate or warning if it has one; `/subagents fleet` keeps its full record.
 
 To inspect one background child in text, use `subagent_status({ id: "...", view: "transcript" })`; add `index` for a specific child in a parallel or chain run.
 
@@ -94,7 +94,7 @@ For compact chat results with FleetView as the only live editor surface, merge t
 ```
 
 - `inlineToolDisplay: "summary"` keeps one static result row per call, alongside its call heading. A completed status query is not proof that the queried child has finished. Rich results (the default) also show each note the tool adds for the model, such as its guidance and warnings: one `↳` line per note, in full when expanded. Summary rows leave them out.
-- `fleetView: true` retains live progress. Open `/subagents-fleet` for details instead of repeatedly requesting status just to watch progress. Pi's expand key does not expand summary results; keep `"rich"` if you want expandable inline output.
+- `fleetView: true` retains live progress. Open `/subagents fleet` for details instead of repeatedly requesting status just to watch progress. Pi's expand key does not expand summary results; keep `"rich"` if you want expandable inline output.
 - `asyncWidget: false` hides only the additional under-editor async widget, leaving FleetView available. This configuration reduces visible surfaces; it does not guarantee ordering relative to other extensions.
 - `asyncWidgetCollapsed: true` starts each newly mounted async widget as a one-line live status summary; click its header to expand it.
 - `asyncWidgetLayout: "rows"` shows each run in the async widget as one line under a header instead of a block of detail rows; Pi's expand key still shows the details.
@@ -125,7 +125,7 @@ FleetView and the under-editor async widget are both enabled by default; set `as
 
 ## The fleet inspector
 
-`/subagents-fleet` opens the live fleet inspector with current-session foreground work, recent async children, structured Markdown/tool transcripts, and completed output/session paths.
+`/subagents fleet` opens the live fleet inspector with current-session foreground work, recent async children, structured Markdown/tool transcripts, and completed output/session paths.
 
 Default keys:
 
@@ -148,9 +148,9 @@ Set `fleetKeybindings` in the extension config to replace inspector-level keys w
 
 Enter and `H` use the available Inspect plugin. Inside tmux, this includes the bundled tmux plugin: it splits the focused window, runs the inspector pane there, and records a binding, so `status` and `close` are available and ordinary tmux keys such as the prefix keep working in the pane. On macOS with Ghostty 1.3+ (TERM_PROGRAM=ghostty), this includes the other bundled open-only plugin using Ghostty's preview AppleScript API; status and close are unavailable because no binding is written. In a child-specific inspector, type ordinary guidance and press Enter to send it through the acknowledged steer channel; `steer <message>`, `status`, and `stop` remain available as explicit controls. The bundled Herdr plugin uses Herdr 0.7.5+.
 
-Without a TUI, `/subagents-fleet` retains the textual `subagent_status({ view: "fleet" })` fallback, and mutations use explicit commands: run `/subagents-stop` and pick from the selector, or use `/subagents-stop <run-id>` / `subagent_stop({ ids: ["..."] })` when you already know the id.
+Without a TUI, `/subagents fleet` retains the textual `subagent_status({ view: "fleet" })` fallback, and mutations use explicit commands: run `/subagents stop` and pick from the selector, or use `/subagents stop <run-id>` / `subagent_stop({ ids: ["..."] })` when you already know the id.
 
-Use `/subagents-detach [run-id]` only for an active foreground single-subagent run you want to leave running without terminating; the eventual result remains available through status/wait. A detached foreground child runs inside the current pi-subagents runtime. When `/reload`, a session resume, or a session switch replaces that runtime, the child is stopped, and `status` then shows it as stopped with the reason. `resume` continues it from its session.
+Use `/subagents detach [run-id]` only for an active foreground single-subagent run you want to leave running without terminating; the eventual result remains available through status/wait. A detached foreground child runs inside the current pi-subagents runtime. When `/reload`, a session resume, or a session switch replaces that runtime, the child is stopped, and `status` then shows it as stopped with the reason. `resume` continues it from its session.
 
 Set `foregroundDetachShortcut` in `~/.pi/agent/extensions/subagent/config.json` to bind the same action to a shortcut. The running foreground card shows the configured shortcut beside its live-detail hint:
 
@@ -168,7 +168,7 @@ Pi binds `Ctrl+B` to editor cursor-left by default. The extension shortcut takes
 }
 ```
 
-If something feels misconfigured, run `/subagents-doctor` or ask: "Check whether subagents and intercom are set up correctly."
+If something feels misconfigured, run `/subagents doctor` or ask: "Check whether subagents and intercom are set up correctly."
 
 ## Host inspection protocol (RPC)
 
@@ -210,7 +210,7 @@ Inspection properties:
 - `childId` is exactly the node id the host received in the status snapshot
   (step `workflowKey`/`runId`/`step:<index>`, or a nested run id).
 
-In TUI mode the command only points at the interactive `/subagents` inspector.
+In TUI mode the command only points at the interactive `/subagents fleet` inspector.
 
 ## Async run artifacts
 
