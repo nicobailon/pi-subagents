@@ -862,13 +862,16 @@ export function childSessionFactory(): ChildSessionFactory {
 	return activeFactory;
 }
 
-function createLazyPlacementFactory(local: ChildSessionFactory): ChildSessionFactory {
-	let placed: ChildSessionFactory | undefined;
-	const factory = async () => placed ??= (await import("./herdr-placed-run.ts")).createPlacementAwareChildSessionFactory(local);
+/** Loads pane placement on the first pane launch; `load` is a test seam. */
+export function createLazyPlacementFactory(local: ChildSessionFactory, load = async () => (await import("./herdr-placed-run.ts")).createPlacementAwareChildSessionFactory(local)): ChildSessionFactory {
+	// The promise, not the factory: launches that start together must share the one factory that stops them, and a session
+	// that ends during the load must wait for it. A failed load is forgotten, so local children can still be disposed.
+	let placed: Promise<ChildSessionFactory> | undefined;
+	const factory = () => placed ??= load().catch((error: unknown) => { placed = undefined; throw error; });
 	return {
 		async create(launch) { return launch.machine ? (await factory()).create(launch) : local.create(launch); },
-		async dispose() { await (placed ?? local).dispose(); },
-		async disposeForParent(parentSessionFile) { await (placed ?? local).disposeForParent(parentSessionFile); },
+		async dispose() { await (placed ? await placed : local).dispose(); },
+		async disposeForParent(parentSessionFile) { await (placed ? await placed : local).disposeForParent(parentSessionFile); },
 	};
 }
 

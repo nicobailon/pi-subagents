@@ -10,7 +10,7 @@ import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import type { ChildSession, ChildSessionFactory, ChildSessionLaunch } from "../../src/runs/shared/child-session.ts";
+import { createLazyPlacementFactory, type ChildSession, type ChildSessionFactory, type ChildSessionLaunch } from "../../src/runs/shared/child-session.ts";
 import { boundedHerdrReconnect, BridgeChannel, createPlacementAwareChildSessionFactory, HerdrPiSession, reconnectHerdrPiSession, serializeHerdrPiLaunch, type HerdrRunIdentity } from "../../src/runs/shared/herdr-placed-run.ts";
 import { HERDR_MAX_OWNED_PANES, herdrPaneHost, HerdrPlacedRunOwner, ownsHerdrPane, parseHerdrAgent, parseHerdrCreated, parseHerdrSessionSnapshot, provisionHerdrPane } from "../../src/runs/shared/herdr-pane-host.ts";
 import { herdrPaneAllocationKey, withHerdrPaneAllocationLock } from "../../src/runs/shared/placement-host.ts";
@@ -108,6 +108,21 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 			assert.deepEqual(logs, [["prompt", "abort", "pane closed"], ["pane left open"], ["prompt"]]);
 			await factory.dispose();
 			assert.deepEqual(logs, [["prompt", "abort", "pane closed"], ["pane left open"], ["prompt", "abort", "pane closed"]]);
+		});
+
+		it("stops every child of the first pane launches, also when the session closes before pane support has loaded", async () => {
+			for (const closeWhileLoading of [false, true]) {
+				const logs: string[][] = [[], []]; let next = 0;
+				const factory = createLazyPlacementFactory(noLocal, async () => {
+					await new Promise((resolve) => setImmediate(resolve));
+					return createPlacementAwareChildSessionFactory(noLocal, async () => paneChild(logs[next++]!));
+				});
+				const creating = Promise.allSettled([factory.create(from("/a.jsonl")), factory.create(from("/a.jsonl"))]);
+				if (!closeWhileLoading) await creating;
+				await factory.disposeForParent("/a.jsonl");
+				assert.deepEqual((await creating).map((result) => result.status), closeWhileLoading ? ["rejected", "rejected"] : ["fulfilled", "fulfilled"]);
+				assert.deepEqual(logs, [["abort", "pane closed"], ["abort", "pane closed"]]);
+			}
 		});
 
 		it("closes the pane of a child that doesn't take the stop request", async (t) => {
