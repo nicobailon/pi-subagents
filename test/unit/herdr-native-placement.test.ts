@@ -22,6 +22,7 @@ import { createPlacedRuntimeDir, discoverPlacedBridgeManifest, removePlacedRunti
 import { runChildSession } from "../../src/runs/background/run-child-session.ts";
 import { getAgentDir } from "../../src/shared/utils.ts";
 import registerHerdrPiBridge, { assertMachineLoadsSubagentOnlyExtensions, resolveRemoteHerdrResources } from "../../src/extension/herdr-pi-bridge.ts";
+import { createNativeSupervisorChannel } from "../../src/intercom/native-supervisor-channel.ts";
 import { executeAsyncSingle } from "../../src/runs/background/async-execution.ts";
 import { runSingleStepInner } from "../../src/runs/background/subagent-runner.ts";
 import { runSync } from "../../src/runs/foreground/execution.ts";
@@ -459,15 +460,20 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		} finally { socket?.destroy(); handlers.get("session_shutdown")?.(); old.mode === undefined ? delete process.env[HERDR_PI_MODE_ENV] : process.env[HERDR_PI_MODE_ENV] = old.mode; old.run === undefined ? delete process.env[HERDR_PI_RUN_ENV] : process.env[HERDR_PI_RUN_ENV] = old.run; old.dir === undefined ? delete process.env[HERDR_PI_RUNTIME_DIR_ENV] : process.env[HERDR_PI_RUNTIME_DIR_ENV] = old.dir; fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
-	for (const reason of ["need_decision", "interview_request", "successful_reply", "ask_after_idle_channel_cleanup"] as const) {
-		it(`preserves ${reason} through the shared Herdr/Rex supervisor file relay and bridge`, { timeout: 10_000 }, async () => {
+	for (const reason of ["need_decision", "interview_request", "successful_reply", "ask_after_idle_channel_cleanup", "unanswered_after_renewal", "timeout_reply_write_fails", "answered_then_left_behind"] as const) {
+		const title = reason === "unanswered_after_renewal" ? "times out an unanswered placed ask at its renewed deadline, as a local child does"
+			: reason === "timeout_reply_write_fails" ? "keeps a placed ask open while its timeout reply can't be written, and times it out once it can"
+			: reason === "answered_then_left_behind" ? "refuses a second answer to a placed ask whose reply was delivered, even when its request file is left behind"
+			: `preserves ${reason} through the shared Herdr/Rex supervisor file relay and bridge`;
+		it(title, { timeout: 10_000 }, async () => {
 			// Short prefix: the bridge socket lives under this dir, and macOS caps Unix socket paths at 104 bytes.
 			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "psr-"));
 			const bridgeDir = path.join(dir, "bridge"), supervisorDir = path.join(dir, "supervisor");
 			fs.mkdirSync(bridgeDir);
 			fs.mkdirSync(path.join(supervisorDir, "requests"), { recursive: true });
 			fs.mkdirSync(path.join(supervisorDir, "replies"));
-			const saved = { mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV] };
+			const saved = { mode: process.env[HERDR_PI_MODE_ENV], run: process.env[HERDR_PI_RUN_ENV], dir: process.env[HERDR_PI_RUNTIME_DIR_ENV], askTimeout: process.env.PI_INTERCOM_ASK_TIMEOUT_MS };
+			if (reason === "unanswered_after_renewal" || reason === "timeout_reply_write_fails") process.env.PI_INTERCOM_ASK_TIMEOUT_MS = "400";
 			const runId = "run_relay123";
 			process.env[HERDR_PI_MODE_ENV] = "1";
 			process.env[HERDR_PI_RUN_ENV] = runId;
@@ -494,7 +500,71 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 				const outcome = tool.execute("ask", { reason: reason === "interview_request" ? reason : "need_decision", message: "Choose an approach" })
 					.then((value: any) => ({ value }), (error: Error) => ({ error }));
 				const { requestId } = await Promise.race([requested, bridge.failure]);
-				assert.ok(fs.existsSync(path.join(supervisorDir, "requests", `${requestId}.json`)), "the remote ask must reach the parent's file mailbox");
+				const requestFile = path.join(supervisorDir, "requests", `${requestId}.json`);
+				assert.ok(fs.existsSync(requestFile), "the remote ask must reach the parent's file mailbox");
+				if (reason === "unanswered_after_renewal") {
+					// The parent renews an ask while Pi holds its notice back from a busy parent run.
+					const renewedUntil = Date.now() + 1_200;
+					fs.writeFileSync(requestFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(requestFile, "utf8")), expiresAt: renewedUntil }));
+					const result = await outcome;
+					assert.equal(result.value, undefined);
+					assert.equal(result.error?.message, "Timed out waiting for supervisor reply.");
+					assert.ok(Date.now() > renewedUntil, "the ask waits out the parent's renewal");
+					assert.equal(fs.existsSync(requestFile), false, "the parent can no longer answer it");
+					return;
+				}
+				if (reason === "answered_then_left_behind") {
+					// Two Pi windows of the parent session list the question, and the first one answers it.
+					const window = () => createNativeSupervisorChannel({ getAllTools: () => [], registerTool() {}, sendMessage: () => true, on: () => () => {}, appendEntry() {} } as never, {
+						baseCwd: process.cwd(), currentSessionId: "parent", supervisorOwnerSessionId: "parent", asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null,
+						cleanupTimers: new Map(), poller: null, completionSeen: new Map(), watcher: null, watcherRestartTimer: null, resultFileCoalescer: { schedule: () => false, clear: () => {} },
+					} as never, { getChannelDirs: () => ({ dirs: [supervisorDir] }) });
+					const first = window(), second = window();
+					try {
+						first.start();
+						second.start();
+						assert.equal(first.hasPendingRequests() && second.hasPendingRequests(), true);
+						const request = fs.readFileSync(requestFile, "utf8");
+						await first.runParentAction({ action: "reply", replyTo: requestId, message: "Proceed with approach A" });
+						assert.match((await outcome).value.content[0].text, /Proceed with approach A/);
+						const reply = path.join(supervisorDir, "replies", `${requestId}.json`);
+						const until = Date.now() + 5_000;
+						while ((JSON.parse(fs.readFileSync(reply, "utf8")) as { delivered?: boolean }).delivered !== true) { assert.ok(Date.now() < until, "the relay records the delivery"); await new Promise((resolve) => setTimeout(resolve, 10)); }
+						// A crash between saving the answer and removing the request would leave the request file behind.
+						fs.writeFileSync(requestFile, request);
+						await assert.rejects(second.runParentAction({ action: "reply", replyTo: requestId, message: "Proceed with approach B" }), /was already answered/);
+						assert.equal(fs.existsSync(requestFile), false, "the left-behind request is cleaned up");
+						assert.equal((JSON.parse(fs.readFileSync(reply, "utf8")) as { message?: unknown }).message, undefined);
+					} finally {
+						first.dispose();
+						second.dispose();
+					}
+					return;
+				}
+				if (reason === "timeout_reply_write_fails") {
+					// The disk is full for the first three writes into the replies directory: each leaves an empty file and fails.
+					const write = fsModule.writeFileSync;
+					let failures = 0, timer: NodeJS.Timeout | undefined;
+					fsModule.writeFileSync = ((target: fs.PathOrFileDescriptor, data: string, options?: fs.WriteFileOptions) => {
+						if (failures < 3 && path.dirname(String(target)) === path.join(supervisorDir, "replies")) {
+							failures++;
+							write(target, "", options);
+							throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+						}
+						return write(target, data, options);
+					}) as typeof fsModule.writeFileSync;
+					syncBuiltinESMExports();
+					try {
+						const result = await Promise.race([outcome, new Promise<{ error?: Error }>((resolve) => { timer = setTimeout(() => resolve({}), 4_000); })]);
+						assert.equal(failures, 3);
+						assert.equal(result.error?.message, "Timed out waiting for supervisor reply.");
+					} finally {
+						clearTimeout(timer);
+						fsModule.writeFileSync = write;
+						syncBuiltinESMExports();
+					}
+					return;
+				}
 				const error = "Supervisor unavailable: the parent is blocked in an async:false workflow. Report the blocker and partial results, then stop.";
 				fs.writeFileSync(path.join(supervisorDir, "replies", `${requestId}.json`), JSON.stringify({ type: "subagent.supervisor.reply", requestId, createdAt: Date.now(), message: reason === "successful_reply" ? "Proceed with approach A" : "", ...(reason === "successful_reply" ? {} : { error }) }));
 				const result = await outcome;
@@ -512,10 +582,43 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 				if (saved.mode === undefined) delete process.env[HERDR_PI_MODE_ENV]; else process.env[HERDR_PI_MODE_ENV] = saved.mode;
 				if (saved.run === undefined) delete process.env[HERDR_PI_RUN_ENV]; else process.env[HERDR_PI_RUN_ENV] = saved.run;
 				if (saved.dir === undefined) delete process.env[HERDR_PI_RUNTIME_DIR_ENV]; else process.env[HERDR_PI_RUNTIME_DIR_ENV] = saved.dir;
+				if (saved.askTimeout === undefined) delete process.env.PI_INTERCOM_ASK_TIMEOUT_MS; else process.env.PI_INTERCOM_ASK_TIMEOUT_MS = saved.askTimeout;
 				fs.rmSync(dir, { recursive: true, force: true });
 			}
 		});
 	}
+
+	it("delivers a supervisor reply once when its delivered record can't be saved", { timeout: 10_000 }, async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-reply-once-"));
+		const reply = path.join(dir, "replies", "ask-1.json");
+		fs.mkdirSync(path.dirname(reply));
+		fs.writeFileSync(reply, JSON.stringify({ requestId: "ask-1", message: "Proceed" }));
+		const identity: HerdrRunIdentity = { runId: "run_replyonce", machineId: "m1", target: "remote", session: null, workspaceId: "w", tabId: "t", paneId: "p", terminalId: "term", agentName: "pi-r", nativeSessionId: "native", cwd: "/remote", runtimeDir: dir };
+		let sent = 0, failedSaves = 0;
+		const bridge = { adopt: () => [], close() {}, failure: new Promise<never>(() => {}), prepare: async () => { sent++; return {}; } } as unknown as BridgeChannel;
+		const owner = { identity, connection: {}, host: { async prompt() {} }, async cleanup() {} } as unknown as HerdrPlacedRunOwner;
+		const rename = fsModule.renameSync;
+		let session: HerdrPiSession | undefined;
+		try {
+			fsModule.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
+				if (String(to) !== reply) return rename(from, to);
+				failedSaves++;
+				throw Object.assign(new Error("ENOSPC: no space left on device, rename"), { code: "ENOSPC" });
+			}) as typeof fsModule.renameSync;
+			syncBuiltinESMExports();
+			session = new HerdrPiSession(owner, { async close() {} }, bridge, undefined, undefined, { ...runtime, supervisorChannelDir: dir });
+			const deadline = Date.now() + 5_000;
+			while (failedSaves === 0) { assert.ok(Date.now() < deadline, "the reply is delivered and its record fails to save"); await new Promise((resolve) => setTimeout(resolve, 10)); }
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			assert.equal(sent, 1);
+			assert.equal((JSON.parse(fs.readFileSync(reply, "utf8")) as { message?: string }).message, "Proceed");
+		} finally {
+			fsModule.renameSync = rename;
+			syncBuiltinESMExports();
+			await session?.dispose();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	it("keeps polling supervisor replies when a scan or a delivery fails", { timeout: 10_000 }, async () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-reply-fault-"));
@@ -543,7 +646,8 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 			while (prepares < 2) { assert.ok(Date.now() < deadline, "the poll keeps running after a failed scan"); await new Promise((resolve) => setTimeout(resolve, 10)); }
 			assert.ok(fs.existsSync(reply), "a failed delivery keeps the reply for the next tick");
 			deliver = true;
-			while (fs.existsSync(reply)) { assert.ok(Date.now() < deadline, "the reply is delivered once the bridge works"); await new Promise((resolve) => setTimeout(resolve, 10)); }
+			// A delivered reply stays as a record without a message, so the question can't be answered again.
+			while ((JSON.parse(fs.readFileSync(reply, "utf8")) as { delivered?: boolean }).delivered !== true) { assert.ok(Date.now() < deadline, "the reply is delivered once the bridge works"); await new Promise((resolve) => setTimeout(resolve, 10)); }
 		} finally {
 			fsModule.readdirSync = readdir;
 			syncBuiltinESMExports();

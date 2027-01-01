@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DEFAULT_FILE_SYSTEM_RETRY_DELAYS_MS, runFileSystemOperationWithRetry, waitForFileSystemRetry } from "./file-system-retry.ts";
@@ -83,3 +83,34 @@ export function createAtomicJsonWriter(options: AtomicJsonWriterOptions = {}): (
 
 export const writeAtomicJson = createAtomicJsonWriter();
 export const writePrivateAtomicJson = createAtomicJsonWriter({ mode: 0o600 });
+
+/**
+ * Creates `filePath` holding `payload` only if nothing is there yet: true when this call created it, false when it
+ * existed. The payload is written in full to a temporary file and hard-linked into place, so the check and the
+ * publication are one step, and a failure before it leaves `filePath` absent. With `renameWithoutLinks`, a file that
+ * can't be hard-linked (Termux, exFAT) is renamed into place after a check that nothing is there. It still appears
+ * only in full, but of two callers in the same instant both can return true, and the later file stays.
+ */
+export function createJsonFileExclusive(filePath: string, payload: object, options: { mode?: number; renameWithoutLinks?: boolean } = {}): boolean {
+	const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+	try {
+		fs.writeFileSync(tempPath, JSON.stringify(payload, null, 2), options.mode === undefined ? "utf-8" : { encoding: "utf-8", mode: options.mode });
+		try {
+			fs.linkSync(tempPath, filePath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "EEXIST" || !options.renameWithoutLinks) throw error;
+			if (fs.existsSync(filePath)) return false;
+			fs.renameSync(tempPath, filePath);
+		}
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+		throw error;
+	} finally {
+		try {
+			fs.rmSync(tempPath, { force: true });
+		} catch {
+			// A leftover temporary file must not turn a decided outcome into an error.
+		}
+	}
+}

@@ -11,7 +11,7 @@ import { readStatus } from "../shared/utils.ts";
 import { toolCall } from "../shared/tool-call.ts";
 import { inheritedSessionIds } from "../shared/session-succession.ts";
 import { ownsRunStartedBeforeReplacement } from "../runs/shared/run-ownership.ts";
-import { writeAtomicJson, writePrivateAtomicJson } from "../shared/atomic-json.ts";
+import { createJsonFileExclusive, writeAtomicJson, writePrivateAtomicJson } from "../shared/atomic-json.ts";
 import { shouldUseNativeFsWatch } from "../shared/watch-strategy.ts";
 import { MODEL_ONLY_TOOL } from "../shared/extension-context.ts";
 import { reportSessionWarning } from "../shared/session-warnings.ts";
@@ -28,6 +28,9 @@ const REQUESTS_DIR = "requests";
 const REPLIES_DIR = "replies";
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const DEFAULT_ASK_TIMEOUT_MS = 10 * 60 * 1000;
+const SUPERVISOR_ASK_TIMEOUT_ERROR = "Timed out waiting for supervisor reply.";
+// How long past its deadline a child keeps retrying to save its timeout (a full disk) before it gives up without it.
+const TIMEOUT_SAVE_RETRY_MS = 10_000;
 const CHANNEL_POLL_MS = Math.min(POLL_INTERVAL_MS, 500);
 const CHANNEL_SAFETY_POLL_MS = 5000;
 const STALE_EMPTY_CHANNEL_AGE_MS = 60 * 1000;
@@ -154,7 +157,7 @@ function parseStructuredReply(message: string): { value?: unknown; error?: strin
 	}
 }
 
-function askTimeoutMs(): number {
+export function askTimeoutMs(): number {
 	const parsed = Number(process.env.PI_INTERCOM_ASK_TIMEOUT_MS);
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_ASK_TIMEOUT_MS;
 }
@@ -192,23 +195,85 @@ function extendedDeadline(requestFile: string, deadline: number): number {
 	}
 }
 
+/** The reply, or undefined while there is none. Throws the error a reply carries, or why it can't be read. */
+function readReply(file: string, requestId: string): SupervisorReply | undefined {
+	let parsed: Partial<SupervisorReply>;
+	try {
+		parsed = JSON.parse(fs.readFileSync(file, "utf-8")) as Partial<SupervisorReply>;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+	if (parsed.type !== "subagent.supervisor.reply" || parsed.requestId !== requestId || typeof parsed.message !== "string") return undefined;
+	if (typeof parsed.error === "string") throw new Error(parsed.error);
+	return parsed as SupervisorReply;
+}
+
+/**
+ * Ends a question with `record` unless it has ended already. The reply file decides: it is created complete in one
+ * step (true), or it is there already (false). A failure leaves the question open, so the caller can try again.
+ * Where hard links are unavailable, two callers in the same instant can both get true (see createJsonFileExclusive).
+ */
+function endQuestion(channelDir: string, requestId: string, record: SupervisorReply): boolean {
+	return createJsonFileExclusive(replyPath(channelDir, requestId), record, { mode: 0o600, renameWithoutLinks: true });
+}
+
+function errorRecord(requestId: string, error: string): SupervisorReply {
+	return { type: "subagent.supervisor.reply", requestId, createdAt: Date.now(), message: "", error };
+}
+
 async function waitForReply(channelDir: string, requestId: string, initialDeadline: number, signal?: AbortSignal): Promise<SupervisorReply> {
 	const file = replyPath(channelDir, requestId);
 	const request = requestPath(channelDir, requestId);
 	let deadline = initialDeadline;
-	while (Date.now() <= deadline) {
+	for (;;) {
 		if (signal?.aborted) throw new Error("Supervisor request cancelled.");
-		if (fs.existsSync(file)) {
-			const parsed = JSON.parse(fs.readFileSync(file, "utf-8")) as Partial<SupervisorReply>;
-			if (parsed.type === "subagent.supervisor.reply" && parsed.requestId === requestId && typeof parsed.message === "string") {
-				if (typeof parsed.error === "string") throw new Error(parsed.error);
-				return parsed as SupervisorReply;
+		const reply = readReply(file, requestId);
+		if (reply) return reply;
+		if (Date.now() > deadline) {
+			let ended = false;
+			try {
+				ended = endQuestion(channelDir, requestId, errorRecord(requestId, SUPERVISOR_ASK_TIMEOUT_ERROR));
+			} catch {
+				// The timeout could not be saved (a full disk): the question stays open, so try again.
+			}
+			if (ended) throw new Error(SUPERVISOR_ASK_TIMEOUT_ERROR);
+			// Not ended by this call: a reply is there to read, or saving keeps failing. Either way, give up in the end.
+			if (Date.now() > deadline + TIMEOUT_SAVE_RETRY_MS) {
+				removeRequestFile(request);
+				const last = readReply(file, requestId);
+				if (last) return last;
+				throw new Error(SUPERVISOR_ASK_TIMEOUT_ERROR);
 			}
 		}
 		await delay(250, signal);
 		deadline = extendedDeadline(request, deadline);
 	}
-	throw new Error("Timed out waiting for supervisor reply.");
+}
+
+/**
+ * Ends an ask a placed child relayed as a local child ends its own wait, on the parent's clock, since the pane may
+ * run on another machine: once `deadline` and any later expiresAt in the request file have passed, the timeout error
+ * becomes the ask's reply, which the relay delivers like any other. Returns the deadline still ahead, or undefined
+ * once the ask has ended; throws when the timeout could not be saved, for the next tick to retry.
+ */
+export function timeOutRelayedSupervisorAsk(channelDir: string, requestId: string, deadline: number): number | undefined {
+	const now = Date.now();
+	const request = requestPath(channelDir, requestId);
+	const current = now > deadline ? extendedDeadline(request, deadline) : deadline;
+	if (now <= current) return current;
+	endQuestion(channelDir, requestId, errorRecord(requestId, SUPERVISOR_ASK_TIMEOUT_ERROR));
+	removeRequestFile(request);
+	return undefined;
+}
+
+/**
+ * After the relay handed a reply to its pane child: the request goes, and the reply becomes a record without a
+ * message, which no reader delivers. The file stays, so the question stays ended and no later answer is accepted.
+ */
+export function markSupervisorReplyDelivered(channelDir: string, requestId: string): void {
+	removeRequestFile(requestPath(channelDir, requestId));
+	writePrivateAtomicJson(replyPath(channelDir, requestId), { type: "subagent.supervisor.reply", requestId, createdAt: Date.now(), delivered: true });
 }
 
 async function sendSupervisorRequest(params: ContactSupervisorParams, metadata: ChildSupervisorMetadata, signal?: AbortSignal, toolCallId?: string): Promise<AgentToolResult<Record<string, unknown>>> {
@@ -264,6 +329,10 @@ async function sendSupervisorRequest(params: ContactSupervisorParams, metadata: 
 			details,
 		};
 	} catch (error) {
+		if (signal?.aborted) {
+			// An answer being saved now is then refused instead of reported as sent.
+			try { endQuestion(metadata.channelDir, requestId, errorRecord(requestId, "Supervisor request withdrawn: the child stopped waiting.")); } catch {}
+		}
 		removeRequestFile(requestPath(metadata.channelDir, requestId));
 		throw error;
 	}
@@ -501,6 +570,28 @@ function removeRequestFile(file: string): void {
 	}
 }
 
+/**
+ * Rewrites a file in place, false when it is gone. A child removes its request file when it stops waiting, and a
+ * rename would bring that file back. Readers can catch the rewrite half done; they keep the deadline they had.
+ */
+function rewriteExistingFile(file: string, content: string): boolean {
+	let fd: number;
+	try {
+		fd = fs.openSync(file, "r+");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
+	}
+	try {
+		const bytes = Buffer.from(content, "utf-8");
+		fs.writeSync(fd, bytes, 0, bytes.length, 0);
+		fs.ftruncateSync(fd, bytes.length);
+	} finally {
+		fs.closeSync(fd);
+	}
+	return true;
+}
+
 type SupervisorRequestLifecycle = "pending" | "resolved" | "expired" | "inactive" | "missing" | "wrong-session";
 type SupervisorRequestLifecycleObserver = (request: PendingSupervisorRequest, lifecycle: SupervisorRequestLifecycle, eventAt?: number) => void;
 
@@ -578,7 +669,7 @@ function requestVisibleText(request: PendingSupervisorRequest): string {
 	return lines.join("\n").trimEnd();
 }
 
-function writeReply(request: PendingSupervisorRequest, message: string): SupervisorReply {
+function writeReply(request: PendingSupervisorRequest, message: string): SupervisorReply | undefined {
 	if (!message.trim()) throw new Error("message is required for supervisor replies.");
 	const reply: SupervisorReply = {
 		type: "subagent.supervisor.reply",
@@ -586,7 +677,7 @@ function writeReply(request: PendingSupervisorRequest, message: string): Supervi
 		createdAt: Date.now(),
 		message: message.trim(),
 	};
-	writeAtomicJson(replyPath(request.channelDir, request.id), reply);
+	if (!endQuestion(request.channelDir, request.id, reply)) return undefined;
 	removeRequestFile(request.requestFile);
 	return reply;
 }
@@ -830,10 +921,7 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 				// Pi cannot deliver an ask behind the workflow tool call that awaits this child.
 				// Return a tool error instead of renewing an unreachable ask until the run deadline.
 				try {
-					writePrivateAtomicJson(replyPath(channelDir, request.id), {
-						type: "subagent.supervisor.reply", requestId: request.id, createdAt: now, message: "",
-						error: "Supervisor unavailable: the parent is blocked in an async:false workflow and cannot answer this request. Report the blocker and any partial results, then stop. Relaunch the workflow with async:true to allow supervisor replies.",
-					} satisfies SupervisorReply);
+					endQuestion(channelDir, request.id, errorRecord(request.id, "Supervisor unavailable: the parent is blocked in an async:false workflow and cannot answer this request. Report the blocker and any partial results, then stop. Relaunch the workflow with async:true to allow supervisor replies."));
 				} catch (error) {
 					console.error(`Failed to report unreachable supervisor request ${request.id}; will retry:`, error);
 					continue;
@@ -995,10 +1083,10 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 		for (const id of queuedNotices) {
 			const request = pending.get(id);
 			// Renew at half time only: the rewrite fires this channel's request watcher, which polls again.
-			if (!request || requestExpiresAt(request, now) - now > timeoutMs / 2 || !fs.existsSync(request.requestFile)) continue;
+			if (!request || requestExpiresAt(request, now) - now > timeoutMs / 2) continue;
 			const { channelDir: _channelDir, requestFile, ...stored } = request;
 			try {
-				writePrivateAtomicJson(requestFile, { ...stored, expiresAt: now + timeoutMs });
+				if (!rewriteExistingFile(requestFile, JSON.stringify({ ...stored, expiresAt: now + timeoutMs }, null, 2))) continue;
 				request.expiresAt = now + timeoutMs;
 			} catch (error) {
 				queuedNotices.delete(id);
@@ -1076,6 +1164,7 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 			}
 			const request = resolvePendingRequest(pending, input, endedRequests, runState);
 			const reply = writeReply(request, input.message ?? "");
+			if (!reply) throw new Error(`Supervisor request '${request.id}' was withdrawn by the child, or timed out, while this reply was written; it was not delivered.`);
 			appendSupervisorReplyEntry(pi, request, reply);
 			pending.delete(request.id);
 			observeRequestLifecycle(request, "resolved", reply.createdAt);
