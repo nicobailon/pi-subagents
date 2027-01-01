@@ -13,6 +13,7 @@ import {
 	unobservedRunnerExitPath,
 	writeProcessTerminalCandidate,
 } from "../../src/runs/background/process-terminal.ts";
+import { acquireSessionLease } from "../../src/runs/shared/session-lease.ts";
 
 test("process-terminal proof requires the matching runner instance and writer close records", () => {
 	const asyncDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-process-terminal-"));
@@ -213,6 +214,41 @@ test("process-terminal preserves stopped non-resumability and requires lease rel
 	}
 });
 
+
+test("process-terminal observes a revival that released its lease even when the next resume already holds it", () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-process-terminal-lease-"));
+	const asyncDir = path.join(root, "revival");
+	const sessionFile = path.join(root, "session.jsonl");
+	fs.mkdirSync(asyncDir);
+	fs.writeFileSync(sessionFile, "");
+	const finalizeWithSuccessor = (released: boolean) => {
+		const own = acquireSessionLease({ sessionFile, runId: "revival", sourceRunId: "first-run" });
+		writeProcessTerminalCandidate(asyncDir, {
+			version: 1, runId: "revival", runnerProcessInstanceId: "revival-runner", expectedWriters: { "0": 0 }, writers: { "0": [] },
+			sessionFile, revivalLeaseToken: own.owner.token, revivalLeaseReleaseAcknowledged: released,
+		});
+		if (released) own.release();
+		const successor = released ? acquireSessionLease({ sessionFile, runId: "next-resume", sourceRunId: "revival" }) : own;
+		try {
+			fs.rmSync(processTerminalPath(asyncDir), { force: true });
+			return finalizeProcessTerminal(asyncDir, "revival", { processInstanceId: "revival-runner", closeObservedAt: 20, exitCode: 0, signal: null });
+		} finally {
+			successor.release();
+		}
+	};
+	try {
+		fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({ runId: "revival", state: "complete", lifecycleArtifactVersion: 3, steps: [{ agent: "worker", status: "complete" }] }));
+		fs.writeFileSync(path.join(asyncDir, "events.jsonl"), "");
+		const ownLeaseHeld = finalizeWithSuccessor(false);
+		assert.equal(ownLeaseHeld.state, "unknown");
+		assert.equal(ownLeaseHeld.reason, "canonical-session-lease-active");
+		const successorHolds = finalizeWithSuccessor(true);
+		assert.equal(successorHolds.state, "observed");
+		assert.equal(successorHolds.resumeDisposition, "resumable");
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
 
 test("process-terminal rejects cross-run observed sidecars and inconsistent expected writer maps", () => {
 	const asyncDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-process-terminal-"));

@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import fsModule from "node:fs";
 import * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { handleMissionAction } from "../../src/missions/actions.ts";
 import { collectGoalContinuationNotices } from "../../src/missions/goal-driver.ts";
-import { createMission, readMission, resolveMissionStoreLocation, updateMission } from "../../src/missions/store.ts";
+import { syncMissionFromAsyncCompletion, writeMissionAsyncBinding } from "../../src/missions/lifecycle.ts";
+import { createMission, missionRecordPath, readMission, resolveMissionStoreLocation, updateMission } from "../../src/missions/store.ts";
 import { missionStatePath } from "../../src/missions/workflow-state.ts";
 import type { RetainedChild } from "../../src/runs/background/retained-children.ts";
 
@@ -60,6 +63,75 @@ describe("goal mission continuation", () => {
 			assert.equal(readMission(test.location, mission.id).goal?.status, "budget-exhausted");
 			assert.equal(readMission(test.location, mission.id).status, "active");
 		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps a completion recorded while the goal driver reads a linked run's status", () => {
+		const test = fixture();
+		const originalRead = fsModule.readFileSync;
+		try {
+			const mission = createMission(test.location, { title: "Finishing goal run", objective: "Keep its completion", goal: true, budget: { tokens: 100 }, status: "active", ownerSessionId: "session-1" });
+			const asyncDir = path.join(test.root, "run-1");
+			fs.mkdirSync(asyncDir);
+			const statusPath = path.join(asyncDir, "status.json");
+			fs.writeFileSync(statusPath, JSON.stringify({ state: "running", totalTokens: { input: 10, output: 5, total: 15 } }));
+			writeMissionAsyncBinding(asyncDir, { missionId: mission.id, location: test.location, autoCreated: false });
+			updateMission(test.location, mission.id, { addRuns: [{ runId: "workflow-1", mode: "workflow", asyncDir, status: "running" }] });
+			let done = false;
+			// The run's completion is recorded after the goal driver read its still-running status.json.
+			fsModule.readFileSync = function (this: unknown, ...args: unknown[]) {
+				if (!done && String(args[0]) === statusPath) {
+					done = true;
+					syncMissionFromAsyncCompletion({ runId: "workflow-1", asyncDir, mode: "workflow", state: "complete", success: true, totalTokens: { total: 40 } });
+				}
+				return (originalRead as (...input: unknown[]) => unknown).apply(this, args);
+			} as typeof fsModule.readFileSync;
+			syncBuiltinESMExports();
+
+			const notices = collectGoalContinuationNotices({ location: test.location, ownerSessionId: "session-1", retainedChildren: [], turnId: 1 });
+			fsModule.readFileSync = originalRead;
+			syncBuiltinESMExports();
+
+			assert.ok(done);
+			const final = readMission(test.location, mission.id);
+			assert.deepEqual(final.runs.map((run) => [run.status, run.usage?.tokens]), [["complete", 40]]);
+			assert.equal(final.usage?.tokens, 40);
+			assert.equal(notices.length, 1, "the idle goal mission is nudged with its real remaining budget");
+			assert.match(notices[0]!.message, /Remaining budget: 60 tokens/);
+		} finally {
+			fsModule.readFileSync = originalRead;
+			syncBuiltinESMExports();
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
+	it("does not nudge a goal mission closed after the missions were listed", () => {
+		const test = fixture();
+		const originalRead = fsModule.readFileSync;
+		try {
+			const mission = createMission(test.location, { title: "Closed meanwhile", objective: "Stop nudging", goal: true, budget: { tokens: 100 }, status: "active", ownerSessionId: "session-1" });
+			const recordPath = missionRecordPath(test.location, mission.id);
+			let recordReads = 0;
+			// Another window closes the mission after this turn listed it and before it reads it again.
+			fsModule.readFileSync = function (this: unknown, ...args: unknown[]) {
+				if (String(args[0]) === recordPath && ++recordReads === 2) {
+					handleMissionAction("mission.close", { missionId: mission.id, missionStatus: "cancelled" }, { cwd: test.projectRoot, agentDir: path.join(test.root, "agent") });
+				}
+				return (originalRead as (...input: unknown[]) => unknown).apply(this, args);
+			} as typeof fsModule.readFileSync;
+			syncBuiltinESMExports();
+
+			const notices = collectGoalContinuationNotices({ location: test.location, ownerSessionId: "session-1", retainedChildren: [], turnId: 1 });
+			fsModule.readFileSync = originalRead;
+			syncBuiltinESMExports();
+
+			assert.ok(recordReads >= 2, "the record was read again after it was listed");
+			assert.deepEqual(notices, []);
+			assert.equal(readMission(test.location, mission.id).status, "cancelled");
+		} finally {
+			fsModule.readFileSync = originalRead;
+			syncBuiltinESMExports();
 			fs.rmSync(test.root, { recursive: true, force: true });
 		}
 	});

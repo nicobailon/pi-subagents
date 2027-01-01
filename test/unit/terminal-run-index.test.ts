@@ -34,12 +34,12 @@ describe("terminal run index", () => {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
-	it("filters validated modes without expanding the marker limit or keeping duplicate markers", () => {
+	it("lists only top-level workflows within the limit and keeps no duplicate markers", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-terminal-index-mode-"));
 		try {
 			const sessionId = "session-mode";
-			const writeRun = (runId: string, mode: AsyncStatus["mode"], endedAt: number, statusSessionId = sessionId) => {
-				const status = { runId, sessionId, mode, state: "complete", startedAt: endedAt - 1, endedAt } satisfies Partial<AsyncStatus>;
+			const writeRun = (runId: string, mode: AsyncStatus["mode"], endedAt: number, statusSessionId = sessionId, parentWorkflowRunId?: string) => {
+				const status = { runId, sessionId, mode, state: "complete", startedAt: endedAt - 1, endedAt, ...(parentWorkflowRunId ? { parentWorkflowRunId } : {}) } satisfies Partial<AsyncStatus>;
 				const dir = path.join(root, runId);
 				fs.mkdirSync(dir, { recursive: true });
 				fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({ ...status, sessionId: statusSessionId }));
@@ -51,11 +51,12 @@ describe("terminal run index", () => {
 			// The later marker names the same single run. Both markers must still be validated/deduplicated.
 			writeRun("single", "single", 4_000);
 			writeRun("stale", "single", 5_000, "other-session");
+			writeRun("nested-workflow", "workflow", 6_000, sessionId, "workflow");
 			const sessionDir = path.join(root, TERMINAL_RUN_INDEX_DIR, encodeIndexSegment(sessionId));
-			assert.deepEqual(readRecentTerminalRunIndex(root, { sessionId, mode: "workflow", limit: 2 }), [], "the limit still applies before mode filtering");
-			assert.deepEqual(readRecentTerminalRunIndex(root, { sessionId, mode: "workflow" }), ["workflow", "older-workflow"]);
-			assert.equal(fs.readdirSync(sessionDir).length, 3, "stale and duplicate markers were removed, valid single marker retained");
-			assert.deepEqual(readRecentTerminalRunIndex(root, { sessionId }), ["single", "workflow", "older-workflow"]);
+			assert.deepEqual(readRecentTerminalRunIndex(root, { sessionId, topLevelWorkflows: true, limit: 2 }), ["workflow", "older-workflow"], "the limit counts only top-level workflows");
+			assert.equal(fs.readdirSync(sessionDir).length, 6, "markers of other runs were not read");
+			assert.deepEqual(readRecentTerminalRunIndex(root, { sessionId }), ["nested-workflow", "single", "workflow", "older-workflow"]);
+			assert.equal(fs.readdirSync(sessionDir).length, 4, "stale and duplicate markers were removed, valid single marker retained");
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}

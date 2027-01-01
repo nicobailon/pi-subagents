@@ -245,6 +245,7 @@ interface AsyncChainParams extends SubagentWorktreeSetupSettings {
 	baseRef?: string;
 	worktreeProvider?: import("../../shared/types.ts").WorktreeProvider;
 	worktreeBranchPrefix?: string;
+	worktreeKeepIgnoredFiles?: boolean;
 	controlConfig?: ResolvedControlConfig;
 	controlIntercomTarget?: string;
 	childIntercomTarget?: (agent: string, index: number) => string | undefined;
@@ -277,6 +278,8 @@ interface AsyncChainParams extends SubagentWorktreeSetupSettings {
 interface AsyncSingleParams extends SubagentWorktreeSetupSettings {
 	/** Originating executor invocation, distinct from the async run id. */
 	toolCallId?: string;
+	/** The launching call's signal: aborted before a revival's runner is told to proceed, the launch fails and no child runs. */
+	signal?: AbortSignal;
 	agent: string;
 	task?: string;
 	/** Raw caller-facing goal used only by the started event. */
@@ -323,6 +326,7 @@ interface AsyncSingleParams extends SubagentWorktreeSetupSettings {
 	baseRef?: string;
 	worktreeProvider?: import("../../shared/types.ts").WorktreeProvider;
 	worktreeBranchPrefix?: string;
+	worktreeKeepIgnoredFiles?: boolean;
 	worktree?: boolean;
 	controlConfig?: ResolvedControlConfig;
 	intercomBridge?: IntercomBridgeConfig;
@@ -675,6 +679,7 @@ async function completeRunnerStartupHandshake(
 	persistStartupFailure: (message: string) => void,
 	// Behind a launcher the spawned pid is only the wrapper's: adopt the runner-reported pid and never signal the wrapper.
 	launcherIdentity?: { adopt: (pid: unknown, pidNamespaceScope: unknown) => string | undefined; terminate: () => boolean },
+	signal?: AbortSignal,
 ): Promise<SpawnRunnerResult> {
 	const terminateRunnerBeforeProceedAsync = async (proc: ChildProcess, processClosed: Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>) => launcherIdentity ? launcherIdentity.terminate() : terminateRunnerBeforeProceedAsyncDefault(proc, processClosed);
 	try {
@@ -724,6 +729,13 @@ async function completeRunnerStartupHandshake(
 		const terminationObserved = await terminateRunnerBeforeProceedAsync(proc, processClosed);
 		return { pid: proc.pid, runnerProcessInstanceId, error: message, terminationObserved, startupDidNotProceed: true };
 	}
+	// A revival's runner can wait seconds for the resumed run's lease before it is ready; the call may be canceled meanwhile.
+	if (signal?.aborted) {
+		const message = "Subagent setup canceled before child launch.";
+		persistStartupFailure(message);
+		const terminationObserved = await terminateRunnerBeforeProceedAsync(proc, processClosed);
+		return { pid: proc.pid, runnerProcessInstanceId, error: message, terminationObserved, startupDidNotProceed: true };
+	}
 	try { writeRunnerStartupControl(startupProceedPath, { action: "proceed", token: ready.token }); } catch (error) {
 		const message = `Failed to authorize async runner startup: ${error instanceof Error ? error.message : String(error)}`;
 		persistStartupFailure(message);
@@ -764,7 +776,7 @@ export function emitProcessTerminalEvent(ctx: AsyncExecutionContext, proof: unkn
 	}
 }
 
-function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Omit<AsyncStatus, "pid" | "processTerminal">, initialStatusPath: string, launchParentSessionId: string | undefined, onProcessTerminal?: (proof: unknown) => void, onBeforeProceed?: (runnerProcessInstanceId: string) => void, requestedCwd = cwd): SpawnRunnerResult | Promise<SpawnRunnerResult> {
+function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Omit<AsyncStatus, "pid" | "processTerminal">, initialStatusPath: string, launchParentSessionId: string | undefined, onProcessTerminal?: (proof: unknown) => void, onBeforeProceed?: (runnerProcessInstanceId: string) => void, requestedCwd = cwd, signal?: AbortSignal): SpawnRunnerResult | Promise<SpawnRunnerResult> {
 	const cwdError = preflightLaunchCwd(requestedCwd, cwd);
 	if (cwdError) return { error: cwdError, inputRefused: true };
 	if (launchParentSessionId !== undefined && (!launchParentSessionId || launchParentSessionId.trim() !== launchParentSessionId)) {
@@ -1063,7 +1075,7 @@ function spawnRunner(cfg: object, suffix: string, cwd: string, initialStatus: Om
 			const persistStartupFailure = (message: string) => {
 				if (launchAsyncDir) persistPreProceedStartupFailure(launchAsyncDir, launchRunId, runnerProcessInstanceId, launchSessionId, launchCompletionOwnerId, message);
 			};
-			const handshake = completeRunnerStartupHandshake(startupPath, startupAckPath, startupConfirmPath, startupProceedPath, proc, processClosed, () => observedProcessExit ?? (proc.exitCode !== null || proc.signalCode !== null ? { exitCode: proc.exitCode, signal: proc.signalCode } : undefined), runnerProcessInstanceId, persistStartupFailure, wrapped ? { adopt: adoptRunnerIdentity, terminate: () => terminateBeforeProceed(proc.pid!) } : undefined);
+			const handshake = completeRunnerStartupHandshake(startupPath, startupAckPath, startupConfirmPath, startupProceedPath, proc, processClosed, () => observedProcessExit ?? (proc.exitCode !== null || proc.signalCode !== null ? { exitCode: proc.exitCode, signal: proc.signalCode } : undefined), runnerProcessInstanceId, persistStartupFailure, wrapped ? { adopt: adoptRunnerIdentity, terminate: () => terminateBeforeProceed(proc.pid!) } : undefined, signal);
 			if (!wrapped) return handshake;
 			return handshake.then(({ pid: _wrapperPid, ...result }) => ({ ...result, ...(runnerIdentity ? { pid: runnerIdentity.pid } : {}) }));
 		}
@@ -1618,6 +1630,7 @@ export function executeAsyncChain(
 		baseRef,
 		worktreeProvider,
 		worktreeBranchPrefix,
+		worktreeKeepIgnoredFiles,
 		controlConfig,
 		controlIntercomTarget,
 		childIntercomTarget,
@@ -1771,6 +1784,7 @@ export function executeAsyncChain(
 				baseRef,
 				worktreeProvider,
 				worktreeBranchPrefix,
+				worktreeKeepIgnoredFiles,
 				controlConfig,
 				toolBudget: params.toolBudget,
 				usageBudget: params.usageBudget,
@@ -1977,6 +1991,7 @@ export function executeAsyncSingle(
 		baseRef,
 		worktreeProvider,
 		worktreeBranchPrefix,
+		worktreeKeepIgnoredFiles,
 		controlConfig,
 		controlIntercomTarget,
 		childIntercomTarget,
@@ -2439,6 +2454,7 @@ export function executeAsyncSingle(
 				baseRef,
 				worktreeProvider,
 				worktreeBranchPrefix,
+				worktreeKeepIgnoredFiles,
 				controlConfig,
 				timeoutMs,
 				deadlineAt,
@@ -2489,6 +2505,7 @@ export function executeAsyncSingle(
 			(proof) => emitProcessTerminalEvent(ctx, proof),
 			(runnerProcessInstanceId) => params.activeAsyncCapacity?.markStarted(runnerProcessInstanceId),
 			params.requestedCwd ?? runnerCwd,
+			params.signal,
 		);
 	} catch (error) {
 		params.activeAsyncCapacity?.rollback();

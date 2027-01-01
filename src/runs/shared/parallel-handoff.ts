@@ -24,7 +24,7 @@ import type {
 } from "./worktree.ts";
 import { cleanupWorktrees, isWorktreeCleanupTaskDone, preservedWorktreeTask, withWorktreeTransaction } from "./worktree.ts";
 import { assertWorkflowLaneKey, normalizeWorkflowLaneMetadata } from "./lane-metadata.ts";
-import { formatKeptBranchLines } from "./kept-branch-text.ts";
+import { formatDeletedIgnoredFilesLines, formatKeptBranchLines } from "./kept-branch-text.ts";
 
 export interface ParallelHandoffResult {
 	agent: string;
@@ -223,6 +223,7 @@ export function resolveRetainedWorktreeCwd(manifestPath: string, runId: string, 
 function referenceFor(manifestPath: string, manifest: ParallelHandoffManifest): ParallelHandoffReference {
 	const children = manifest.groups.flatMap((group) => group.children);
 	const keptBranches = manifest.groups.flatMap((group) => group.cleanup.tasks.flatMap((task) => task.keptBranchTip ? [{ branch: task.branch, tip: task.keptBranchTip }] : []));
+	const deletedIgnoredFiles = manifest.groups.flatMap((group) => group.cleanup.tasks.flatMap((task) => task.deletedIgnoredFiles ? [{ worktree: task.path, ...task.deletedIgnoredFiles }] : []));
 	return {
 		version: 1,
 		path: manifestPath,
@@ -231,6 +232,7 @@ function referenceFor(manifestPath: string, manifest: ParallelHandoffManifest): 
 		changedPatches: children.filter((child) => child.patch.changed).length,
 		cleanupState: manifest.groups.every((group) => group.cleanup.state === "complete") ? "complete" : "partial",
 		...(keptBranches.length ? { keptBranches } : {}),
+		...(deletedIgnoredFiles.length ? { deletedIgnoredFiles } : {}),
 		...(Object.prototype.hasOwnProperty.call(manifest, "cleanupEligibility")
 			? { cleanupEligibility: trustedStoredCleanupEligibility(manifest) }
 			: {}),
@@ -625,6 +627,7 @@ function writeParallelHandoffGroupUnlocked(input: {
 		if (previous?.worktreeRemoved) task.worktreeRemoved = true;
 		if (previous?.branchRemoved) task.branchRemoved = true;
 		if (previous?.keptBranchTip) task.keptBranchTip = previous.keptBranchTip;
+		if (previous?.deletedIgnoredFiles) task.deletedIgnoredFiles = previous.deletedIgnoredFiles;
 		if (!task.worktreeRemoved && previous?.reason?.includes("retained child resume")) {
 			task.preserved = true;
 			task.reason = previous.reason;
@@ -726,6 +729,7 @@ export function formatParallelHandoffReference(reference: ParallelHandoffReferen
 	return [
 		`Worktree handoff: ${reference.path} (${reference.childCount} children, ${reference.changedPatches} changed patches, cleanup ${reference.cleanupState})${patches}${kept}`,
 		...formatKeptBranchLines(reference.keptBranches ?? []),
+		...formatDeletedIgnoredFilesLines(reference.deletedIgnoredFiles ?? []),
 	].join("\n");
 }
 
@@ -746,6 +750,7 @@ function discardPreservedWorktreesUnlocked(
 	const manifest = readParallelHandoffManifest(resolvedPath);
 	if (!manifest) throw new Error(`Parallel handoff manifest not found: ${resolvedPath}`);
 	let attempted = 0;
+	const deletedIgnoredFiles: NonNullable<ParallelHandoffReference["deletedIgnoredFiles"]> = [];
 	for (const group of manifest.groups) {
 		const pending = group.cleanup.tasks.filter((task) => task.preserved && !isWorktreeCleanupTaskDone(task));
 		if (pending.length === 0) continue;
@@ -765,6 +770,7 @@ function discardPreservedWorktreesUnlocked(
 				syntheticPaths: [],
 			})),
 		}, { kind: "discard", authorization });
+		deletedIgnoredFiles.push(...report.tasks.flatMap((task) => task.deletedIgnoredFiles ? [{ worktree: task.path, ...task.deletedIgnoredFiles }] : []));
 		const updates = new Map(report.tasks.map((task) => [task.index, isWorktreeCleanupTaskDone(task)
 			? task
 			: { ...task, preserved: true, reason: task.reason ?? "discard cleanup remains incomplete" }]));
@@ -785,6 +791,7 @@ function discardPreservedWorktreesUnlocked(
 	const lines = attempted === 0
 		? [`No preserved worktrees remain in ${resolvedPath}.`]
 		: [`Discard processed ${attempted} preserved worktree${attempted === 1 ? "" : "s"}.`, `Manifest: ${resolvedPath}`];
+	lines.push(...formatDeletedIgnoredFilesLines(deletedIgnoredFiles));
 	if (remaining.length > 0) {
 		lines.push("", "Some worktrees remain. Inspect and remove them manually if appropriate:");
 		for (const { group, task } of remaining) {

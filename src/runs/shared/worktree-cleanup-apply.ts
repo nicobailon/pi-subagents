@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { writePrivateAtomicJson } from "../../shared/atomic-json.ts";
+import { omitGitRoutingEnv } from "./git-environment.ts";
 import { readParallelHandoffManifest } from "./parallel-handoff.ts";
 import { acquireSessionLease } from "./session-lease.ts";
 import { buildWorktreeCleanupPlan, isRegisteredCleanupWorktree, resolveCleanupRepoRoot, samePath, worktreeCleanupContentPayload, worktreeCleanupPlanPath, WORKTREE_CLEANUP_PLAN_TTL_MS, type BuildWorktreeCleanupPlanInput, type WorktreeCleanupPlan, type WorktreeCleanupPlanEntry } from "./worktree-cleanup-plan.ts";
@@ -132,7 +133,9 @@ export async function applyReviewedCleanupPlan(input: {
 								const journalEntry: CleanupReceipt["entries"][number] = { path: entry.path, branch: entry.branch, state: "removing", reason: "removal prepared; outcome not yet recorded" };
 								receipt.entries.push(journalEntry);
 								writePrivateAtomicJson(receiptPath, receipt); // Admit the attempt before Git can remove anything.
-								const removed = spawnSync("git", ["-C", plan.repoRoot, "worktree", "remove", "--", entry.path], { encoding: "utf-8", windowsHide: true });
+								// Git's own clean check catches a write after the fresh plan; the -c stops the user's setting from narrowing
+								// it, and the cleaned environment stops it from reading an inherited index such as the parent's GIT_INDEX_FILE.
+								const removed = spawnSync("git", ["-C", plan.repoRoot, "-c", "status.showUntrackedFiles=all", "worktree", "remove", "--", entry.path], { encoding: "utf-8", windowsHide: true, env: omitGitRoutingEnv(process.env) });
 								if (removed.status !== 0) throw new Error(removed.error?.message || removed.stderr.trim() || "git worktree remove failed");
 								journalEntry.state = "removed";
 								journalEntry.reason = "worktree removed; local branch retained";

@@ -206,6 +206,7 @@ export interface SubagentRunConfig extends SubagentWorktreeSetupSettings {
 	baseRef?: string;
 	worktreeProvider?: import("../../shared/types.ts").WorktreeProvider;
 	worktreeBranchPrefix?: string;
+	worktreeKeepIgnoredFiles?: boolean;
 	controlConfig?: ResolvedControlConfig;
 	controlIntercomTarget?: string;
 	childIntercomTargets?: Array<string | undefined>;
@@ -4076,6 +4077,7 @@ export async function runSubagent(
 						provider: config.worktreeProvider,
 						baseRef: config.baseRef,
 						branchPrefix: config.worktreeBranchPrefix,
+						keepIgnoredFiles: config.worktreeKeepIgnoredFiles,
 						setupHook: worktreeSetupHookConfig(config),
 						baseDir: config.worktreeBaseDir,
 						onProgress: (progress) => {
@@ -4420,6 +4422,7 @@ export async function runSubagent(
 						provider: config.worktreeProvider,
 						baseRef: config.baseRef,
 						branchPrefix: config.worktreeBranchPrefix,
+						keepIgnoredFiles: config.worktreeKeepIgnoredFiles,
 						setupHook: worktreeSetupHookConfig(config),
 						baseDir: config.worktreeBaseDir,
 						onProgress: (progress) => {

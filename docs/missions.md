@@ -20,6 +20,7 @@ Records created under the old default `<project>/.pi/subagents/missions` stay on
 Behavior:
 
 - Automatic persistence failures do not block the run and are reported as `details.missionWarning`. Explicit `missionId` and `mission` requests remain strict before launch.
+- Every change to a mission record takes a lock beside the record, rereads it and writes it back, so Pi windows updating one mission keep each other's changes, `mission.show` never reopens a mission closed meanwhile, and a run recorded as finished is never set back to running by a status read before its completion was recorded. A `subagent_mission` action that finds the lock held for more than 200 ms fails with "Timed out waiting for another process to finish updating"; retry it. The updates Pi makes by itself after a launch wait up to 2 seconds. If the lock is still held, the launch still succeeds and carries a `details.missionWarning`; a background run is then recorded in the mission when it finishes.
 - Human receipts end with `Mission: <id> (<status>)`, while JSON/structured output text stays unchanged and `details.missionId` is authoritative.
 - Pass `mission: false` for an intentionally ephemeral workflow. It creates no mission for the workflow or its children and has no `state` global.
 - Set `missions.enabled: false` to disable automatic mission creation; explicit mission fields and actions still work.
@@ -141,6 +142,7 @@ Behavior:
 - An optional top-level `baseRef` selects the safe Git ref used by managed worktrees (default `HEAD`); it is persisted with the schedule and forwarded on every fire. The source checkout must still be clean.
 - Definitions, bounded history, append-only events, and per-run receipts are stored with mode `0600`.
 - `overlap` is currently fixed to `skip`; `catchUp` supports `latest` (default) and `none`.
+- A fire skips for overlap only while the previous run can still be live. If a session exits after claiming a fire but before its launch attached an async run, the claim counts as abandoned after five minutes: the next fire in any open session records that run as `failed_launch` and launches.
 - A successful manual `op: "run"` satisfies the next natural fire; a failed manual launch does not skip it. For calendars, a manual launch before today's pending fire consumes today; if today has already fired, it consumes the next pending date. When overdue, it consumes the latest pending occurrence. The next fire is after both that occurrence and the current time.
 - If a natural calendar fire overlaps a manual launch that later fails, the pending fire remains due. Pausing the schedule while that launch is pending still prevents automatic execution after the failure.
 - `quiet` persists only on recurring (`every`) schedules. Successful automatic fires stay visible without a parent turn; failed, stopped, or paused outcomes still wake the session. One-shot `at` schedules and manual `op: "run"` launches stay noisy unless that launch passes `quiet: true`.

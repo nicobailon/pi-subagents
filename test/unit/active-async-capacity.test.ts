@@ -12,6 +12,8 @@ import {
 	inspectActiveAsyncCapacityOwner,
 	transferActiveAsyncCapacity,
 } from "../../src/runs/background/active-async-capacity.ts";
+import { resultFilePath } from "../../src/runs/background/result-files.ts";
+import { DIRS } from "../../src/shared/types.ts";
 
 function tempRoot(): string {
 	return fs.mkdtempSync(path.join(os.tmpdir(), "active-async-capacity-"));
@@ -379,6 +381,29 @@ describe("active async capacity", () => {
 			assert.equal(inspection.release.state, "not-owned");
 			assert.match(inspection.release.reason, /transferred to next/);
 		} finally {
+			fs.rmSync(rootDir, { recursive: true, force: true });
+		}
+	});
+
+	it("transfers the reservation of a run that published its result before its final status", () => {
+		const rootDir = tempRoot();
+		const sourceDir = path.join(rootDir, "runs", "closing-source");
+		const sourceResult = resultFilePath(DIRS.results, "closing-source");
+		try {
+			const source = acquireActiveAsyncCapacity({ sessionId: "session-a", limit: 1, runId: "closing-source", kind: "runner", asyncDir: sourceDir }, { rootDir });
+			assert.ok(source);
+			source.markStarted("runner-source");
+			writeJson(path.join(sourceDir, "status.json"), { runId: "closing-source", sessionId: "session-a", mode: "single", state: "running", startedAt: 100, steps: [{ agent: "worker", status: "complete" }] });
+			assert.throws(
+				() => transferActiveAsyncCapacity({ sessionId: "session-a", limit: 1, sourceRunId: "closing-source", runId: "too-early", asyncDir: path.join(rootDir, "runs", "too-early") }, { rootDir }),
+				/Active async capacity source 'closing-source' is not transferable/,
+			);
+			writeJson(sourceResult, { runId: "closing-source", sessionId: "session-a", success: true, state: "complete", summary: "done" });
+			const next = transferActiveAsyncCapacity({ sessionId: "session-a", limit: 1, sourceRunId: "closing-source", runId: "next", asyncDir: path.join(rootDir, "runs", "next") }, { rootDir });
+			assert.equal(next?.owner.runId, "next");
+			assert.deepEqual(getActiveAsyncCapacitySnapshot("session-a", 1, { rootDir }), { used: 1, limit: 1 });
+		} finally {
+			fs.rmSync(sourceResult, { force: true });
 			fs.rmSync(rootDir, { recursive: true, force: true });
 		}
 	});

@@ -596,6 +596,8 @@ export class ScheduledRunManager {
 	private readonly contexts = new Map<string, ExtensionContext>();
 	private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
 	private readonly observedAsyncIds = new Set<string>();
+	/** Claims whose launch is still pending in this manager; they are never stale. */
+	private readonly launchingClaimIds = new Set<string>();
 	private readonly now: () => number;
 	private readonly randomId: () => string;
 	private readonly timersApi: ScheduledRunTimers;
@@ -884,10 +886,6 @@ export class ScheduledRunManager {
 			const claimId = schedule.activeRunId;
 			const run = this.activeRun(store, schedule);
 			if (run?.state === "running" && run.asyncId) this.observedAsyncIds.add(run.asyncId);
-			const abandoned = (claim: ScheduleRunRecord | undefined): boolean => {
-				const startedAt = claim?.startedAt ? Date.parse(claim.startedAt) : Number.NaN;
-				return !claim || claim.state !== "running" || (!claim.asyncId && Number.isFinite(startedAt) && startedAt + STALE_LAUNCH_CLAIM_MS <= this.now());
-			};
 			const outcome = this.terminalAsyncOutcome(run);
 			if (run && outcome) {
 				// Restore releases a dead or terminal claim at most once and never re-enters itself. On success it continues
@@ -908,21 +906,8 @@ export class ScheduledRunManager {
 				if (!latest) return this.clearTimer(store, schedule.id);
 				schedule = latest;
 			}
-			if (schedule.activeRunId && abandoned(run)) {
-				const cleared = store.update(schedule.id, (current) => {
-					// Decide again on what is on disk now: the record may name a newer run, or this run may have attached.
-					const claim = current?.activeRunId === claimId ? this.activeRun(store, current) : undefined;
-					if (!current || current.activeRunId !== claimId || !abandoned(claim)) return { current };
-					let failed: ScheduleRunRecord | undefined;
-					if (claim?.state === "running") {
-						failed = { ...claim, state: "failed_launch", completedAt: timestamp(this.now()), error: "Recovered a stale launch claim before an async run was attached." };
-						store.writeReceipt(current, failed);
-					}
-					current.activeRunId = undefined;
-					current.updatedAt = timestamp(this.now());
-					store.write(current);
-					return { current, failed };
-				});
+			if (schedule.activeRunId && this.abandonedClaim(run)) {
+				const cleared = this.releaseAbandonedClaim(store, schedule.id, claimId);
 				if (!cleared.current) return this.clearTimer(store, schedule.id);
 				schedule = cleared.current;
 				if (cleared.failed) {
@@ -1018,9 +1003,11 @@ export class ScheduledRunManager {
 		if (schedule.activeRunId) {
 			let active: ScheduleRunRecord | undefined;
 			let outcome: { success: boolean; error?: string } | undefined;
+			let reconciled = false;
 			try {
 				active = this.activeRun(store, schedule);
 				outcome = this.terminalAsyncOutcome(active);
+				reconciled = true;
 			} catch (error) {
 				console.warn(`[pi-subagents] Could not reconcile active run '${schedule.activeRunId}' of schedule '${schedule.id}': ${error instanceof Error ? error.message : String(error)}`);
 			}
@@ -1030,6 +1017,11 @@ export class ScheduledRunManager {
 				// Another session already released or re-claimed that run for this occurrence.
 				if (!released) return this.skipLostClaim(store, schedule.id, run, planned, now);
 				schedule = released;
+			} else if (reconciled && this.abandonedClaim(active)) {
+				// An open window never restores again, so a claim left by a window that exited mid-launch is released here.
+				const cleared = this.releaseAbandonedClaim(store, schedule.id, schedule.activeRunId);
+				if (cleared.failed) store.writeRun(cleared.current!, cleared.failed, "schedule.run.failed");
+				schedule = cleared.current ?? schedule;
 			}
 		}
 		if (schedule.activeRunId) {
@@ -1083,8 +1075,14 @@ export class ScheduledRunManager {
 		}
 		if (!claimed) return this.skipLostClaim(store, schedule.id, run, planned, now);
 		schedule = claimed;
+		this.launchingClaimIds.add(run.id);
 		try {
-			const result = await this.deps.launch(executionParams(schedule, dueReason === "manual" ? quiet === true : schedule.quiet === true), this.requireContext(store), new AbortController().signal);
+			let result: Awaited<ReturnType<ScheduledRunManagerDeps["launch"]>>;
+			try {
+				result = await this.deps.launch(executionParams(schedule, dueReason === "manual" ? quiet === true : schedule.quiet === true), this.requireContext(store), new AbortController().signal);
+			} finally {
+				this.launchingClaimIds.delete(run.id);
+			}
 			const asyncId = result.details?.asyncId ?? result.details?.runId;
 			if (result.isError || !asyncId) throw new Error(result.content.find((item) => item.type === "text")?.text ?? "Scheduled launch failed.");
 			run.asyncId = asyncId;
@@ -1266,6 +1264,30 @@ export class ScheduledRunManager {
 		const ctx = this.contexts.get(store.root);
 		if (!ctx) throw new Error("Schedule runtime context is unavailable.");
 		return ctx;
+	}
+
+	/** A claim is abandoned once it lost its run record, finished, or launched nothing within STALE_LAUNCH_CLAIM_MS and is not launching here. */
+	private abandonedClaim(claim: ScheduleRunRecord | undefined): boolean {
+		const startedAt = claim?.startedAt ? Date.parse(claim.startedAt) : Number.NaN;
+		return !claim || claim.state !== "running" || (!claim.asyncId && !this.launchingClaimIds.has(claim.id) && Number.isFinite(startedAt) && startedAt + STALE_LAUNCH_CLAIM_MS <= this.now());
+	}
+
+	/** Releases an abandoned claim, recording a still-running one as failed_launch. `current` is undefined once the schedule is deleted. */
+	private releaseAbandonedClaim(store: ScheduleStore, scheduleId: string, claimId: string): { current?: ScheduleRecord; failed?: ScheduleRunRecord } {
+		return store.update(scheduleId, (current) => {
+			// Decide again on what is on disk now: the record may name a newer run, or this run may have attached.
+			const claim = current?.activeRunId === claimId ? this.activeRun(store, current) : undefined;
+			if (!current || current.activeRunId !== claimId || !this.abandonedClaim(claim)) return { current };
+			let failed: ScheduleRunRecord | undefined;
+			if (claim?.state === "running") {
+				failed = { ...claim, state: "failed_launch", completedAt: timestamp(this.now()), error: "Recovered a stale launch claim before an async run was attached." };
+				store.writeReceipt(current, failed);
+			}
+			current.activeRunId = undefined;
+			current.updatedAt = timestamp(this.now());
+			store.write(current);
+			return { current, failed };
+		});
 	}
 
 	private activeRun(store: ScheduleStore, schedule: ScheduleRecord): ScheduleRunRecord | undefined {

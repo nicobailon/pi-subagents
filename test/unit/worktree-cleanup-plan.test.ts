@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
@@ -91,6 +92,44 @@ describe("reviewed cleanup apply", () => {
 		assert.equal(manifest.groups[0].cleanup.tasks[0].branchRemoved, false);
 		assert.equal(manifest.createdAt, 1);
 		assert.equal((await applyReviewedCleanupPlan(args)).reused, true);
+	}));
+
+	it("removes a reviewed clean tree when Pi inherits the parent's GIT_INDEX_FILE", () => cleanupFixture(async ({ repo, setup, planId }) => {
+		// As in a commit hook: the parent has staged work and Git exports the parent's index path.
+		fs.writeFileSync(path.join(repo, "staged.txt"), "parent work\n", "utf-8");
+		git(repo, ["add", "staged.txt"]);
+		const previous = process.env;
+		try {
+			process.env = { ...previous, GIT_INDEX_FILE: path.join(repo, ".git", "index") };
+			const applied = await applyReviewedCleanupPlan({ repo, planId, authorized: true, foregroundRunOwnership: () => "terminal" });
+			assert.equal(applied.receipt.state, "complete", JSON.stringify(applied.receipt.entries));
+		} finally {
+			process.env = previous;
+		}
+		assert.equal(fs.existsSync(setup.worktrees[0]!.path), false);
+	}));
+
+	it("keeps a reviewed tree that gains a file after its last check, even when Git hides untracked files", () => cleanupFixture(async ({ repo, setup, planId }) => {
+		git(repo, ["config", "status.showUntrackedFiles", "no"]);
+		const worktreePath = setup.worktrees[0]!.path;
+		const late = path.join(worktreePath, "late-output.txt");
+		const childProcessCjs = createRequire(import.meta.url)("node:child_process") as typeof import("node:child_process");
+		const originalSpawnSync = childProcessCjs.spawnSync;
+		// A process the child left running writes after the apply-time recheck, right before `git worktree remove`.
+		childProcessCjs.spawnSync = ((command: string, args: readonly string[], options: object) => {
+			if (command === "git" && args.includes("remove") && path.basename(String(args.at(-1))) === path.basename(worktreePath) && !fs.existsSync(late)) fs.writeFileSync(late, "late output\n", "utf-8");
+			return originalSpawnSync(command, args, options);
+		}) as typeof childProcessCjs.spawnSync;
+		syncBuiltinESMExports();
+		try {
+			const applied = await applyReviewedCleanupPlan({ repo, planId, authorized: true, foregroundRunOwnership: () => "terminal" });
+			assert.equal(applied.receipt.state, "partial");
+			assert.notEqual(applied.receipt.entries[0]?.state, "removed");
+		} finally {
+			childProcessCjs.spawnSync = originalSpawnSync;
+			syncBuiltinESMExports();
+		}
+		assert.equal(fs.readFileSync(late, "utf-8"), "late output\n");
 	}));
 
 	it("records removal for a relative handoff worktree path", () => cleanupFixture(async ({ repo, baseDir, setup, manifestPath }) => {

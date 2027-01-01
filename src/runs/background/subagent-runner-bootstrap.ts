@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
-import { acquireSessionLease } from "../shared/session-lease.ts";
+import { acquireSessionLease, waitForResumedRunLease } from "../shared/session-lease.ts";
 import { readProcessTerminalCandidate, writeProcessTerminalCandidate, markProcessTerminalCandidateLeaseRelease } from "./process-terminal-candidate.ts";
 import { persistConfiguredRunnerStartupFailure } from "./runner-startup-failure.ts";
 import { currentPidNamespaceScope } from "./pid-namespace.ts";
@@ -142,7 +142,8 @@ export async function runConfiguredSubagent(rawConfig: unknown, options: RunnerB
 				// Best effort after commit.
 			}
 		} else if (config.revivalLease) {
-			lease = acquireSessionLease(config.revivalLease);
+			const revivalLease = config.revivalLease;
+			lease = await waitForResumedRunLease(revivalLease.sourceRunId, () => acquireSessionLease(revivalLease));
 			config.revivalLeaseToken = lease.owner.token;
 			writeAtomicJson(startupPath, { state: "ready", token: lease.owner.token, pid: process.pid, owner: lease.owner, ...(config.launcher ? { pidNamespaceScope: currentPidNamespaceScope() } : {}) });
 			await waitForStartupControl(startupAckPath, lease.owner.token, "ack");

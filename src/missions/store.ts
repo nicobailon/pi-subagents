@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { writePrivateAtomicJson } from "../shared/atomic-json.ts";
+import { withFileLease } from "../shared/file-lease.ts";
 import { getAgentDir } from "../shared/utils.ts";
 import {
 	ACTIVE_WORKFLOW_CHILD_STATUSES,
@@ -462,14 +463,61 @@ export function listMissions(location: MissionStoreLocation): MissionListResult 
 	return { records, warnings };
 }
 
-export function updateMission(location: MissionStoreLocation, missionId: string, update: MissionUpdateInput, now = new Date(), retainTerminal = location.retainTerminal ?? DEFAULT_TERMINAL_MISSION_RETENTION): MissionRecord {
-	const current = readMission(location, missionId);
+const FINISHED_RUN_STATUSES = new Set(["complete", "completed", "partial", "failed", "stopped", "rejected", "cancelled"]);
+
+/**
+ * The link `update` makes of a stored run link. Writers read a run's status.json before taking the record lease,
+ * so a finished run keeps its finished status, completion time and larger usage over a later update that saw it
+ * unfinished. Every run id belongs to one launch (a resume starts a new run), and one finished status may still
+ * replace another, as a real completion does after a stale-run repair marked the run failed.
+ */
+export function mergeRunLink(existing: MissionRunLink, update: MissionRunLink): MissionRunLink {
+	const merged = { ...existing, ...update };
+	if (!existing.status || !FINISHED_RUN_STATUSES.has(existing.status)) return merged;
+	if (!update.status || !FINISHED_RUN_STATUSES.has(update.status)) {
+		merged.status = existing.status;
+		if (existing.completedAt) merged.completedAt = existing.completedAt;
+	}
+	if ((existing.usage?.tokens ?? 0) > (update.usage?.tokens ?? 0)) merged.usage = existing.usage;
+	return merged;
+}
+
+/**
+ * True when a writer saw `run` unfinished while the record already shows it finished. The completion that recorded
+ * the run decided the mission's status with the run's real acceptance, so such a writer keeps the current status.
+ */
+export function runViewSuperseded(current: MissionRecord, run: Pick<MissionRunLink, "runId" | "childIndex" | "status">): boolean {
+	const stored = current.runs.find((item) => item.runId === run.runId && item.childIndex === run.childIndex)?.status;
+	return stored !== undefined && FINISHED_RUN_STATUSES.has(stored) && run.status !== undefined && !FINISHED_RUN_STATUSES.has(run.status);
+}
+
+/** How long an update Pi makes by itself after a launch waits for another process's update; actions wait 200 ms. */
+export const AUTOMATIC_MISSION_UPDATE_WAIT_MS = 2_000;
+
+/**
+ * Read, change and write one mission under its record lease, so writers in other Pi processes cannot lose
+ * each other's changes. Pass a function when the update depends on the record: it runs on the latest record
+ * inside the lease, so it must not call updateMission itself. Throws FileLeaseBusyError when another process
+ * held the lease for all of `waitMs` (200 ms by default).
+ */
+export function updateMission(location: MissionStoreLocation, missionId: string, update: MissionUpdateInput | ((current: MissionRecord) => MissionUpdateInput), now = new Date(), waitMs?: number): MissionRecord {
+	if (!fs.existsSync(location.missionDir)) throw new MissionNotFoundError(missionId, location);
+	const updated = withFileLease(missionRecordPath(location, missionId), () => {
+		const current = readMission(location, missionId);
+		return writeMission(location, applyMissionUpdate(current, typeof update === "function" ? update(current) : update, now));
+	}, waitMs);
+	if (TERMINAL_MISSION_STATUSES.has(updated.status)) pruneTerminalMissions(location, location.retainTerminal ?? DEFAULT_TERMINAL_MISSION_RETENTION);
+	return updated;
+}
+
+function applyMissionUpdate(current: MissionRecord, update: MissionUpdateInput, now: Date): MissionRecord {
+	const missionId = current.id;
 	const runs = [...current.runs];
 	for (const candidate of update.addRuns ?? []) {
 		const run = parseRunLink(candidate, "mission.update.addRuns[]");
 		const existingIndex = runs.findIndex((item) => item.runId === run.runId && item.childIndex === run.childIndex);
 		if (existingIndex === -1) runs.push(run);
-		else runs[existingIndex] = { ...runs[existingIndex]!, ...run };
+		else runs[existingIndex] = mergeRunLink(runs[existingIndex]!, run);
 	}
 	const workflowChildren = [...current.workflowChildren];
 	for (const candidate of update.upsertWorkflowChildren ?? []) {
@@ -588,9 +636,7 @@ export function updateMission(location: MissionStoreLocation, missionId: string,
 		...(update.acceptance !== undefined ? { acceptance: update.acceptance } : {}),
 	};
 	if (!goal) delete next.goal;
-	const updated = writeMission(location, next);
-	if (TERMINAL_MISSION_STATUSES.has(updated.status)) pruneTerminalMissions(location, retainTerminal);
-	return updated;
+	return next;
 }
 
 export function listGlobalMissions(globalIndexDir: string): GlobalMissionListResult {

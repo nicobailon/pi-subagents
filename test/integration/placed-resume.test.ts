@@ -4,7 +4,8 @@
  */
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import fsDefault, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { makeAgent, makeMinimalCtx } from "../support/helpers.ts";
 import { placedRunJournalDir } from "../../src/runs/shared/placed-run-owner.ts";
@@ -125,6 +126,98 @@ describe("resuming a pane-placed child", { skip: !available ? "pi packages not a
 		assert.equal(rexCalls().filter((call) => call.includes("block close")).length, 1, "B's idle pane is closed first");
 		assert.equal(JSON.parse(fs.readFileSync(paneRecord, "utf8")).state, "closed");
 		assert.equal((await readAsyncPayload(resumed.details.asyncId!)).success, true);
+	});
+
+	it("waits for the run being resumed to release the transcript before it closes that run's pane", { timeout: 30_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async (t) => {
+		const { sourceId, sessionFile, ctx } = await launchSource("lease-closing");
+		// The source, itself a revival, has reported its result but still holds the lease while it shuts its child down.
+		const lease = acquireSessionLease({ sessionFile, runId: sourceId, sourceRunId: "first-run" });
+		const paneRecord = recordPane(sourceId, "block:s1", sessionFile);
+		const ownerFile = path.join(lease.leaseDir, "owner.json");
+		const realReadFileSync = fsDefault.readFileSync;
+		let closesBeforeRelease: string[] | undefined;
+		// The source releases the lease right after the resume's first look at it.
+		t.mock.method(fsDefault, "readFileSync", function (this: unknown, ...args: Parameters<typeof fsDefault.readFileSync>) {
+			const content = realReadFileSync.apply(this, args);
+			if (args[0] === ownerFile && !closesBeforeRelease) {
+				closesBeforeRelease = rexCalls().filter((call) => call.includes("block close"));
+				setImmediate(() => lease.release());
+			}
+			return content;
+		} as typeof fsDefault.readFileSync);
+		syncBuiltinESMExports();
+		try {
+			mockPi.onCall({ output: "resumed" });
+			const resumed = await makeAsyncExecutor([makeAgent("worker")])
+				.execute("lease-closing-resume", { action: "resume", id: sourceId, message: "Again", acceptance: false }, new AbortController().signal, undefined, ctx);
+			assert.equal(resumed.isError, undefined, resumed.content[0]?.text);
+			assert.deepEqual(closesBeforeRelease, [], "the pane stayed open while its run held the lease");
+			assert.equal(rexCalls().filter((call) => call.includes("block close")).length, 1, "the pane is closed once the lease is free");
+			assert.equal(JSON.parse(fs.readFileSync(paneRecord, "utf8")).state, "closed");
+			assert.equal((await readAsyncPayload(resumed.details.asyncId!)).success, true);
+		} finally {
+			t.mock.restoreAll();
+			syncBuiltinESMExports();
+			lease.release();
+		}
+	});
+
+	it("stops waiting for the run being resumed when the call is canceled, and neither closes its pane nor starts the resume", { timeout: 30_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async (t) => {
+		const { sourceId, sessionFile, ctx } = await launchSource("lease-canceled");
+		const lease = acquireSessionLease({ sessionFile, runId: sourceId, sourceRunId: "first-run" });
+		const paneRecord = recordPane(sourceId, "block:c1", sessionFile);
+		const ownerFile = path.join(lease.leaseDir, "owner.json");
+		const realReadFileSync = fsDefault.readFileSync;
+		const controller = new AbortController();
+		let looks = 0;
+		// The user presses Esc right after the resume's first look at the lease; the run releases it a moment later.
+		t.mock.method(fsDefault, "readFileSync", function (this: unknown, ...args: Parameters<typeof fsDefault.readFileSync>) {
+			const content = realReadFileSync.apply(this, args);
+			if (args[0] === ownerFile) {
+				looks += 1;
+				if (looks === 1) controller.abort();
+				if (looks === 2) setImmediate(() => lease.release());
+			}
+			return content;
+		} as typeof fsDefault.readFileSync);
+		syncBuiltinESMExports();
+		const callsBefore = calls().length;
+		try {
+			const canceled = await makeAsyncExecutor([makeAgent("worker")])
+				.execute("lease-canceled-resume", { action: "resume", id: sourceId, message: "Again", acceptance: false }, controller.signal, undefined, ctx);
+			assert.equal(canceled.isError, true);
+			assert.equal(canceled.content[0]?.text, "Subagent setup canceled before child launch.");
+			assert.deepEqual(rexCalls().filter((call) => call.includes("block close")), [], "the pane was not closed");
+			assert.equal(JSON.parse(fs.readFileSync(paneRecord, "utf8")).state, "ready");
+			assert.equal(calls().length, callsBefore, "the canceled resume started no child");
+		} finally {
+			t.mock.restoreAll();
+			syncBuiltinESMExports();
+			lease.release();
+		}
+	});
+
+	it("refuses to start a resume canceled while its runner waits for the resumed run's lease, with no pane involved", { timeout: 30_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const { sourceId, sessionFile, ctx } = await launchSource("handshake-canceled");
+		const lease = acquireSessionLease({ sessionFile, runId: sourceId, sourceRunId: "first-run" });
+		const runsBefore = new Set(fs.readdirSync(ASYNC_DIR));
+		const callsBefore = calls().length;
+		const controller = new AbortController();
+		try {
+			const resuming = makeAsyncExecutor([makeAgent("worker")])
+				.execute("handshake-canceled-resume", { action: "resume", id: sourceId, message: "Again", acceptance: false }, controller.signal, undefined, ctx);
+			// The new runner is spawned once Pi wrote its run's first status; it then waits for the source's lease.
+			const spawned = () => fs.readdirSync(ASYNC_DIR).some((name) => !runsBefore.has(name) && fs.existsSync(path.join(ASYNC_DIR, name, "status.json")));
+			while (!spawned()) await new Promise((resolve) => setTimeout(resolve, 10));
+			controller.abort();
+			lease.release();
+			const canceled = await resuming;
+			assert.equal(canceled.isError, true);
+			assert.match(canceled.content[0]?.text ?? "", /Subagent setup canceled before child launch\./);
+			assert.equal(calls().length, callsBefore, "the canceled resume ran no child");
+		} finally {
+			lease.release();
+		}
 	});
 
 	it("reopens the child's own saved session in a pane on this machine; the fork it started from does not claim to", { timeout: 30_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {

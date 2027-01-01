@@ -6,7 +6,7 @@ import { DIRS, type AsyncStatus, type Details, type SubagentState } from "../../
 import { updateActiveRunIndex } from "../background/active-run-index.ts";
 import { deliverStopRequest, stopInboxClosedPath } from "../background/control-channel.ts";
 import { readProcessTerminal } from "../background/process-terminal.ts";
-import { resultFilePath, resultPayloadFileForSessionRun, resultPayloadPathForSessionRun, writeAsyncResultFile } from "../background/result-files.ts";
+import { resultFilePath, resultPayloadFileForSessionRun, resultPayloadPathForSessionRun, withResultRunLease, writeAsyncResultFile } from "../background/result-files.ts";
 import { reconcileAsyncRun } from "../background/stale-run-reconciler.ts";
 import { SUBAGENT_STOPPED_MESSAGE, readStatus } from "../../shared/utils.ts";
 import { isStoppableAsyncStatusStep, resolveAsyncStatusChild, stopStoppableAsyncStatusChildren, type ResolvedAsyncStatusChild } from "../shared/child-identity.ts";
@@ -36,16 +36,52 @@ function sealPausedRun(asyncDir: string, status: AsyncStatus, resultsDir: string
 		return `process-terminal proof is ${proof?.state === "unknown" ? `unknown (${proof.reason})` : proof?.state ?? "missing"}`;
 	}
 	if (!status.sessionId) return "session identity is missing";
+	const sessionId = status.sessionId;
+	const now = Date.now();
+	// Consumers mark and retire the paused result under the run's lease; an unleased write here could be
+	// overwritten by that mark or deleted by that retirement. A lease busy past its wait fails the stop.
+	const failure = withResultRunLease(resultsDir, status.runId, () => publishStoppedResult(asyncDir, status, sessionId, resultsDir, now));
+	if (failure) return failure;
+	const steps = (status.steps ?? []).map((step) => {
+		if (step.status !== "pending" && step.status !== "running" && step.status !== "paused") return step;
+		const { activityState: _activityState, ...rest } = step;
+		return {
+			...rest,
+			status: "stopped" as const,
+			error: SUBAGENT_STOPPED_MESSAGE,
+			exitCode: 1,
+			stopped: true,
+			endedAt: now,
+			durationMs: step.startedAt ? now - step.startedAt : 0,
+			lastActivityAt: now,
+		};
+	});
+	const stoppedStatus: AsyncStatus = {
+		...status,
+		state: "stopped",
+		stopped: true,
+		error: SUBAGENT_STOPPED_MESSAGE,
+		endedAt: now,
+		lastUpdate: now,
+		steps,
+	};
+	delete stoppedStatus.activityState;
+	writeAtomicJson(path.join(asyncDir, "status.json"), stoppedStatus);
+	updateActiveRunIndex(asyncDir, "stopped", status.toolCallId, { retryCapacityErrors: true, terminalIndexBeforeRelease: true });
+}
+
+/** Call under the run's result lease. */
+function publishStoppedResult(asyncDir: string, status: AsyncStatus, sessionId: string, resultsDir: string, now: number): string | undefined {
 	// The validated lookup skips unreadable or foreign files; those must be refused below, not replaced.
-	const existingResultPath = resultPayloadPathForSessionRun(resultsDir, status.sessionId, status.runId)
-		?? resultPayloadFileForSessionRun(resultsDir, status.sessionId, status.runId);
+	const existingResultPath = resultPayloadPathForSessionRun(resultsDir, sessionId, status.runId)
+		?? resultPayloadFileForSessionRun(resultsDir, sessionId, status.runId);
 	let existingResult: Record<string, unknown>;
 	if (!existingResultPath) {
 		// Delivery deletes the paused result, and an interrupted parent may never have received one; seal from status.
 		existingResult = {
 			id: status.runId,
 			mode: status.mode,
-			sessionId: status.sessionId,
+			sessionId,
 			asyncDir,
 			...(status.completionOwnerId ? { completionOwnerId: status.completionOwnerId } : {}),
 			...(status.completionOwnerProcess ? { completionOwnerProcess: status.completionOwnerProcess } : {}),
@@ -62,31 +98,19 @@ function sealPausedRun(asyncDir: string, status: AsyncStatus, resultsDir: string
 		try {
 			const parsed: unknown = JSON.parse(fs.readFileSync(existingResultPath, "utf-8"));
 			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("result is not an object");
-			existingResult = parsed as Record<string, unknown>;
+			// The paused result's delivered mark is not the stopped result's: a consumer retires a marked result unannounced.
+			const { notificationDeliveredAt: _notificationDeliveredAt, ...result } = parsed as Record<string, unknown>;
+			existingResult = result;
 		} catch (error) {
 			return `paused result is unavailable: ${error instanceof Error ? error.message : String(error)}`;
 		}
 	}
 	const resultRunId = typeof existingResult.runId === "string" ? existingResult.runId : existingResult.id;
-	if (resultRunId !== status.runId || existingResult.sessionId !== status.sessionId) {
+	if (resultRunId !== status.runId || existingResult.sessionId !== sessionId) {
 		return "paused result identity does not match the run";
 	}
-
-	const now = Date.now();
-	const steps = (status.steps ?? []).map((step) => {
-		if (step.status !== "pending" && step.status !== "running" && step.status !== "paused") return step;
-		const { activityState: _activityState, ...rest } = step;
-		return {
-			...rest,
-			status: "stopped" as const,
-			error: SUBAGENT_STOPPED_MESSAGE,
-			exitCode: 1,
-			stopped: true,
-			endedAt: now,
-			durationMs: step.startedAt ? now - step.startedAt : 0,
-			lastActivityAt: now,
-		};
-	});
+	// Another window's stop already published it; rewriting would publish, and notify, the stop again.
+	if (existingResult.state === "stopped") return undefined;
 	const results = Array.isArray(existingResult.results)
 		? existingResult.results.map((entry, index) => {
 			const stepState = status.steps?.[index]?.status;
@@ -106,19 +130,8 @@ function sealPausedRun(asyncDir: string, status: AsyncStatus, resultsDir: string
 		timestamp: now,
 		...(Array.isArray(existingResult.results) ? { results } : {}),
 	};
-	const stoppedStatus: AsyncStatus = {
-		...status,
-		state: "stopped",
-		stopped: true,
-		error: SUBAGENT_STOPPED_MESSAGE,
-		endedAt: now,
-		lastUpdate: now,
-		steps,
-	};
-	delete stoppedStatus.activityState;
 	writeAsyncResultFile(resultFilePath(resultsDir, status.runId), stoppedResult);
-	writeAtomicJson(path.join(asyncDir, "status.json"), stoppedStatus);
-	updateActiveRunIndex(asyncDir, "stopped", status.toolCallId, { retryCapacityErrors: true, terminalIndexBeforeRelease: true });
+	return undefined;
 }
 
 /** After ownership/state checks, deliver stop and seal paused whole runs only with native terminal proof. */

@@ -199,7 +199,7 @@ describe("ModelRuntime disposal", () => {
 		}
 	});
 
-	it("disposes the shared runtime only once no live, detached, or in-flight users remain", async () => {
+	it("disposes the shared runtime once no live or detached users remain, and in-flight launches hold it only until the factory's end", async () => {
 		const created: Array<{ id: number; disposed: number }> = [];
 		let releaseInflight!: () => void;
 		let inflightStarted!: () => void;
@@ -243,19 +243,23 @@ describe("ModelRuntime disposal", () => {
 		await factory.dispose();
 		assert.equal(created[0]!.disposed, 0);
 
-		// An in-flight launch holding the shared runtime also prevents retirement.
+		// An in-flight launch holding the shared runtime prevents retirement by a parent's disposal.
 		blockNextSession = true;
 		const inflight = factory.create(launchFor("/tmp/sessions/c.jsonl"));
 		await inflightEntered;
 		await c2.dispose();
-		await factory.dispose();
+		await factory.disposeForParent("/tmp/sessions/c.jsonl");
 		assert.equal(created[0]!.disposed, 0);
+
+		// The factory's own dispose() is a runner's last step before it exits: it releases the runtime, and so lets a
+		// sign-in token save finish, without waiting for a launch that may never return.
+		await factory.dispose();
+		assert.equal(created[0]!.disposed, 1);
 
 		releaseInflight();
 		const c3 = await inflight;
-		assert.equal(created.length, 1);
-
 		await factory.disposeForParent("/tmp/sessions/c.jsonl");
+		assert.equal(created.length, 1);
 		assert.equal(c3.shutDown, true);
 		assert.equal(created[0]!.disposed, 1);
 

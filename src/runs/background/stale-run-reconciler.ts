@@ -93,6 +93,22 @@ function isNotFoundError(error: unknown): boolean {
 		&& (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
+/** How long a live runner has to write a stale status after a Pi first saw it; its 1 s timer does once it runs again. */
+const STALE_CONFIRM_MS = 60_000;
+
+/** When a Pi first saw this run's status stale at `lastUpdate`, recorded in the run folder for every Pi that looks. */
+function firstSeenStaleAt(asyncDir: string, lastUpdate: number, now: number): number {
+	const observationPath = path.join(asyncDir, "stale-observation.json");
+	try {
+		const observed = JSON.parse(fs.readFileSync(observationPath, "utf-8")) as { lastUpdate?: unknown; firstSeenAt?: unknown };
+		if (observed.lastUpdate === lastUpdate && typeof observed.firstSeenAt === "number" && observed.firstSeenAt <= now) return observed.firstSeenAt;
+	} catch {
+		// Missing or unreadable: this is the first sighting.
+	}
+	writeAtomicJson(observationPath, { lastUpdate, firstSeenAt: now });
+	return now;
+}
+
 function appendJsonlBestEffort(filePath: string, payload: object): void {
 	try {
 		fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -128,6 +144,12 @@ function regularFileExists(filePath: string): boolean {
 		if (isNotFoundError(error)) return false;
 		throw error;
 	}
+}
+
+/** A run's published result, if its runner wrote one. A runner publishes it before its final status. */
+export function publishedResultPath(runId: string, sessionId: string | undefined, resultsDir: string = DIRS.results): string | undefined {
+	const resultPath = resultFilePath(resultsDir, runId);
+	return (sessionId ? resultPayloadPathForSessionRun(resultsDir, sessionId, runId) : undefined) ?? (regularFileExists(resultPath) ? resultPath : undefined);
 }
 
 function readResultRepairData(resultPath: string): ResultRepairData | undefined {
@@ -528,9 +550,7 @@ export function reconcileAsyncRun(asyncDir: string, options: ReconcileAsyncRunOp
 	const runId = effectiveStatus.runId || path.basename(asyncDir);
 	const resultsDir = options.resultsDir ?? DIRS.results;
 	const resultPath = resultFilePath(resultsDir, runId);
-	const existingResultPath = effectiveStatus.sessionId
-		? resultPayloadPathForSessionRun(resultsDir, effectiveStatus.sessionId, runId) ?? (regularFileExists(resultPath) ? resultPath : undefined)
-		: regularFileExists(resultPath) ? resultPath : undefined;
+	const existingResultPath = publishedResultPath(runId, effectiveStatus.sessionId, resultsDir);
 	const staleAfterMs = options.staleAlivePidMs ?? 24 * 60 * 60 * 1000;
 	const lastUpdate = effectiveStatus.lastUpdate ?? effectiveStatus.startedAt;
 	const observedScope = options.pidNamespaceScope ? options.pidNamespaceScope() : currentPidNamespaceScope();
@@ -590,6 +610,9 @@ export function reconcileAsyncRun(asyncDir: string, options: ReconcileAsyncRunOp
 	const liveness = runnerLiveness(effectiveStatus.pid);
 	if (liveness !== "dead") {
 		if (now - lastUpdate <= staleAfterMs) return { status: status ?? null, repaired: false, resultPath };
+		// After a long machine sleep the wall clock has jumped before the runner's timers ran again, so a live runner
+		// gets time to write its status from the first time any Pi saw it stale.
+		if (now - firstSeenStaleAt(asyncDir, lastUpdate, now) < STALE_CONFIRM_MS) return { status: status ?? null, repaired: false, resultPath };
 		const probe = liveness === "alive" ? "is still live" : "cannot be probed from this process";
 		const message = `Async runner PID ${effectiveStatus.pid} ${probe}; status has not updated for ${now - lastUpdate}ms, so stale-run reconciliation marked the run failed because PID ownership is unverified.`;
 		return writeFailedRepair(asyncDir, effectiveStatus, resultPath, now, message);

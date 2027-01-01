@@ -12,6 +12,9 @@ const TERMINAL_RUN_INDEX_VERSION = 1;
 const TIMESTAMP_WIDTH = 16;
 // Literal @ cannot occur in an encoded session key.
 const TOOL_CALL_INDEX_DIR = "@tool-calls";
+// Ends the marker name of a run that is not a top-level workflow, so a listing of those drops it before its limit
+// without reading it. Literal @ cannot occur in an encoded run id; markers written before this tag have none.
+const NOT_TOP_LEVEL_WORKFLOW_TAG = "@run";
 
 interface TerminalRunIndexEntry {
 	version: 1;
@@ -67,12 +70,16 @@ function toolCallMarkerName(runId: string): string {
 	return `${encodeIndexSegment(runId, 250)}.json`;
 }
 
-function markerName(endedAt: number, runId: string): string {
-	return `${Math.max(0, Math.floor(endedAt)).toString().padStart(TIMESTAMP_WIDTH, "0")}-${encodeIndexSegment(runId)}.json`;
+function isTopLevelWorkflow(status: AsyncStatus): boolean {
+	return status.mode === "workflow" && status.parentWorkflowRunId === undefined;
 }
 
-function markerPath(asyncDir: string, sessionId: string, endedAt: number): string {
-	return path.join(sessionIndexDir(path.dirname(asyncDir), sessionId), markerName(endedAt, path.basename(asyncDir)));
+function markerName(endedAt: number, runId: string, topLevelWorkflow: boolean): string {
+	return `${Math.max(0, Math.floor(endedAt)).toString().padStart(TIMESTAMP_WIDTH, "0")}-${encodeIndexSegment(runId)}${topLevelWorkflow ? "" : NOT_TOP_LEVEL_WORKFLOW_TAG}.json`;
+}
+
+function markerPath(asyncDir: string, sessionId: string, endedAt: number, topLevelWorkflow: boolean): string {
+	return path.join(sessionIndexDir(path.dirname(asyncDir), sessionId), markerName(endedAt, path.basename(asyncDir), topLevelWorkflow));
 }
 
 function parseEntry(value: unknown): TerminalRunIndexEntry | undefined {
@@ -88,7 +95,7 @@ function parseEntry(value: unknown): TerminalRunIndexEntry | undefined {
 export function updateTerminalRunIndex(asyncDir: string, status: AsyncStatus): void {
 	if (!isTerminalState(status.state) || typeof status.sessionId !== "string" || !status.sessionId) return;
 	const endedAt = status.endedAt ?? status.lastUpdate ?? status.startedAt;
-	const marker = markerPath(asyncDir, status.sessionId, endedAt);
+	const marker = markerPath(asyncDir, status.sessionId, endedAt, isTopLevelWorkflow(status));
 	const entry: TerminalRunIndexEntry = {
 		version: TERMINAL_RUN_INDEX_VERSION,
 		runId: status.runId || path.basename(asyncDir),
@@ -144,10 +151,11 @@ function sessionDirs(asyncDirRoot: string, sessionId: string | undefined): strin
 	}
 }
 
-function recentMarkerFiles(dirs: string[], limit: number, endedAfter?: number): string[] {
+function recentMarkerFiles(dirs: string[], limit: number, endedAfter?: number, topLevelWorkflows?: boolean): string[] {
 	return dirs.flatMap(markerFiles)
 		// The name starts with the run's end time, so an old run is skipped without reading its marker.
 		.filter((marker) => endedAfter === undefined || !(Number(marker.name.slice(0, TIMESTAMP_WIDTH)) < endedAfter))
+		.filter((marker) => !topLevelWorkflows || !marker.name.endsWith(`${NOT_TOP_LEVEL_WORKFLOW_TAG}.json`))
 		.sort((left, right) => right.name.localeCompare(left.name))
 		.slice(0, limit)
 		.map((marker) => path.join(marker.dir, marker.name));
@@ -179,9 +187,10 @@ export function readTerminalRunToolCallIndex(asyncDirRoot: string, toolCallId: s
 	return runIds;
 }
 
-export function readRecentTerminalRunIndex(asyncDirRoot: string, options: { sessionId?: string; limit?: number; endedAfter?: number; mode?: AsyncStatus["mode"]; onCorruptStatus?: (warning: string) => void } = {}): string[] {
+/** `topLevelWorkflows` lists only workflows without a parent workflow; `limit` then counts only those. */
+export function readRecentTerminalRunIndex(asyncDirRoot: string, options: { sessionId?: string; limit?: number; endedAfter?: number; topLevelWorkflows?: boolean; onCorruptStatus?: (warning: string) => void } = {}): string[] {
 	const limit = options.limit === undefined ? Number.POSITIVE_INFINITY : Math.max(0, Math.floor(options.limit));
-	const candidates = recentMarkerFiles(sessionDirs(asyncDirRoot, options.sessionId), limit, options.endedAfter);
+	const candidates = recentMarkerFiles(sessionDirs(asyncDirRoot, options.sessionId), limit, options.endedAfter, options.topLevelWorkflows);
 	const runIds: string[] = [];
 	const seen = new Set<string>();
 	for (const marker of candidates) {
@@ -215,7 +224,7 @@ export function readRecentTerminalRunIndex(asyncDirRoot: string, options: { sess
 		}
 		seen.add(entry.runId);
 		// Only a candidate hint: callers still check the run's current status before acting on it.
-		if (options.mode !== undefined && status.mode !== options.mode) continue;
+		if (options.topLevelWorkflows && !isTopLevelWorkflow(status)) continue;
 		runIds.push(entry.runId);
 	}
 	return runIds;

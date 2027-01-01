@@ -472,9 +472,17 @@ export interface ParallelHandoffCleanupTask {
 	branchRemoved: boolean;
 	/** Tip of a branch cleanup kept because no other branch, remote branch, or tag holds its commits. */
 	keptBranchTip?: string;
+	/** Git-ignored files cleanup deleted with the worktree. */
+	deletedIgnoredFiles?: DeletedIgnoredFiles;
 	preserved?: boolean;
 	reason?: string;
 	errors?: string[];
+}
+
+/** Paths in Git's collapsed form (`node_modules/` for a wholly ignored folder), capped; `more` counts the rest. */
+export interface DeletedIgnoredFiles {
+	paths: string[];
+	more?: number;
 }
 
 export type CleanupEligibility =
@@ -539,6 +547,8 @@ export interface ParallelHandoffReference {
 	changedPatches: number;
 	cleanupState: "complete" | "partial";
 	keptBranches?: Array<{ branch: string; tip: string }>;
+	/** Git-ignored files cleanup deleted, per removed worktree path. */
+	deletedIgnoredFiles?: Array<{ worktree: string } & DeletedIgnoredFiles>;
 	cleanupEligibility?: CleanupEligibility;
 }
 
@@ -2892,6 +2902,8 @@ export interface ExtensionConfig {
 	worktreeProvider?: WorktreeProvider;
 	/** Namespace used by managed worktree branches. Defaults to pi-subagents/. */
 	worktreeBranchPrefix?: string;
+	/** Keep a worktree that holds Git-ignored files instead of deleting them with it. Defaults to false. */
+	worktreeKeepIgnoredFiles?: boolean;
 	/** Where to store subagent artifact files. Defaults to "session" (the pi session directory, or OS temp when unavailable). Set to "project" for cwd/.pi/subagents. */
 	artifactDir?: ArtifactDirPreference;
 	/** Artifact cleanup retention. Set cleanupDays to 0 to disable cleanup. */
