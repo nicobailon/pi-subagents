@@ -211,6 +211,7 @@ function readReply(file: string, requestId: string): SupervisorReply | undefined
 /**
  * Ends a question with `record` unless it has ended already. The reply file decides: it is created complete in one
  * step (true), or it is there already (false). A failure leaves the question open, so the caller can try again.
+ * Where hard links are unavailable, two callers in the same instant can both get true (see createJsonFileExclusive).
  */
 function endQuestion(channelDir: string, requestId: string, record: SupervisorReply): boolean {
 	return createJsonFileExclusive(replyPath(channelDir, requestId), record, { mode: 0o600, renameWithoutLinks: true });
