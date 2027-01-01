@@ -2356,9 +2356,14 @@ describe("native subagent fleet", () => {
 			fs.utimesSync(transcriptPath, fixedTime, fixedTime);
 			tickAndRender();
 			const before = fs.statSync(transcriptPath, { bigint: true });
-			fs.writeFileSync(transcriptPath, fs.readFileSync(transcriptPath, "utf-8").replace("second appended answer", "second replaced answer"));
-			fs.utimesSync(transcriptPath, fixedTime, fixedTime);
-			const after = fs.statSync(transcriptPath, { bigint: true });
+			const rewritten = fs.readFileSync(transcriptPath, "utf-8").replace("second appended answer", "second replaced answer");
+			let after: fs.BigIntStats;
+			// Only the change time tells the two apart, and on Windows writes a few milliseconds apart can share it.
+			do {
+				fs.writeFileSync(transcriptPath, rewritten);
+				fs.utimesSync(transcriptPath, fixedTime, fixedTime);
+				after = fs.statSync(transcriptPath, { bigint: true });
+			} while (after.ctimeNs === before.ctimeNs);
 			assert.deepEqual([after.size, after.mtimeNs], [before.size, before.mtimeNs]);
 			assert.ok(tickAndRender().some((line) => line.includes("second replaced answer")), "a same-size, same-mtime rewrite shows on the next tick");
 
