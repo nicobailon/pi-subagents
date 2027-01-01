@@ -125,6 +125,18 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 			}
 		});
 
+		it("still stops children without a pane when pane support fails to load while the session closes", async () => {
+			const closed: Array<string | undefined> = [];
+			const factory = createLazyPlacementFactory({ ...noLocal, disposeForParent: async (parent) => { closed.push(parent); } }, async () => {
+				await new Promise((resolve) => setImmediate(resolve));
+				throw new Error("load failed");
+			});
+			const creating = assert.rejects(factory.create(from("/a.jsonl")), /load failed/u);
+			await factory.disposeForParent("/a.jsonl");
+			await creating;
+			assert.deepEqual(closed, ["/a.jsonl"]);
+		});
+
 		it("closes the pane of a child that doesn't take the stop request", async (t) => {
 			t.mock.timers.enable({ apis: ["setTimeout"] });
 			const log: string[] = [];
