@@ -1598,6 +1598,24 @@ describe("native supervisor channel", () => {
 		}
 	});
 
+	it("gives the child the real error when its reply can't be read", async () => {
+		const runId = `run-${randomUUID()}`;
+		const channelDir = resolveSupervisorChannelDir(runId, "worker", 0);
+		createdChannels.push(channelDir);
+		type Tool = { name: string; execute(id: string, params: unknown, signal?: AbortSignal): Promise<unknown> };
+		const tools = new Map<string, Tool>();
+		registerNativeSupervisorClient({
+			getAllTools: () => [...tools.keys()].map((name) => ({ name })),
+			registerTool: (tool: Tool) => tools.set(tool.name, tool),
+		} as never, { channelDir, runId, agent: "worker", childIndex: 0, orchestratorSessionId: "session" });
+		const result = tools.get("contact_supervisor")!.execute("ask", { reason: "need_decision", message: "Option A or B?" }, AbortSignal.timeout(5_000));
+		result.catch(() => {});
+		await waitForCondition(() => fs.readdirSync(path.join(channelDir, "requests")).length === 1, "the request file");
+		const requestId = path.basename(fs.readdirSync(path.join(channelDir, "requests"))[0]!, ".json");
+		fs.writeFileSync(replyFile(runId, requestId), "{");
+		await assert.rejects(result, SyntaxError);
+	});
+
 	// Each publishing call (rename, hard link, copy) that targets the reply file fails while `failing` returns true.
 	async function answerWhilePublishingFails(failing: (call: string) => boolean, answer: (channel: ReturnType<typeof createNativeSupervisorChannel>, requestId: string) => Promise<void>) {
 		const runId = `run-${randomUUID()}`;

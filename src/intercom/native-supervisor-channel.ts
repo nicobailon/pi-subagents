@@ -195,13 +195,14 @@ function extendedDeadline(requestFile: string, deadline: number): number {
 	}
 }
 
-/** The reply, or undefined while there is none to read. */
+/** The reply, or undefined while there is none. Throws the error a reply carries, or why it can't be read. */
 function readReply(file: string, requestId: string): SupervisorReply | undefined {
 	let parsed: Partial<SupervisorReply>;
 	try {
 		parsed = JSON.parse(fs.readFileSync(file, "utf-8")) as Partial<SupervisorReply>;
-	} catch {
-		return undefined;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
 	}
 	if (parsed.type !== "subagent.supervisor.reply" || parsed.requestId !== requestId || typeof parsed.message !== "string") return undefined;
 	if (typeof parsed.error === "string") throw new Error(parsed.error);
