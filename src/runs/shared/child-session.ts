@@ -170,7 +170,7 @@ export function childSessionHasQueuedMessages(session: ChildSession | undefined)
 
 export interface ChildSessionFactory {
 	create(launch: ChildSessionLaunch): Promise<ChildSession>;
-	/** Abort and dispose every live attached child; detached children keep running and hold the shared runtime. */
+	/** Abort and dispose every live attached child; detached children keep running and hold the shared runtime, except in a pane, where they stop too. */
 	dispose(): Promise<void>;
 	/** `dispose()` for only the children `parentSessionFile`'s session launched (undefined: sessions without a file); pi-web shuts sessions down one at a time. */
 	disposeForParent(parentSessionFile: string | undefined): Promise<void>;
@@ -862,13 +862,17 @@ export function childSessionFactory(): ChildSessionFactory {
 	return activeFactory;
 }
 
-function createLazyPlacementFactory(local: ChildSessionFactory): ChildSessionFactory {
-	let placed: ChildSessionFactory | undefined;
-	const factory = async () => placed ??= (await import("./herdr-placed-run.ts")).createPlacementAwareChildSessionFactory(local);
+/** Loads pane placement on the first pane launch; `load` is a test seam. */
+export function createLazyPlacementFactory(local: ChildSessionFactory, load = async () => (await import("./herdr-placed-run.ts")).createPlacementAwareChildSessionFactory(local)): ChildSessionFactory {
+	// The promise, not the factory: launches that start together must share the one factory that stops them, and a session
+	// that ends during the load must wait for it. A failed load made no pane children, which leaves the local ones to dispose.
+	let placed: Promise<ChildSessionFactory> | undefined;
+	const factory = () => placed ??= load().catch((error: unknown) => { placed = undefined; throw error; });
+	const loaded = async () => placed ? await placed.catch(() => local) : local;
 	return {
 		async create(launch) { return launch.machine ? (await factory()).create(launch) : local.create(launch); },
-		async dispose() { await (placed ?? local).dispose(); },
-		async disposeForParent(parentSessionFile) { await (placed ?? local).disposeForParent(parentSessionFile); },
+		async dispose() { await (await loaded()).dispose(); },
+		async disposeForParent(parentSessionFile) { await (await loaded()).disposeForParent(parentSessionFile); },
 	};
 }
 

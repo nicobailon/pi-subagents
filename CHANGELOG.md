@@ -67,6 +67,7 @@
 - `subagent_mission`'s `show` could report a running workflow child as stale, because its times changed only when the workflow recorded a new state. It now reads the child's own status. Thanks to [@xuqianhui1001](https://github.com/xuqianhui1001) for #3600.
 - When two Pi windows changed the same mission at nearly the same moment, one change could be lost, and `show` could turn a mission you had just cancelled back to completed. Both changes are now kept. A `subagent_mission` action that can't get its turn within 200 ms fails with an error, and you can retry it.
 - The reply to a background workflow launch began with `Run fan-out: 0/64 used`, before the workflow had started anything. The reply no longer has that line; `subagent_status` still shows the count. Thanks to [@xuqianhui1001](https://github.com/xuqianhui1001) for #3601.
+- When you closed Pi or switched sessions while a foreground child was working in a Herdr or Rex pane, Pi only disconnected from it. The child could keep working, and costing money, with nobody to get its result. It is now stopped and its pane closed, as foreground children without a pane already were. Panes of finished children stay open to read, and background children keep running.
 
 ## [0.91.0] - 2026-12-20
 
