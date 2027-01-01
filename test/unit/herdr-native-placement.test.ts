@@ -84,6 +84,67 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		assert.equal(seen?.cwd, "/remote/repo");
 	});
 
+	describe("when a parent session closes", () => {
+		/** A real pane session whose owner records what reaches the pane; `prompt` decides how the pane takes typed text. */
+		function paneChild(log: string[], prompt: (operation: string) => Promise<void> = async () => {}): HerdrPiSession {
+			let prepared = "";
+			const bridge = { failure: new Promise<never>(() => {}), failed: false, adopt: () => [], async prepare(_id: string, operation: string) { prepared = operation; return {}; }, close() {} } as unknown as BridgeChannel;
+			const host = { async prompt() { log.push(prepared); await prompt(prepared); } };
+			const owner = { identity: { agentName: "pi-a", nativeSessionId: "native" }, connection: {}, host, async cleanup(closePane: boolean) { log.push(closePane ? "pane closed" : "pane left open"); } };
+			return new HerdrPiSession(owner as unknown as HerdrPlacedRunOwner, { async close() {} }, bridge, undefined, undefined, runtime);
+		}
+		const noLocal = { create: async () => child, dispose: async () => {}, disposeForParent: async () => {} };
+		const from = (parentSessionFile: string): ChildSessionLaunch => ({ ...launch(true), parentSessionFile });
+
+		it("stops its working pane children, and leaves finished panes and other sessions' children alone", async () => {
+			const logs: string[][] = [[], [], []]; let next = 0;
+			const factory = createPlacementAwareChildSessionFactory(noLocal, async () => paneChild(logs[next++]!));
+			const working = await factory.create(from("/a.jsonl")), finished = await factory.create(from("/a.jsonl")), other = await factory.create(from("/b.jsonl"));
+			const turn = assert.rejects(working.prompt("task"), /parent session shut down/u);
+			void other.prompt("task").catch(() => {});
+			await finished.dispose();
+			await factory.disposeForParent("/a.jsonl");
+			await turn;
+			assert.deepEqual(logs, [["prompt", "abort", "pane closed"], ["pane left open"], ["prompt"]]);
+			await factory.dispose();
+			assert.deepEqual(logs, [["prompt", "abort", "pane closed"], ["pane left open"], ["prompt", "abort", "pane closed"]]);
+		});
+
+		it("closes the pane of a child that doesn't take the stop request", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const log: string[] = [];
+			const factory = createPlacementAwareChildSessionFactory(noLocal, async () => paneChild(log, () => new Promise(() => {})));
+			await factory.create(from("/a.jsonl"));
+			const closed = factory.disposeForParent("/a.jsonl");
+			await new Promise((resolve) => setImmediate(resolve));
+			assert.deepEqual(log, ["abort"]);
+			t.mock.timers.tick(3_000);
+			await closed;
+			assert.deepEqual(log, ["abort", "pane closed"]);
+		});
+
+		it("does not wait forever for a pane that can't be closed", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const stuck: ChildSession = { ...child, dispose: () => new Promise<void>(() => {}) };
+			const factory = createPlacementAwareChildSessionFactory(noLocal, async () => stuck);
+			await factory.create(from("/a.jsonl"));
+			const closed = factory.disposeForParent("/a.jsonl");
+			await new Promise((resolve) => setImmediate(resolve));
+			t.mock.timers.tick(10_000);
+			await closed;
+		});
+
+		it("stops a child whose pane was still starting, before it gets its task", async () => {
+			const log: string[] = []; let started!: (session: ChildSession) => void;
+			const factory = createPlacementAwareChildSessionFactory(noLocal, () => new Promise((resolve) => { started = resolve; }));
+			const creating = factory.create(from("/a.jsonl"));
+			await factory.disposeForParent("/a.jsonl");
+			started(paneChild(log));
+			await assert.rejects(creating, /shut down while the child's pane was starting/u);
+			assert.deepEqual(log, ["abort", "pane closed"]);
+		});
+	});
+
 	it("rejects MCP tool contracts at the public factory boundary before provisioning, and leaves required tools to the remote acknowledgement", async () => { let provisioned = 0; const factory = createPlacementAwareChildSessionFactory({ async create() { return child; }, async dispose() {} }, async () => { provisioned++; return child; }); await assert.rejects(factory.create({ ...launch(true), runtime: { ...runtime, mcpDirectTools: ["mcp_tool"] } }), /MCP direct tools/u); assert.equal(provisioned, 0); await factory.create({ ...launch(true), runtime: { ...runtime, requiredTools: ["read"] } }); assert.equal(provisioned, 1); });
 
 	it("rejects Fast before provisioning a remote runner that cannot forward it", () => {

@@ -126,10 +126,23 @@ export class HerdrPiSession<C extends PlacementSockets = PlacementSockets> imple
 		// The parent's stale-channel cleanup removes an idle channel's empty directories after a minute.
 		ensureSupervisorChannelDir(this.supervisorDir);
 		try { fs.writeFileSync(file, JSON.stringify(request), { mode: 0o600, flag: "wx" }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; const existing = JSON.parse(fs.readFileSync(file, "utf8")) as { id?: unknown; reason?: unknown; expiresAt?: unknown }; if (existing.id !== frame.requestId || existing.reason !== reason) throw new Error("Supervisor relay identity changed during replay."); if (typeof existing.expiresAt === "number") expiresAt = existing.expiresAt; } if (expiresAt !== undefined) this.#asks.set(frame.requestId, expiresAt); if (reason === "progress_update") this.bridge.supervisorDelivered(frame.requestId); }
-	async #operation(operation: string, text?: string, supervisorId?: string, supervisorError?: string): Promise<void> { const requestId = `${++this.#sequence}_${randomBytes(5).toString("hex")}`; let completion: Promise<void> = Promise.resolve(); if (operation === "prompt") completion = new Promise<void>((resolve, reject) => this.#operations.set(requestId, { resolve, reject, accepted: false, settled: false })); try { await Promise.race([this.bridge.prepare(requestId, operation, text, supervisorId, supervisorError), this.bridge.failure]); await this.host.prompt(this.connection, this.identity, `/pi-subagents-bridge ${requestId}`, operation === "abort" ? {} : { stopped: () => this.#aborted || this.#disposed }); await completion; } catch (error) { if (operation === "prompt" && this.bridge.failed) { await this.reconnect(); await completion; return; } const pending = this.#operations.get(requestId); if (pending) pending.settled = true; throw error; } finally { if (operation === "prompt") this.#operations.delete(requestId); } }
+	async #operation(operation: string, text?: string, supervisorId?: string, supervisorError?: string): Promise<void> { const requestId = `${++this.#sequence}_${randomBytes(5).toString("hex")}`; let completion: Promise<void> = Promise.resolve(); if (operation === "prompt") completion = new Promise<void>((resolve, reject) => this.#operations.set(requestId, { resolve, reject, accepted: false, settled: false })); completion.catch(() => {}); try { await Promise.race([this.bridge.prepare(requestId, operation, text, supervisorId, supervisorError), this.bridge.failure]); await this.host.prompt(this.connection, this.identity, `/pi-subagents-bridge ${requestId}`, operation === "abort" ? {} : { stopped: () => this.#aborted || this.#disposed }); await completion; } catch (error) { if (operation === "prompt" && this.bridge.failed) { await this.reconnect(); await completion; return; } const pending = this.#operations.get(requestId); if (pending) pending.settled = true; throw error; } finally { if (operation === "prompt") this.#operations.delete(requestId); } }
 	subscribe(listener: (event: ChildSessionEvent) => void) { this.#listeners.add(listener); return () => this.#listeners.delete(listener); }
-	prompt(text: string) { return this.#operation("prompt", text); } steer(text: string) { return this.#operation("steer", text); } followUp(text: string) { return this.#operation("follow-up", text); } async abort() { this.#aborted = true; await this.#operation("abort"); }
-	async dispose() { if (this.#disposed) return; this.#disposed = true; if (this.#replyTimer) clearInterval(this.#replyTimer); this.bridge.close(); await this.bridgeForward.close(); await this.owner.cleanup(this.#aborted); }
+	prompt(text: string) { return this.#operation("prompt", text); } steer(text: string) { return this.#operation("steer", text); } followUp(text: string) { return this.#operation("follow-up", text); }
+	// Two aborts typed into a pane at once would garble each other, so a second caller waits for the first.
+	async abort() { this.#aborted = true; await (this.#aborting ??= this.#operation("abort").finally(() => { this.#aborting = undefined; })); }
+	#aborting?: Promise<void>; shutDown?: boolean;
+	async dispose() {
+		if (this.#disposed) return;
+		this.#disposed = true;
+		if (this.#replyTimer) clearInterval(this.#replyTimer);
+		// No frame can arrive after this, so a turn still waiting for one ends here.
+		const closed = new Error(this.shutDown ? "Subagent stopped because the parent session shut down." : "The child's pane was disconnected before its turn ended.");
+		for (const operation of this.#operations.values()) if (!operation.settled) { operation.settled = true; operation.reject(closed); }
+		this.bridge.close();
+		await this.bridgeForward.close();
+		await this.owner.cleanup(this.#aborted);
+	}
 	/** The transcript a pane on this machine saves (see serializeHerdrPiLaunch); undefined for a pane elsewhere. */
 	localSessionFile: string | undefined;
 	/** Kept in memory only, so a reconnect can authenticate again; see BridgeChannel. */
@@ -205,6 +218,51 @@ async function startPlacedPiSession<C extends PlacementSockets>(launch: ChildSes
 	} catch (error) { await owner.cleanup(); throw error; }
 }
 
+/** How long a pane child gets to take a stop request before its pane is closed anyway. */
+const PANE_STOP_REQUEST_MS = 3_000;
+/** How long stopping a pane child may hold up the end of its parent session, for example when the machine is unreachable. */
+const PANE_STOP_TOTAL_MS = 10_000;
+
+/** Waits for the work to end either way, but no longer than `ms`. */
+async function settledWithin(work: Promise<unknown>, ms: number): Promise<void> {
+	let timer: NodeJS.Timeout | undefined;
+	await Promise.race([work.then(() => {}, () => {}), new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
+	clearTimeout(timer);
+}
+
 export function createPlacementAwareChildSessionFactory(local: ChildSessionFactory, createRemote: (launch: ChildSessionLaunch) => Promise<ChildSession> = createPlacedPiSession): ChildSessionFactory {
-	const remote = new Map<ChildSession, string | undefined>(); return { async create(launch) { if (!launch.machine) return local.create(launch); serializeHerdrPiLaunch(launch); const child = await createRemote(launch); remote.set(child, launch.parentSessionFile); return child; }, async dispose() { await Promise.allSettled([...remote.keys()].map((child) => child.dispose())); remote.clear(); await local.dispose(); }, async disposeForParent(parentSessionFile) { const matching = [...remote].filter(([, parent]) => parent === parentSessionFile).map(([child]) => child); await Promise.allSettled(matching.map((child) => child.dispose())); for (const child of matching) remote.delete(child); await local.disposeForParent(parentSessionFile); } };
+	// Only children whose run hasn't ended: a finished child's pane stays open to read when the session closes.
+	const live = new Map<ChildSession, { parent: string | undefined; closing?: Promise<void> }>();
+	const launching = new Set<{ parent: string | undefined; parentEnded: boolean }>();
+	const stop = async (child: ChildSession): Promise<void> => {
+		child.shutDown = true;
+		await settledWithin(child.abort(), PANE_STOP_REQUEST_MS);
+		await child.dispose();
+	};
+	const stopMatching = async (matches: (parent: string | undefined) => boolean): Promise<void> => {
+		for (const start of launching) if (matches(start.parent)) start.parentEnded = true;
+		const ending = [...live].filter(([, run]) => matches(run.parent));
+		await Promise.all(ending.map(([child, run]) => settledWithin(run.closing ?? stop(child), PANE_STOP_TOTAL_MS)));
+	};
+	return {
+		async create(launch) {
+			if (!launch.machine) return local.create(launch);
+			serializeHerdrPiLaunch(launch);
+			const start = { parent: launch.parentSessionFile, parentEnded: false };
+			launching.add(start);
+			let child: ChildSession;
+			try { child = await createRemote(launch); } finally { launching.delete(start); }
+			if (start.parentEnded) {
+				await settledWithin(stop(child), PANE_STOP_TOTAL_MS);
+				throw new Error("The parent session shut down while the child's pane was starting.");
+			}
+			const run: { parent: string | undefined; closing?: Promise<void> } = { parent: launch.parentSessionFile };
+			const dispose = child.dispose.bind(child);
+			child.dispose = () => run.closing ??= (async () => { try { await dispose(); } finally { live.delete(child); } })();
+			live.set(child, run);
+			return child;
+		},
+		async dispose() { await stopMatching(() => true); await local.dispose(); },
+		async disposeForParent(parentSessionFile) { await stopMatching((parent) => parent === parentSessionFile); await local.disposeForParent(parentSessionFile); },
+	};
 }

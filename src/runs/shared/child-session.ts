@@ -170,7 +170,7 @@ export function childSessionHasQueuedMessages(session: ChildSession | undefined)
 
 export interface ChildSessionFactory {
 	create(launch: ChildSessionLaunch): Promise<ChildSession>;
-	/** Abort and dispose every live attached child; detached children keep running and hold the shared runtime. */
+	/** Abort and dispose every live attached child; detached children keep running and hold the shared runtime, except in a pane, where they stop too. */
 	dispose(): Promise<void>;
 	/** `dispose()` for only the children `parentSessionFile`'s session launched (undefined: sessions without a file); pi-web shuts sessions down one at a time. */
 	disposeForParent(parentSessionFile: string | undefined): Promise<void>;
