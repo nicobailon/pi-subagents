@@ -39,16 +39,25 @@ describe("placed bridge manifest discovery", () => {
 });
 
 describe("placed runtime directory removal", { skip: process.platform === "win32" }, () => {
-	it("counts a directory the child already removed as removed, and still refuses a path it does not own", () => {
+	it("counts a directory the child already removed as removed, and still refuses a path it does not own", async () => {
 		const parent = fs.mkdtempSync(path.join(os.tmpdir(), "pi-placed-rm-"));
 		try {
 			const owned = path.join(parent, "pi-subagents-herdr-run-gone");
 			fs.mkdirSync(owned);
-			removePlacedRuntimeDir(localMachineAccess(), owned);
+			await removePlacedRuntimeDir(localMachineAccess(), owned);
 			assert.equal(fs.existsSync(owned), false);
-			removePlacedRuntimeDir(localMachineAccess(), owned);
-			assert.throws(() => removePlacedRuntimeDir(localMachineAccess(), path.join(parent, "other-dir")), /Could not remove the exact owned remote runtime directory/u);
+			await removePlacedRuntimeDir(localMachineAccess(), owned);
+			await assert.rejects(removePlacedRuntimeDir(localMachineAccess(), path.join(parent, "other-dir")), /Could not remove the exact owned remote runtime directory/u);
 		} finally { fs.rmSync(parent, { recursive: true, force: true }); }
+	});
+});
+
+describe("placed runtime directory removal on a slow machine", { skip: process.platform === "win32" }, () => {
+	it("keeps the parent responsive while it waits", async () => {
+		const slow = { ...localMachineAccess(), shellCommand: () => "exec sleep 0.3" };
+		let responsive = false; setTimeout(() => { responsive = true; }, 0);
+		await removePlacedRuntimeDir(slow, "/tmp/pi-subagents-herdr-slow");
+		assert.equal(responsive, true);
 	});
 });
 
@@ -61,12 +70,12 @@ describe("windows manifest reads and runtime removal", { skip: process.platform 
 			assert.throws(() => readLocalManifestText(dir), /not a plain file|EISDIR|EPERM|ENOTDIR|EACCES/u);
 		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
 	});
-	it("refuses to remove a run-private directory outside the temp directory", () => {
+	it("refuses to remove a run-private directory outside the temp directory", async () => {
 		const parent = fs.mkdtempSync(path.join(os.tmpdir(), "pi-manifest-rm-"));
 		try {
 			const outside = path.join(parent, "pi-subagents-herdr-elsewhere");
 			fs.mkdirSync(outside);
-			assert.throws(() => removePlacedRuntimeDir(localMachineAccess(), outside), /outside the temp directory/u);
+			await assert.rejects(removePlacedRuntimeDir(localMachineAccess(), outside), /outside the temp directory/u);
 			assert.equal(fs.existsSync(outside), true);
 		} finally { fs.rmSync(parent, { recursive: true, force: true }); }
 	});

@@ -64,7 +64,7 @@ export async function createPlacedRuntimeDir(access: PlacementMachineAccess, run
 }
 // Already-gone counts as removed: the placed child deletes its own runtime directory on session
 // shutdown (herdr-pi-bridge), so the parent's cleanup races it and must tolerate losing.
-export function removePlacedRuntimeDir(access: PlacementMachineAccess, runtimeDir: string): void {
+export async function removePlacedRuntimeDir(access: PlacementMachineAccess, runtimeDir: string): Promise<void> {
 	// Same two guards the sh script makes: only an owned name, only a plain directory, and a gone one is already removed.
 	if (process.platform === "win32") {
 		if (!path.basename(runtimeDir).startsWith("pi-subagents-herdr-")) throw new Error("Refusing to remove a runtime directory that is not run-private.");
@@ -73,7 +73,7 @@ export function removePlacedRuntimeDir(access: PlacementMachineAccess, runtimeDi
 		fs.rmSync(runtimeDir, { recursive: true, force: true });
 		return;
 	}
-	const result = access.run(access.shellCommand("p=$1; case \"${p##*/}\" in pi-subagents-herdr-*) if test -d \"$p\" && test ! -L \"$p\"; then rm -rf -- \"$p\"; fi; test ! -e \"$p\" && test ! -L \"$p\";; *) exit 64;; esac", [runtimeDir]), { timeout: 10_000, maxBuffer: 4096 }); if (result.status !== 0 || result.stdout) throw new Error(`Could not remove the exact owned remote runtime directory: ${String(result.stderr).slice(0, 512)}`);
+	const result = await access.runAsync(access.shellCommand("p=$1; case \"${p##*/}\" in pi-subagents-herdr-*) if test -d \"$p\" && test ! -L \"$p\"; then rm -rf -- \"$p\"; fi; test ! -e \"$p\" && test ! -L \"$p\";; *) exit 64;; esac", [runtimeDir]), { timeout: 10_000, maxBuffer: 4096 }); if (result.status !== 0 || result.stdout) throw new Error(`Could not remove the exact owned remote runtime directory: ${String(result.stderr).slice(0, 512)}`);
 }
 
 /** The single private owner for allocation shared by every pane-native backend projection. */
@@ -95,5 +95,5 @@ export class PlacedRunOwner<C extends PlacementSockets, M extends PlacementMachi
 	runRemote(command: string, options: PlacementCommandOptions = {}) { return this.access.run(command, options); }
 	async replaceConnection(input: { connection: C; unsubscribe: () => void; paneId: string; state: HerdrRunSnapshot["state"] }): Promise<void> { const oldConnection = this.connection, oldUnsubscribe = this.#unsubscribe; this.connection = input.connection; this.#unsubscribe = input.unsubscribe; if (this.identity) this.identity = { ...this.identity, paneId: input.paneId }; this.#snapshot = { connection: "connected", state: input.state, identity: this.identity, revision: this.#snapshot.revision + 1 }; oldUnsubscribe(); await oldConnection.close(); }
 	cleanup(closeStartedPane = true): Promise<void> { return this.#cleanupPromise ??= this.#performCleanup(closeStartedPane); }
-	async #performCleanup(closeStartedPane: boolean): Promise<void> { let failure: unknown; try { if (closeStartedPane && this.owned) await this.host.closeOwnedPane(this.connection, this.owned, { runId: this.runId, terminalId: this.terminalId, agentName: this.agentName }); } catch (error) { failure = error; } try { this.#unsubscribe(); await this.connection.close(); removePlacedRuntimeDir(this.access, this.runtimeDir); } catch (error) { failure ??= error; } this.#snapshot = { ...this.#snapshot, connection: "closed", revision: this.#snapshot.revision + 1 }; if (failure) throw failure; }
+	async #performCleanup(closeStartedPane: boolean): Promise<void> { let failure: unknown; try { if (closeStartedPane && this.owned) await this.host.closeOwnedPane(this.connection, this.owned, { runId: this.runId, terminalId: this.terminalId, agentName: this.agentName }); } catch (error) { failure = error; } try { this.#unsubscribe(); await this.connection.close(); await removePlacedRuntimeDir(this.access, this.runtimeDir); } catch (error) { failure ??= error; } this.#snapshot = { ...this.#snapshot, connection: "closed", revision: this.#snapshot.revision + 1 }; if (failure) throw failure; }
 }
