@@ -94,7 +94,7 @@ describe("Herdr Core local placement", { skip: process.platform === "win32" }, (
 		const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
 		const core = connection(calls); core.client.subscribeParams = async () => { throw new Error("subscribe failed"); };
 		const Owner = HerdrCorePlacedRunOwner as unknown as new (machine: HerdrCoreLocalMachineReference, runId: string, runtimeDir: string, connection: HerdrCoreConnection, access: unknown) => HerdrCorePlacedRunOwner;
-		const owner = new Owner(machine, "run", "/tmp/pi-subagents-herdr-test-owned", core, { shellCommand() { return "remove"; }, run() { return { status: 0, stdout: "", stderr: "" }; } });
+		const owner = new Owner(machine, "run", "/tmp/pi-subagents-herdr-test-owned", core, { shellCommand() { return "remove"; }, async runAsync() { return { status: 0, stdout: "", stderr: "" }; } });
 		await assert.rejects(owner.launch({ kind: "pi", name: "pi-run", args: [] }, () => owner.subscribe(() => {}, () => {})), /subscribe failed/u);
 		await owner.cleanup(false);
 		assert.deepEqual(calls.map((call) => call.method), ["terminal.run", "terminal.get", "terminal.kill"]);
@@ -106,7 +106,7 @@ describe("Herdr Core local placement", { skip: process.platform === "win32" }, (
 		const core = connection(calls);
 		core.client.call = async (method, params = {}) => { calls.push({ method, params }); return (method === "terminal.get" ? { address: "t2", parent: "t1", state: "live", labels } : { address: "t2", parent: "t1", state: "starting", labels }) as never; };
 		const Owner = HerdrCorePlacedRunOwner as unknown as new (machine: HerdrCoreLocalMachineReference, runId: string, runtimeDir: string, connection: HerdrCoreConnection, access: unknown) => HerdrCorePlacedRunOwner;
-		const owner = new Owner(machine, "run", "/tmp/pi-subagents-herdr-test-owned", core, { shellCommand() { return "remove"; }, run() { return { status: 0, stdout: "", stderr: "" }; } });
+		const owner = new Owner(machine, "run", "/tmp/pi-subagents-herdr-test-owned", core, { shellCommand() { return "remove"; }, async runAsync() { return { status: 0, stdout: "", stderr: "" }; } });
 		await assert.rejects(owner.launch({ kind: "pi", name: "pi-run", args: [] }, async () => { throw new Error("onPane must not run"); }), /invalid child terminal identity\. Its terminal t2 was killed\./u);
 		await owner.cleanup();
 		assert.deepEqual(calls.map((call) => call.method), ["terminal.run", "terminal.get", "terminal.kill"]);
