@@ -60,7 +60,7 @@ describe("Rex local placement against a private Rex server and a real Pi", { ski
 			// Any model the operator's Pi is logged in to; override with PI_SUBAGENTS_REX_SMOKE_MODEL.
 			const model = process.env.PI_SUBAGENTS_REX_SMOKE_MODEL ?? "opencode-go/glm-5.3-flash";
 			const launch: ChildSessionLaunch = { cwd: project, machine, remoteResources: { agent: "rex-smoke" }, storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: true, hooks: [], noSkills: true, noContextFiles: true, tools: ["read"], model, runtime: { runId: "rexsmoke", agent: "rex-smoke", childIndex: 0, fanoutChild: false, depth: 1, maxDepth: 1, inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false, fast: false } };
-			const factory = createPlacementAwareChildSessionFactory({ create: async () => { throw new Error("local factory must not run for machine 'local'"); }, dispose: async () => {} });
+			const factory = createPlacementAwareChildSessionFactory({ create: async () => { throw new Error("local factory must not run for machine 'local'"); }, dispose: async () => {}, disposeForParent: async () => {} });
 			const started = Date.now();
 			const child = await factory.create(launch);
 			assert.ok(child instanceof HerdrPiSession);
@@ -115,6 +115,20 @@ describe("Rex local placement against a private Rex server and a real Pi", { ski
 			const connection = await connectRex(machine, { bin: rexBin });
 			await closeOwnedRexPane(connection, { workspaceId: session, tabId: kept.tabId, paneId: kept.paneId });
 			assert.equal(rex(["block", "inspect", "-s", session, kept.paneId]).status, 3);
+
+			// A child still writing its answer when its parent session closes is stopped, and its pane is closed.
+			const parentSessionFile = path.join(project, "parent.jsonl");
+			const working = await factory.create({ ...launch, parentSessionFile, runtime: { ...launch.runtime, runId: "rexsmoke3" } });
+			assert.ok(working instanceof HerdrPiSession);
+			const taskTaken = new Promise<void>((resolve) => { working.subscribe((event) => { if (event.type === "message_end" && event.message?.role === "user") resolve(); }); });
+			const turn = working.prompt("Write a 3,000-word story about a lighthouse keeper.").then(() => "finished", (error: Error) => error.message);
+			await taskTaken;
+			const closing = Date.now();
+			await factory.disposeForParent(parentSessionFile);
+			const closedInspect = rex(["block", "inspect", "-s", session, working.identity.paneId]);
+			log(`session closed mid-answer in ${Date.now() - closing}ms: block inspect exit ${closedInspect.status}; turn ended with ${JSON.stringify(await turn)}`);
+			assert.equal(closedInspect.status, 3);
+			assert.match(await turn, /parent session shut down/u);
 			await factory.dispose();
 
 			await stopServer();
