@@ -947,6 +947,8 @@ describe("async stale-run reconciliation", () => {
 			assert.equal(reconcileAt(5000).status?.state, "running");
 			// The runner writes its status a second later; a later stale sighting starts its own minute.
 			writeStatus(asyncDir, { ...status, lastUpdate: 6000 });
+			// Two writes of the same size can share a timestamp on Windows, and readStatus would then return the first.
+			fs.utimesSync(path.join(asyncDir, "status.json"), 6, 6);
 			assert.equal(reconcileAt(8000).status?.state, "running");
 			assert.equal(reconcileAt(67_999).status?.state, "running");
 			assert.equal(fs.existsSync(path.join(resultsDir, "run-reused-pid.json")), false);
