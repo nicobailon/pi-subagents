@@ -334,7 +334,7 @@ export class RexPlacedRunOwner extends PlacedRunOwner<RexConnection, RexMachineR
 		if (isRexLocalMachine(machine)) {
 			const access = rexAccess(), runtimeDir = await createPlacedRuntimeDir(access, hash);
 			try { return new RexPlacedRunOwner(machine, runId, runtimeDir, await connectRex(machine, { access }), access, rexPaneHost); }
-			catch (error) { try { removePlacedRuntimeDir(access, runtimeDir); } catch (cleanupError) { throw new AggregateError([error, cleanupError], "Rex owner creation failed and runtime cleanup also failed.", { cause: error }); } throw error; }
+			catch (error) { try { await removePlacedRuntimeDir(access, runtimeDir); } catch (cleanupError) { throw new AggregateError([error, cleanupError], "Rex owner creation failed and runtime cleanup also failed.", { cause: error }); } throw error; }
 		}
 		const access = rexSshAccess(machine, options.sshAccess), bin = await resolveRemoteRexBinary(access, machine);
 		const placed: RexSshMachineReference = { ...machine, cwd: await resolveRemoteCwd(access, machine) };
@@ -342,6 +342,6 @@ export class RexPlacedRunOwner extends PlacedRunOwner<RexConnection, RexMachineR
 		const host = { ...rexPaneHost, connect: (target: PlacementMachineReference) => connectRex(target, { access, bin, session }) } satisfies PlacementPaneHost<RexConnection, RexPaneCandidate>;
 		const runtimeDir = await createPlacedRuntimeDir(access, hash);
 		try { return new RexPlacedRunOwner(placed, runId, runtimeDir, await host.connect(placed), access, host); }
-		catch (error) { try { removePlacedRuntimeDir(access, runtimeDir); } catch (cleanupError) { throw new AggregateError([error, cleanupError], "Rex owner creation failed and runtime cleanup also failed.", { cause: error }); } throw error; }
+		catch (error) { try { await removePlacedRuntimeDir(access, runtimeDir); } catch (cleanupError) { throw new AggregateError([error, cleanupError], "Rex owner creation failed and runtime cleanup also failed.", { cause: error }); } throw error; }
 	}
 }

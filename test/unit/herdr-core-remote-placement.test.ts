@@ -46,6 +46,26 @@ function loginShellAccess(root: string, withPi: boolean): { access: PlacementMac
 }
 
 describe("Herdr Core remote machines", { skip: process.platform === "win32" }, () => {
+	it("reports both errors when connecting fails and its runtime directory can't be removed", async () => {
+		const root = tempDir("hc-remote-"), real = loginShellAccess(root, true).access;
+		try {
+			fs.mkdirSync(path.join(root, "home", "repo"));
+			const access: PlacementMachineAccess = {
+				...real,
+				runAsync: async (command, options) => {
+					const result = await real.runAsync(command, options);
+					return command.includes("rm -rf") ? { status: 1, stdout: "", stderr: "remove failed" } : result;
+				},
+				openSockets() { throw new Error("connect failed"); },
+			};
+			await assert.rejects(HerdrCorePlacedRunOwner.create({ ...remote, cwd: "~/repo" }, "run_hc_remote_failed", { sshAccess: access }), (error: unknown) => {
+				assert.ok(error instanceof AggregateError);
+				assert.match(error.errors.map(String).join("\n"), /connect failed[\s\S]*remove failed/u);
+				return true;
+			});
+		} finally { fs.rmSync(root, { recursive: true, force: true }); }
+	});
+
 	it("parses hc machine ls --json and drops entries without an id, name or target", () => {
 		const entries = parseHerdrCoreMachineCatalog(JSON.stringify({ machines: [...CATALOG.machines, { id: "x" }, null] }));
 		assert.deepEqual(entries.map((entry) => entry.name), ["w1", "down", "hop", "temp"]);

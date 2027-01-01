@@ -156,6 +156,6 @@ export class HerdrCorePlacedRunOwner extends PlacedRunOwner<HerdrCoreConnection,
 		const placed: HerdrCoreMachineReference = isRemoteCore(machine) ? { ...machine, cwd: await resolveRemoteCwd(access, { id: machine.on, cwd: machine.cwd }) } : machine;
 		const runtimeDir = await createPlacedRuntimeDir(access, hashedRuntimeDirName(runId));
 		try { return new HerdrCorePlacedRunOwner(placed, runId, runtimeDir, connectHerdrCore(placed, access), access); }
-		catch (error) { try { removePlacedRuntimeDir(access, runtimeDir); } catch (cleanupError) { throw new AggregateError([error, cleanupError], "Herdr Core owner creation failed and runtime cleanup also failed.", { cause: error }); } throw error; }
+		catch (error) { try { await removePlacedRuntimeDir(access, runtimeDir); } catch (cleanupError) { throw new AggregateError([error, cleanupError], "Herdr Core owner creation failed and runtime cleanup also failed.", { cause: error }); } throw error; }
 	}
 }
