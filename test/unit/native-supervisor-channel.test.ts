@@ -256,8 +256,6 @@ describe("native supervisor channel", () => {
 				createdAt: Date.now(),
 				message: "Approved",
 			}), "utf-8");
-			// An answer takes the request file, the token for how the ask ends, before its reply appears.
-			fs.rmSync(requestFile(runId, requestId));
 			tick!();
 			assert.equal(tick, undefined);
 			assert.equal(drained, 1);
@@ -1250,7 +1248,6 @@ describe("native supervisor channel", () => {
 			createdAt: Date.now(),
 			message: "Already handled",
 		}), "utf-8");
-		fs.rmSync(requestFile(resolvedRunId, resolvedId));
 		const sent: Array<{ details?: { id?: string } }> = [];
 		const ctx = {
 			cwd: process.cwd(),
@@ -1470,50 +1467,6 @@ describe("native supervisor channel", () => {
 		assert.ok(waited >= 300 && waited < 1500, `a parent that stops extending lets the child time out at the last deadline (waited ${waited} ms)`);
 	});
 
-	it("keeps a child's question open and retries when its deadline removal of the request file is refused", async () => {
-		const runId = `run-${randomUUID()}`;
-		const channelDir = resolveSupervisorChannelDir(runId, "worker", 0);
-		createdChannels.push(channelDir);
-		const tools = new Map<string, { execute(id: string, params: unknown): Promise<unknown> }>();
-		registerNativeSupervisorClient({
-			getAllTools: () => [...tools.keys()].map((name) => ({ name })),
-			registerTool: (tool: { name: string; execute(id: string, params: unknown): Promise<unknown> }) => tools.set(tool.name, tool),
-		} as never, { channelDir, runId, agent: "worker", childIndex: 0, orchestratorSessionId: "session-parent" });
-		process.env.PI_INTERCOM_ASK_TIMEOUT_MS = "300";
-		const unlink = fsDefault.unlinkSync;
-		let removals = 0;
-		let refuseAlways = false;
-		const now = Date.now;
-		let offset = 0;
-		// Windows refuses the first removal of the request file at the deadline, as while another process reads it.
-		// With refuseAlways it refuses every one, and each refusal moves the clock 6 s on: the second is past the
-		// 10-second retry bound.
-		fsDefault.unlinkSync = ((target: fs.PathLike) => {
-			if (path.dirname(String(target)) === path.join(channelDir, "requests") && (removals++ === 0 || refuseAlways)) {
-				if (refuseAlways) {
-					offset += 6_000;
-					Date.now = () => now() + offset;
-				}
-				throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${String(target)}'`), { code: "EPERM" });
-			}
-			return unlink(target);
-		}) as typeof fsDefault.unlinkSync;
-		syncBuiltinESMExports();
-		try {
-			await assert.rejects(tools.get("contact_supervisor")!.execute("ask", { reason: "need_decision", message: "Proceed?" }), { message: "Timed out waiting for supervisor reply." });
-			assert.equal(removals, 2, "the child tried the removal again after the refusal");
-			assert.deepEqual(fs.readdirSync(path.join(channelDir, "requests")), [], "the retried removal took the request file");
-			refuseAlways = true;
-			removals = 0;
-			await assert.rejects(tools.get("contact_supervisor")!.execute("ask", { reason: "need_decision", message: "Proceed?" }), { message: "Timed out waiting for supervisor reply." });
-			assert.equal(removals, 2, "a lasting refusal ends the wait at the bound");
-		} finally {
-			Date.now = now;
-			fsDefault.unlinkSync = unlink;
-			syncBuiltinESMExports();
-		}
-	});
-
 	it("delivers a reply the parent accepted while the child waited out its last poll before the deadline", async () => {
 		const runId = `run-${randomUUID()}`;
 		const owner = `session-${randomUUID()}`;
@@ -1527,27 +1480,28 @@ describe("native supervisor channel", () => {
 		const channel = createNativeSupervisorChannel({ getAllTools: () => [], registerTool() {}, sendMessage: () => true, on: () => () => {}, appendEntry() {} } as never,
 			makeState(owner, { sessionManager: { getSessionId: () => owner } }), { getChannelDirs: () => ({ dirs: [channelDir] }) });
 		const replies = path.join(channelDir, "replies");
-		const exists = fsDefault.existsSync;
+		const read = fsDefault.readFileSync;
 		const now = Date.now;
 		let answered: ReturnType<typeof channel.runParentAction> | undefined;
 		let answering = false;
-		// At the child's first look for a reply, the parent answers within the deadline, and the child's 250 ms
-		// delay then ends past it.
-		fsDefault.existsSync = ((target: fs.PathLike) => {
-			const found = exists(target);
-			if (answering || found || typeof target !== "string" || path.dirname(target) !== replies) return found;
+		// Right after the child's first look for a reply finds none, the parent answers within the deadline, and the
+		// child's 250 ms delay then ends past it.
+		fsDefault.readFileSync = ((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+			if (answering || typeof target !== "string" || path.dirname(target) !== replies) return (read as (...args: unknown[]) => unknown)(target, ...rest);
 			answering = true;
+			let error: unknown;
+			try { (read as (...args: unknown[]) => unknown)(target, ...rest); } catch (caught) { error = caught; }
 			answered = channel.runParentAction({ action: "reply", replyTo: path.basename(target, ".json"), message: "Use option B." });
-			Date.now = () => now() + 11 * 60_000;
-			return found;
-		}) as typeof fsDefault.existsSync;
+			Date.now = () => now() + 10 * 60_000 + 1_000;
+			throw error;
+		}) as typeof fsDefault.readFileSync;
 		syncBuiltinESMExports();
 		try {
 			const result = await tools.get("contact_supervisor")!.execute("ask", { reason: "need_decision", message: "Option A or B?" });
 			assert.match((await answered!).content[0]?.text ?? "", /^Replied to supervisor request /);
 			assert.match(result.content[0]?.text ?? "", /Reply from supervisor:\*\*\nUse option B\./);
 		} finally {
-			fsDefault.existsSync = exists;
+			fsDefault.readFileSync = read;
 			syncBuiltinESMExports();
 			Date.now = now;
 			channel.dispose();
@@ -1596,7 +1550,7 @@ describe("native supervisor channel", () => {
 		}
 	});
 
-	it("delivers a reply whose publication the child's deadline interrupts", { timeout: 30_000 }, async () => {
+	it("refuses an answer when the child's deadline ends the question while the answer is being saved", { timeout: 30_000 }, async () => {
 		const owner = `session-${randomUUID()}`;
 		const runId = `run-${randomUUID()}`;
 		const channelDir = resolveSupervisorChannelDir(runId, "worker", 0);
@@ -1610,7 +1564,7 @@ describe("native supervisor channel", () => {
 		const channel = createNativeSupervisorChannel({ getAllTools: () => [], registerTool() {}, sendMessage: () => true, on: () => () => {}, appendEntry() {} } as never,
 			makeState(owner, { sessionManager: { getSessionId: () => owner } }), { getChannelDirs: () => ({ dirs: [channelDir] }) });
 		const requests = path.join(channelDir, "requests");
-		const rename = fsDefault.renameSync;
+		const link = fsDefault.linkSync;
 		try {
 			const started = Date.now();
 			while (!fs.readdirSync(requests).some((name) => name.endsWith(".json"))) {
@@ -1619,29 +1573,86 @@ describe("native supervisor channel", () => {
 			}
 			const requestId = path.basename(fs.readdirSync(requests).find((name) => name.endsWith(".json"))!, ".json");
 			const hold = new Int32Array(new SharedArrayBuffer(4));
-			// The parent has passed its pending check and is about to move its reply into place: there the child reaches
-			// its deadline, and the parent goes on only once the child has tried to remove its request file.
-			fsDefault.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
+			// The parent has passed its pending check and written its answer, and is about to link it into place: there
+			// the child reaches its deadline, and the parent goes on only once the child has linked its timeout.
+			fsDefault.linkSync = ((from: fs.PathLike, to: fs.PathLike) => {
 				if (String(to) === replyFile(runId, requestId)) {
-					fsDefault.renameSync = rename;
+					fsDefault.linkSync = link;
 					syncBuiltinESMExports();
 					fs.writeFileSync(path.join(control, "deadline"), "");
 					const until = Date.now() + 10_000;
-					while (!fs.existsSync(path.join(control, "removed")) && Date.now() < until) Atomics.wait(hold, 0, 0, 5);
+					while (!fs.existsSync(path.join(control, "linked")) && Date.now() < until) Atomics.wait(hold, 0, 0, 5);
 				}
-				return rename(from, to);
-			}) as typeof fsDefault.renameSync;
+				return link(from, to);
+			}) as typeof fsDefault.linkSync;
 			syncBuiltinESMExports();
-			const parent = await channel.runParentAction({ action: "reply", replyTo: requestId, message: "Use option B." });
+			await assert.rejects(channel.runParentAction({ action: "reply", replyTo: requestId, message: "Use option B." }), /was withdrawn by the child, or timed out, while this reply was written; it was not delivered/);
 			await exited;
-			assert.match(parent.content[0]?.text ?? "", /^Replied to supervisor request /);
-			assert.match((JSON.parse(output) as { reply?: string }).reply ?? output, /Reply from supervisor:\*\*\nUse option B\./);
+			assert.deepEqual(JSON.parse(output), { error: "Timed out waiting for supervisor reply." });
 		} finally {
-			fsDefault.renameSync = rename;
+			fsDefault.linkSync = link;
 			syncBuiltinESMExports();
 			child.kill();
 			channel.dispose();
 			fs.rmSync(control, { recursive: true, force: true });
 		}
+	});
+
+	// Each publishing call (rename, hard link, copy) that targets the reply file fails while `failing` returns true.
+	async function answerWhilePublishingFails(failing: (call: string) => boolean, answer: (channel: ReturnType<typeof createNativeSupervisorChannel>, requestId: string) => Promise<void>) {
+		const runId = `run-${randomUUID()}`;
+		const owner = `session-${randomUUID()}`;
+		const channelDir = resolveSupervisorChannelDir(runId, "worker", 0);
+		createdChannels.push(channelDir);
+		type Tool = { name: string; execute(id: string, params: unknown, signal?: AbortSignal): Promise<{ content: Array<{ text?: string }> }> };
+		const tools = new Map<string, Tool>();
+		registerNativeSupervisorClient({
+			getAllTools: () => [...tools.keys()].map((name) => ({ name })),
+			registerTool: (tool: Tool) => tools.set(tool.name, tool),
+		} as never, { channelDir, runId, agent: "worker", childIndex: 0, orchestratorSessionId: owner });
+		const channel = createNativeSupervisorChannel({ getAllTools: () => [], registerTool() {}, sendMessage: () => true, on: () => () => {}, appendEntry() {} } as never,
+			makeState(owner, { sessionManager: { getSessionId: () => owner } }), { getChannelDirs: () => ({ dirs: [channelDir] }) });
+		const replies = path.join(channelDir, "replies");
+		const real = { renameSync: fsDefault.renameSync, linkSync: fsDefault.linkSync, copyFileSync: fsDefault.copyFileSync };
+		for (const name of Object.keys(real) as Array<keyof typeof real>) {
+			(fsDefault as unknown as Record<string, unknown>)[name] = (from: fs.PathLike, to: fs.PathLike, ...rest: unknown[]) => {
+				if (path.dirname(String(to)) === replies && path.basename(String(to)).endsWith(".json") && failing(name)) {
+					throw Object.assign(new Error(`EPERM: operation not permitted, ${name} '${String(to)}'`), { code: "EPERM" });
+				}
+				return (real[name] as (...args: unknown[]) => unknown)(from, to, ...rest);
+			};
+		}
+		syncBuiltinESMExports();
+		const stop = new AbortController();
+		try {
+			// Aborted at the end, so a failing run doesn't leave the child waiting out its 10 minutes.
+			const result = tools.get("contact_supervisor")!.execute("ask", { reason: "need_decision", message: "Option A or B?" }, stop.signal);
+			result.catch(() => {});
+			await waitForCondition(() => fs.readdirSync(path.join(channelDir, "requests")).length === 1, "the request file");
+			await answer(channel, path.basename(fs.readdirSync(path.join(channelDir, "requests"))[0]!, ".json"));
+			assert.match((await result).content[0]?.text ?? "", /Reply from supervisor:\*\*\nUse option B\./);
+		} finally {
+			stop.abort();
+			Object.assign(fsDefault, real);
+			syncBuiltinESMExports();
+			channel.dispose();
+		}
+	}
+
+	it("reports an answer whose save fails as an error, and delivers it when sent again", async () => {
+		let failing = true;
+		await answerWhilePublishingFails(() => failing, async (channel, requestId) => {
+			await assert.rejects(channel.runParentAction({ action: "reply", replyTo: requestId, message: "Use option B." }), /EPERM/);
+			failing = false;
+			const again = await channel.runParentAction({ action: "reply", replyTo: requestId, message: "Use option B." });
+			assert.match(again.content[0]?.text ?? "", /^Replied to supervisor request /);
+		});
+	});
+
+	it("delivers an answer on a file system without hard links", async () => {
+		await answerWhilePublishingFails((call) => call === "linkSync", async (channel, requestId) => {
+			const sent = await channel.runParentAction({ action: "reply", replyTo: requestId, message: "Use option B." });
+			assert.match(sent.content[0]?.text ?? "", /^Replied to supervisor request /);
+		});
 	});
 });

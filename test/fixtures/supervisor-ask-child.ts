@@ -1,24 +1,21 @@
 // A child process that asks its supervisor once with the real contact_supervisor tool and prints the outcome.
-// Once `<control>/deadline` appears, its clock jumps past the ask deadline. Each time it tries to remove its request
-// file, it writes `<control>/removed`, so a test can hold the parent until the child has reached that step.
+// Once `<control>/deadline` appears, its clock jumps past the ask deadline. After it has tried to link its timeout
+// into the reply file, it writes `<control>/linked`, so a test can hold the parent until the child has taken that step.
 import fsDefault, * as fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { registerNativeSupervisorClient } from "../../src/intercom/native-supervisor-channel.ts";
 
 const [channelDir, runId, owner, control] = process.argv.slice(2) as [string, string, string, string];
-const requests = path.join(channelDir, "requests");
-for (const name of ["rmSync", "unlinkSync"] as const) {
-	const real = fsDefault[name] as (target: fs.PathLike, ...rest: unknown[]) => void;
-	(fsDefault as unknown as Record<string, unknown>)[name] = (target: fs.PathLike, ...rest: unknown[]) => {
-		try {
-			return real(target, ...rest);
-		} finally {
-			// Not the request's own temporary file, which writing it removes.
-			if (path.dirname(String(target)) === requests && !path.basename(String(target)).startsWith(".")) fs.writeFileSync(path.join(control, "removed"), "");
-		}
-	};
-}
+const replies = path.join(channelDir, "replies");
+const link = fsDefault.linkSync;
+fsDefault.linkSync = (existing: fs.PathLike, target: fs.PathLike) => {
+	try {
+		return link(existing, target);
+	} finally {
+		if (path.dirname(String(target)) === replies) fs.writeFileSync(path.join(control, "linked"), "");
+	}
+};
 syncBuiltinESMExports();
 const now = Date.now;
 const jump = setInterval(() => {

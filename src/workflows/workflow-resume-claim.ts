@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { writeAtomicJson } from "../shared/atomic-json.ts";
+import { createJsonFileExclusive, writeAtomicJson } from "../shared/atomic-json.ts";
 import { toolCall } from "../shared/tool-call.ts";
 import { currentBootId, currentRecordedPid } from "../runs/background/boot-id.ts";
 import { currentPidNamespaceScope } from "../runs/background/pid-namespace.ts";
@@ -154,17 +154,7 @@ export function workflowResumeClaimState(asyncDir: string, options: { liveness?:
 
 /** Creates the claim file only if none exists, with its whole body in place at once. */
 export function createClaimFile(filePath: string, claim: object): boolean {
-	const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-	try {
-		fs.writeFileSync(tempPath, JSON.stringify(claim, null, 2), "utf-8");
-		fs.linkSync(tempPath, filePath);
-		return true;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
-		throw error;
-	} finally {
-		fs.rmSync(tempPath, { force: true });
-	}
+	return createJsonFileExclusive(filePath, claim);
 }
 
 /**
