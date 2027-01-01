@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { createAtomicJsonWriter } from "../../src/shared/atomic-json.ts";
+import { createAtomicJsonWriter, createJsonFileExclusive } from "../../src/shared/atomic-json.ts";
 
 class FakeFs {
 	files = new Map<string, string>();
@@ -189,4 +192,26 @@ describe("writeAtomicJson", () => {
 		assert.equal(fakeFs.files.has(targetPath), false);
 		assert.equal(fakeFs.files.size, 0);
 	});
+});
+
+describe("createJsonFileExclusive", () => {
+	for (const links of [true, false]) {
+		it(`keeps the first file ${links ? "with" : "without"} hard links`, () => {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "json-exclusive-"));
+			const target = path.join(dir, "reply.json");
+			const link = fs.linkSync;
+			try {
+				if (!links) fs.linkSync = () => { throw Object.assign(new Error("EPERM: operation not permitted, link"), { code: "EPERM" }); };
+				syncBuiltinESMExports();
+				assert.equal(createJsonFileExclusive(target, { from: "first" }, { renameWithoutLinks: true }), true);
+				assert.equal(createJsonFileExclusive(target, { from: "second" }, { renameWithoutLinks: true }), false);
+				assert.deepEqual(JSON.parse(fs.readFileSync(target, "utf8")), { from: "first" });
+				assert.deepEqual(fs.readdirSync(dir), ["reply.json"]);
+			} finally {
+				fs.linkSync = link;
+				syncBuiltinESMExports();
+				fs.rmSync(dir, { recursive: true, force: true });
+			}
+		});
+	}
 });

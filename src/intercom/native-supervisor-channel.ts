@@ -195,7 +195,7 @@ function extendedDeadline(requestFile: string, deadline: number): number {
 	}
 }
 
-/** The reply, or undefined while there is none or it is still being copied in (see createJsonFileExclusive). */
+/** The reply, or undefined while there is none to read. */
 function readReply(file: string, requestId: string): SupervisorReply | undefined {
 	let parsed: Partial<SupervisorReply>;
 	try {
@@ -213,7 +213,7 @@ function readReply(file: string, requestId: string): SupervisorReply | undefined
  * step (true), or it is there already (false). A failure leaves the question open, so the caller can try again.
  */
 function endQuestion(channelDir: string, requestId: string, record: SupervisorReply): boolean {
-	return createJsonFileExclusive(replyPath(channelDir, requestId), record, { mode: 0o600, copyWithoutLinks: true });
+	return createJsonFileExclusive(replyPath(channelDir, requestId), record, { mode: 0o600, renameWithoutLinks: true });
 }
 
 function errorRecord(requestId: string, error: string): SupervisorReply {

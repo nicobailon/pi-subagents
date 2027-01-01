@@ -588,6 +588,38 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		});
 	}
 
+	it("delivers a supervisor reply once when its delivered record can't be saved", { timeout: 10_000 }, async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-reply-once-"));
+		const reply = path.join(dir, "replies", "ask-1.json");
+		fs.mkdirSync(path.dirname(reply));
+		fs.writeFileSync(reply, JSON.stringify({ requestId: "ask-1", message: "Proceed" }));
+		const identity: HerdrRunIdentity = { runId: "run_replyonce", machineId: "m1", target: "remote", session: null, workspaceId: "w", tabId: "t", paneId: "p", terminalId: "term", agentName: "pi-r", nativeSessionId: "native", cwd: "/remote", runtimeDir: dir };
+		let sent = 0, failedSaves = 0;
+		const bridge = { adopt: () => [], close() {}, failure: new Promise<never>(() => {}), prepare: async () => { sent++; return {}; } } as unknown as BridgeChannel;
+		const owner = { identity, connection: {}, host: { async prompt() {} }, async cleanup() {} } as unknown as HerdrPlacedRunOwner;
+		const rename = fsModule.renameSync;
+		let session: HerdrPiSession | undefined;
+		try {
+			fsModule.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
+				if (String(to) !== reply) return rename(from, to);
+				failedSaves++;
+				throw Object.assign(new Error("ENOSPC: no space left on device, rename"), { code: "ENOSPC" });
+			}) as typeof fsModule.renameSync;
+			syncBuiltinESMExports();
+			session = new HerdrPiSession(owner, { async close() {} }, bridge, undefined, undefined, { ...runtime, supervisorChannelDir: dir });
+			const deadline = Date.now() + 5_000;
+			while (failedSaves === 0) { assert.ok(Date.now() < deadline, "the reply is delivered and its record fails to save"); await new Promise((resolve) => setTimeout(resolve, 10)); }
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			assert.equal(sent, 1);
+			assert.equal((JSON.parse(fs.readFileSync(reply, "utf8")) as { message?: string }).message, "Proceed");
+		} finally {
+			fsModule.renameSync = rename;
+			syncBuiltinESMExports();
+			await session?.dispose();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps polling supervisor replies when a scan or a delivery fails", { timeout: 10_000 }, async () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-reply-fault-"));
 		const replies = path.join(dir, "replies"), reply = path.join(replies, "ask-1.json");

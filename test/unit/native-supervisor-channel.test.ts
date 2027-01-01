@@ -1650,7 +1650,8 @@ describe("native supervisor channel", () => {
 	});
 
 	it("delivers an answer on a file system without hard links", async () => {
-		await answerWhilePublishingFails((call) => call === "linkSync", async (channel, requestId) => {
+		// Copying it into place must not be needed: a crash in the middle would leave half an answer.
+		await answerWhilePublishingFails((call) => call !== "renameSync", async (channel, requestId) => {
 			const sent = await channel.runParentAction({ action: "reply", replyTo: requestId, message: "Use option B." });
 			assert.match(sent.content[0]?.text ?? "", /^Replied to supervisor request /);
 		});
