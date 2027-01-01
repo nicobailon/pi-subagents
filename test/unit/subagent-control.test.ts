@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+	bashToolTimeoutMs,
 	buildControlEvent,
 	claimControlNotification,
 	controlNotificationKey,
@@ -187,6 +188,29 @@ describe("subagent control attention state", () => {
 		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "bash", currentToolStartedAt: 0, now: 240_000 }), true);
 		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "contact_supervisor", currentToolStartedAt: 0, now: 999_999 }), false);
 		assert.equal(shouldEmitOpenToolAttention({ config: { ...defaults, enabled: false }, currentTool: "bash", currentToolStartedAt: 0, now: 999_999 }), false);
+	});
+
+	it("lets a bash call's own timeout raise its open-tool attention threshold", () => {
+		const defaults = resolveControlConfig();
+
+		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "bash", currentToolStartedAt: 0, now: 599_999, toolTimeoutMs: 600_000 }), false);
+		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "bash", currentToolStartedAt: 0, now: 600_000, toolTimeoutMs: 600_000 }), true);
+		const slowerNotice = { ...defaults, activeNoticeAfterMs: 900_000 };
+		assert.equal(shouldEmitOpenToolAttention({ config: slowerNotice, currentTool: "bash", currentToolStartedAt: 0, now: 600_000, toolTimeoutMs: 600_000 }), false);
+		assert.equal(shouldEmitOpenToolAttention({ config: slowerNotice, currentTool: "bash", currentToolStartedAt: 0, now: 900_000, toolTimeoutMs: 600_000 }), true);
+	});
+
+	it("reads only positive finite bash timeouts from tool args", () => {
+		assert.equal(bashToolTimeoutMs("bash", { command: "sleep 600", timeout: 600 }), 600_000);
+		assert.equal(bashToolTimeoutMs("bash", { command: "sleep 1", timeout: 1.5 }), 1_500);
+		assert.equal(bashToolTimeoutMs("bash", { command: "sleep 1", timeout: 2_147_483.647 }), 2_147_483_647);
+		assert.equal(bashToolTimeoutMs("bash", { command: "sleep 1", timeout: 2_147_483.648 }), undefined);
+		assert.equal(bashToolTimeoutMs("read", { path: "x", timeout: 1 }), undefined);
+		assert.equal(bashToolTimeoutMs("bash", {}), undefined);
+		assert.equal(bashToolTimeoutMs("bash", { timeout: "10" }), undefined);
+		for (const timeout of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, null]) {
+			assert.equal(bashToolTimeoutMs("bash", { timeout }), undefined, String(timeout));
+		}
 	});
 
 	it("supports opt-in turn and token long-running thresholds", () => {

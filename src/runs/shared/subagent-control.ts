@@ -115,16 +115,29 @@ export function deriveActivityState(input: {
 	return ageMs > scaledNeedsAttentionAfterMs(input.config, input.thinking) ? "needs_attention" : undefined;
 }
 
+const MAX_BASH_TOOL_TIMEOUT_MS = 2_147_483_647;
+
+// Pi's bash tool takes its own timeout in seconds; that budget is a planned wait, not a stuck command.
+export function bashToolTimeoutMs(toolName: string | undefined, args: unknown): number | undefined {
+	if (toolName !== "bash" || !args || typeof args !== "object" || Array.isArray(args)) return undefined;
+	const timeout = (args as { timeout?: unknown }).timeout;
+	if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0) return undefined;
+	const timeoutMs = timeout * 1000;
+	return timeoutMs <= MAX_BASH_TOOL_TIMEOUT_MS ? timeoutMs : undefined;
+}
+
 export function shouldEmitOpenToolAttention(input: {
 	config: ResolvedControlConfig;
 	currentTool?: string;
 	currentToolStartedAt?: number;
+	toolTimeoutMs?: number;
 	now?: number;
 }): boolean {
 	if (!input.config.enabled || !input.currentTool || input.currentToolStartedAt === undefined) return false;
 	if (isToolTimeoutExempt(input.currentTool)) return false;
 	const now = input.now ?? Date.now();
-	return Math.max(0, now - input.currentToolStartedAt) >= input.config.activeNoticeAfterMs;
+	const thresholdMs = Math.max(input.config.activeNoticeAfterMs, input.toolTimeoutMs ?? 0);
+	return Math.max(0, now - input.currentToolStartedAt) >= thresholdMs;
 }
 
 export function buildControlEvent(input: Pick<ControlEvent, "to" | "runId" | "agent"> & Partial<Omit<ControlEvent, "nestedRunId" | "nestingPath">> & { lastActivityAt?: number }): ControlEvent {

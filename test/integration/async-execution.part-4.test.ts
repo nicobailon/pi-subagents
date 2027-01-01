@@ -1203,6 +1203,25 @@ setTimeout(() => process.exit(90), 15000).unref();
 		for (const row of attention) assert.doesNotMatch(row.noticeText, /subagent_child_command\(/);
 	});
 
+	it("does not raise open-tool attention before a background bash call's own timeout", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		mockPi.onCall({ steps: [
+			{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-planned-wait", toolName: "bash", args: { command: "sleep 600", timeout: 600 } }] },
+			{ delay: 2200, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-planned-wait", toolName: "bash" }, events.toolResult("bash", "done"), events.assistantMessage("Done")] },
+		] });
+		const id = `async-bash-timeout-attention-${Date.now().toString(36)}`;
+		await executeAsyncSingle(id, {
+			agent: "worker", task: "Wait for a planned command", agentConfig: makeAgent("worker"),
+			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+			shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 100, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+		});
+		const result = await readAsyncPayload(id);
+		assert.equal(result.success, true);
+		const rows = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		assert.deepEqual(rows.filter((row) => row.type === "subagent.control" && row.event?.reason === "tool_open_threshold"), []);
+	});
+
 	it("clears needs_attention once the long-open command that raised it has closed", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ steps: [
 			{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-slow", toolName: "bash", args: { command: "make" } }] },
